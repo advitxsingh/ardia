@@ -10,3 +10,5 @@ invalid:
   - "use tokio::process::Command as TokioCommand;"
   - "use std::process::{Child, Command as Cmd};"
   - "use tokio::process::{Command as Spawner, Stdio};"
+  - "type Cmd = std::process::Command;"
+  - "pub(crate) type Spawner = tokio::process::Command;"
