@@ -814,6 +814,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
       }
     }
     TabStripModelObserver::StopObservingAll(this);
+    for (const auto& [browser, hosted] : hosted_) {
+      if (TabStripModel* model = browser->GetTabStripModel()) {
+        for (int i = 0; i < model->count(); ++i) {
+          DetachPageChannel(model->GetWebContentsAt(i));
+        }
+      }
+    }
     hosted_.clear();
     core_.ClearBrowsers();
     browser_observation_.Reset();
@@ -1497,6 +1504,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
         },
         host, page);
     LinuxPageChannel::GetOrCreate(contents)->Attach(std::move(hooks));
+  }
+
+  void DetachPageChannel(content::WebContents* contents) {
+    if (auto* channel =
+            contents ? LinuxPageChannel::FromWebContents(contents) : nullptr) {
+      channel->Detach();
+    }
   }
 
   AppTabObserver* AttachTab(content::WebContents* tab, std::string key) {
@@ -3581,9 +3595,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
             was_hidden));
     if (old_contents && new_contents && old_contents != new_contents &&
         !key.empty()) {
-      if (auto* channel = LinuxPageChannel::FromWebContents(old_contents)) {
-        channel->Detach();
-      }
+      DetachPageChannel(old_contents);
       if (FindTab(key) == new_contents) {
         AttachPageChannel(new_contents);
       }
@@ -3621,6 +3633,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (change.type() == TabStripModelChange::kRemoved) {
+      for (const auto& removed : change.GetRemove()->contents) {
+        if (removed.remove_reason == TabRemovedReason::kDeleted) {
+          DetachPageChannel(removed.contents);
+        }
+      }
       core_.HandleTabRemoved(
           browser, *change.GetRemove(),
           base::BindRepeating(

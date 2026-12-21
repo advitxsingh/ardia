@@ -275,6 +275,7 @@ void LinuxPageChannel::Detach() {
   const bool peeked_other_sites = PeeksOtherSites();
   hooks_.reset();
   ForgetDocument();
+  Gate().Forget(surface_);
   if (!peeked_other_sites || GetWebContents().IsBeingDestroyed()) return;
   if (content::RenderFrameHost* main = GetWebContents().GetPrimaryMainFrame())
     Call(main, "peekConfig", Json(base::Value(Options().PeekConfig())));

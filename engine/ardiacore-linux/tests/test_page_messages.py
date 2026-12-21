@@ -161,6 +161,7 @@ class PageMessageTests(unittest.TestCase):
         self.assertIn('if (site && !sent && weak', peek)
         self.assertIn('.Set("url", url).Set("reason", reason).Set("follow", true)', channel)
         detach = channel[channel.index('void LinuxPageChannel::Detach() {'):channel.index('bool LinuxPageChannel::PeeksOtherSites() const')]
+        self.assertIn('Gate().Forget(surface_);', detach)
         self.assertIn('Call(main, "peekConfig", Json(base::Value(Options().PeekConfig())));', detach)
         self.assertIn('*type == LinuxPageMessageKind::kPeek ? budget->link_click : budget->budget', channel)
 
