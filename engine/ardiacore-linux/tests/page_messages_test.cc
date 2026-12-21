@@ -192,6 +192,33 @@ void Options() {
   Expect(!options.PageConfig(true, true).Find("displayMediaPicker"), "Chromium's own capture picker stays");
 }
 
+void LinkKeysConfig() {
+  LinuxPageOptions options;
+  auto initial = options.LinkKeysConfig();
+  Expect(*initial.FindString("peek") == "shift" && *initial.FindString("split") == "altShift",
+         "default link keys match macOS and Windows");
+  Expect(!options.ApplyLinkKeys(base::DictValue()), "empty peek.config changes nothing");
+  Expect(!options.ApplyLinkKeys(base::DictValue().Set("peek", "shift").Set("split", "altShift")),
+         "unchanged link keys do not re-push");
+  Expect(options.ApplyLinkKeys(base::DictValue().Set("peek", "alt").Set("split", "alt")),
+         "setting alt peek and alt split updates options");
+  auto conflict = options.LinkKeysConfig();
+  Expect(*conflict.FindString("peek") == "alt" && *conflict.FindString("split") == "altShift",
+         "alt peek wins over alt split");
+  Expect(options.ApplyLinkKeys(base::DictValue().Set("peek", "shift")),
+         "leaving alt peek exposes the stored alt split again");
+  auto split_alt = options.LinkKeysConfig();
+  Expect(*split_alt.FindString("peek") == "shift" && *split_alt.FindString("split") == "alt",
+         "missing split keeps the existing split modifier");
+  Expect(options.ApplyLinkKeys(base::DictValue().Set("peek", "bogus").Set("split", "bogus")),
+         "unknown link keys normalize to off and altShift");
+  auto normalized = options.LinkKeysConfig();
+  Expect(*normalized.FindString("peek") == "off" && *normalized.FindString("split") == "altShift",
+         "normalized link keys match options");
+  Expect(!options.ApplyLinkKeys(base::DictValue().Set("peek", 7).Set("split", true)),
+         "non-string peek.config values are ignored");
+}
+
 LinuxLinkRequest Request(uintptr_t surface, const char* key, double now) {
   LinuxLinkRequest request;
   request.surface = surface;
@@ -778,6 +805,7 @@ int main(int argc, char** argv) {
   else if (name == "normalization") Normalization();
   else if (name == "budget") Budget();
   else if (name == "options") Options();
+  else if (name == "link-keys-config") LinkKeysConfig();
   else if (name == "gestures") Gestures();
   else if (name == "evaluation") Evaluation();
   else if (name == "link-drops") LinkDrops();

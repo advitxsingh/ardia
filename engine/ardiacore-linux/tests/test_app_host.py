@@ -147,6 +147,34 @@ class LinuxAppHostTests(unittest.TestCase):
         self.assertIn('ardia::desktop::DispatchDesktopTabOp(', host)
         self.assertNotIn('"closeDevTools"', host)
 
+    def test_hosted_tabs_attach_page_channel_and_configure_link_peek_keys(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('#include "ardia/linux/ac_linux_page_channel.h"', host)
+        attach_start = host.index('AppTabObserver* AttachTab(')
+        attach_tab = host[attach_start:host.index('\n  }\n', attach_start)]
+        self.assertIn('AppTabObserver::Attach(tab, std::move(key), ObserverDelegate())', attach_tab)
+        self.assertIn('AttachPageChannel(tab);', attach_tab)
+        channel_start = host.index('void AttachPageChannel(')
+        channel = host[channel_start:attach_start]
+        self.assertIn('host->ShowsTab(page.get())', channel)
+        self.assertIn('name != "openWindow" || !data.is_dict()', channel)
+        self.assertIn('observer->Send("openWindow", std::move(data).TakeDict());', channel)
+        self.assertIn('LinuxPageChannel::GetOrCreate(contents)->Attach(std::move(hooks));', channel)
+        self.assertEqual(host.count('AppTabObserver::Attach('), 1)
+        self.assertIn('AppTabObserver* observer = AttachTab(offered, key);', host)
+        self.assertIn('base::BindOnce(&LinuxAppHost::AttachTab, base::Unretained(this))', host)
+        self.assertIn('hooks.attach_tab = base::BindRepeating(&LinuxAppHost::AttachTab,', host)
+        replace = host[host.index('void ReplaceTabContents('):host.index('void OnTabStripModelChanged(')]
+        self.assertIn('LinuxPageChannel::FromWebContents(old_contents)', replace)
+        self.assertIn('channel->Detach();', replace)
+        self.assertIn('AttachPageChannel(new_contents);', replace)
+        dispatch = method(host, '  void DispatchHostCall(')
+        self.assertIn('if (verb == "peek.config") {\n      reply.SendDict(ConfigureLinuxPageLinks(args));\n      return;\n    }', dispatch)
+        linux_host = (LINUX / 'ac_linux_host.cc').read_text()
+        self.assertLess(
+            linux_host.index('g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;'),
+            linux_host.index('if (ardiacore::StartLinuxAppHost()) return;'),
+        )
 
     def test_copied_engine_api_header_matches_canonical_crate_header(self):
         canonical = (REPO / 'crates/ardia-engine/include/ardia_engine_api.h').read_bytes()

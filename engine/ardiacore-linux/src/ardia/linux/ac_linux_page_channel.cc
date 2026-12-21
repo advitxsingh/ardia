@@ -159,6 +159,12 @@ std::set<LinuxPageChannel*>& Channels() {
   return *channels;
 }
 
+void PushOptionsToChannels() {
+  for (LinuxPageChannel* channel : std::set<LinuxPageChannel*>(Channels())) {
+    if (Channels().contains(channel)) channel->PushOptions();
+  }
+}
+
 double Now() {
   return (base::TimeTicks::Now() - base::TimeTicks()).InSecondsF();
 }
@@ -401,9 +407,10 @@ void LinuxPageChannel::Accept(content::RenderFrameHost& frame, LinuxPageMessage 
       message_document_ = frame.GetWeakDocumentPtr();
       if (scroll) scroll_ = *message.data.GetDict().FindString("state");
       else selection_ = message.data.Clone();
-      auto emit = hooks_->emit;
-      emit.Run("pageMessage", base::Value(base::DictValue()
-          .Set("kind", scroll ? "scroll" : "selection").Set("data", std::move(message.data))));
+      if (auto emit = hooks_->emit) {
+        emit.Run("pageMessage", base::Value(base::DictValue()
+            .Set("kind", scroll ? "scroll" : "selection").Set("data", std::move(message.data))));
+      }
       return;
     }
     case LinuxPageMessageKind::kLinkDrop:
@@ -415,13 +422,14 @@ void LinuxPageChannel::Accept(content::RenderFrameHost& frame, LinuxPageMessage 
     case LinuxPageMessageKind::kFaviconLinks: {
       if (auto* tab = ardia::desktop::DesktopTabObserver::FromWebContents(&GetWebContents())) {
         tab->Send("favicon", std::move(message.data).TakeDict());
-      } else if (hooks_) {
+      } else if (hooks_ && hooks_->emit) {
         auto emit = hooks_->emit;
         emit.Run("favicon", std::move(message.data));
       }
       return;
     }
     case LinuxPageMessageKind::kTheme: {
+      if (!hooks_->theme) return;
       std::optional<LinuxTheme::Sample> sample;
       if (const base::DictValue* dict = message.data.GetIfDict())
         sample = LinuxTheme::Sample(*dict->FindString("color"), *dict->FindString("source"));
@@ -482,7 +490,7 @@ void LinuxPageChannel::Peek(content::RenderFrameHost& frame, const base::DictVal
     return;
   }
   auto emit = hooks_->emit;
-  const bool sent = emit.Run("openWindow", base::Value(std::move(open)));
+  const bool sent = emit && emit.Run("openWindow", base::Value(std::move(open)));
   if (site && !sent && weak && document.AsRenderFrameHostIfValid() == &frame) Follow(frame, asked, "page not shown");
 }
 
@@ -506,9 +514,10 @@ void LinuxPageChannel::LinkDrop(const std::string& spec) {
   if (!hooks_ || !url.is_valid() || !url.SchemeIsHTTPOrHTTPS()) return;
   const bool visible = hooks_->visible && hooks_->visible.Run();
   if (!hooks_ || !Gate().AcceptLinkDrop(surface_, visible, Now()).empty()) return;
-  auto emit = hooks_->emit;
-  emit.Run("openWindow", base::Value(base::DictValue()
-      .Set("url", url.spec()).Set("disposition", "foreground").Set("userGesture", true)));
+  if (auto emit = hooks_->emit) {
+    emit.Run("openWindow", base::Value(base::DictValue()
+        .Set("url", url.spec()).Set("disposition", "foreground").Set("userGesture", true)));
+  }
 }
 
 void LinuxPageChannel::Watch(content::RenderWidgetHost* widget) {
@@ -749,12 +758,13 @@ bool SetLinuxPageOption(const std::string& route, const base::DictValue& input, 
     else if (route == "webView.setSplitLinkModifier") changed = Options().SetSplit(*modifier);
     else return *error = "Unknown page option", false;
   }
-  if (changed) {
-    for (LinuxPageChannel* channel : std::set<LinuxPageChannel*>(Channels())) {
-      if (Channels().contains(channel)) channel->PushOptions();
-    }
-  }
+  if (changed) PushOptionsToChannels();
   return true;
+}
+
+base::DictValue ConfigureLinuxPageLinks(const base::DictValue& args) {
+  if (Options().ApplyLinkKeys(args)) PushOptionsToChannels();
+  return Options().LinkKeysConfig();
 }
 
 void RunLinuxPageEvaluation(content::RenderFrameHost* frame, const std::string& code,

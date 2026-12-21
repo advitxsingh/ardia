@@ -3837,7 +3837,7 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_host_takes_the_link_peek_keys_and_other_hosts_refuse_them() {
+    fn windows_and_linux_hosts_take_the_link_peek_keys() {
         let (engine, host, _, _) = desktop();
         engine.set_link_keys("alt", "altShift").unwrap();
         let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
@@ -3845,16 +3845,11 @@ mod tests {
         assert_eq!(args, json!({ "peek": "alt", "split": "altShift" }));
         assert_eq!(native, 0);
         *host.linux.lock() = true;
-        let before = host.calls.lock().len();
-        assert!(matches!(
-            engine.set_link_keys("shift", "altShift"),
-            Err(EngineError::Unsupported(_))
-        ));
-        assert_eq!(
-            host.calls.lock().len(),
-            before,
-            "Linux takes no peek.config"
-        );
+        engine.set_link_keys("shift", "altShift").unwrap();
+        let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(verb, "peek.config");
+        assert_eq!(args, json!({ "peek": "shift", "split": "altShift" }));
+        assert_eq!(native, 0);
     }
 
     #[test]

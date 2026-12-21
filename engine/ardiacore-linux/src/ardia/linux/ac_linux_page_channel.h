@@ -149,6 +149,7 @@ void WatchLinuxShellInput(content::WebContents* shell);
 void SetLinuxInputActivityListener(base::RepeatingClosure listener);
 void NoteLinuxDragEnded(base::FunctionRef<bool(content::WebContents*)> in_window);
 bool SetLinuxPageOption(const std::string& route, const base::DictValue& input, std::string* error);
+base::DictValue ConfigureLinuxPageLinks(const base::DictValue& args);
 void RunLinuxPageEvaluation(content::RenderFrameHost* frame, const std::string& code,
                             base::OnceCallback<void(bool refused, std::optional<std::string> result)> done);
 

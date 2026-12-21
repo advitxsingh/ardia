@@ -1930,6 +1930,7 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(v1.engine.unsupported_ops(), 5);
+        answer(&v1.host, "peek.config ", json!({ "error": "unsupported" }));
         assert!(matches!(
             v1.engine.set_link_keys("alt", "shift"),
             Err(EngineError::Unsupported(_))
@@ -1984,6 +1985,22 @@ mod tests {
             .tab_command(v2.tab, TabCommand::ResolveUnresponsive { terminate: true })
             .unwrap();
         assert_eq!(v2.engine.unsupported_ops(), 5);
+        v2.engine.set_link_keys("alt", "altShift").unwrap();
+        assert_eq!(
+            last(&v2.host),
+            (
+                "peek.config".into(),
+                json!({ "peek": "alt", "split": "altShift" }),
+                0
+            )
+        );
+        assert_eq!(v2.engine.unsupported_ops(), 5);
+        answer(&v2.host, "peek.config ", json!({ "error": "unsupported" }));
+        assert!(matches!(
+            v2.engine.set_link_keys("shift", "altShift"),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(v2.engine.unsupported_ops(), 6);
     }
 
     #[test]

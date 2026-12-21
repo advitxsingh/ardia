@@ -231,6 +231,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   stack, the shell elements painted before the peek page and under it (the scrim, the card's panel) are cut where the
   peek page shows, and a page below the stack doesn't cut the card's own surfaces. A page hole that overlaps an
   earlier one adds only the part outside it, so the even-odd clip never paints the shell back over the peek page.
+  Under the GPUI app (`ac_linux_app_host.cc`), every hosted tab attaches `LinuxPageChannel`, answers `peek.config`
+  through `ConfigureLinuxPageLinks`, and forwards `openWindow` link requests through `DesktopTabObserver::Send` so
+  Shift-click and Alt-click Peek and Split View follow Settings on Linux.
 - **Glass panels.** Menus, hover cards, the command panel, popovers and the extension popup's panel can be
   translucent over the live page. Every other panel, and every control, keeps the opaque fallback, and
   `isLiquidGlass` stays off. The sidebar peek's panel opts in too, but the peek covers it with the window's opaque
