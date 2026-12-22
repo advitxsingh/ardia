@@ -129,6 +129,7 @@ ARDIACORE_EXPORT
 - (nullable NSString*)loadComponentExtension:(NSString*)path;
 - (void)warmSpareRenderer;
 - (void)holdNavigationsUntilRulesetsOf:(NSString*)extensionId;
+- (BOOL)holdNavigationsUntilRulesetsOf:(NSString*)extensionId renew:(BOOL)renew;
 - (void)releaseNavigationHold:(NSString*)reason;
 - (void)releaseNavigationHoldReady;
 - (void)watchCastRoutes;

@@ -73,6 +73,30 @@ void DeadlineIsTenSeconds() {
   EXPECT(book.Overdue(14000) == std::vector<int>{2});
 }
 
+void AskingAgainRestartsOnlyARunningHold() {
+  ++tests;
+  Book book;
+  EXPECT(!book.Renew(1, kBlocker, 0));
+  EXPECT(!book.Holds(1));
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(book.Begin(2, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(book.Defer(1, 31, 100));
+  EXPECT(!book.Renew(1, "another extension", 9000));
+  EXPECT(book.RemainingMs(1, 9000) == 1000);
+  for (int64_t now = 2000; now <= 28000; now += 2000) {
+    EXPECT(book.Renew(1, kBlocker, now));
+    EXPECT(book.RemainingMs(1, now) == hold::kDeadlineMs);
+  }
+  EXPECT(book.Renew(1, kBlocker, 27000));
+  EXPECT(book.Overdue(28000 + hold::kDeadlineMs - 1) == std::vector<int>{2});
+  EXPECT(book.Overdue(28000 + hold::kDeadlineMs) == (std::vector<int>{1, 2}));
+  std::optional<Book::Ended> ended = book.End(1, Ending::kTimedOut, 38000);
+  EXPECT(ended && ended->held_ms == 38000 && ended->first_waited_ms == 37900);
+  EXPECT(ended && ended->waiters == std::vector<int>{31});
+  EXPECT(!book.Renew(1, kBlocker, 38001));
+  EXPECT(!book.Holds(1));
+}
+
 int64_t RunDeadlineTimer(Book& book, int key, int64_t armed_at, std::vector<int64_t> wakes_early_by) {
   int64_t now = armed_at + hold::kDeadlineMs;
   for (size_t fired = 0;; ++fired) {
@@ -186,14 +210,16 @@ void ThrottleSourcesInstallOnce() {
   EXPECT(log == (std::vector<int>{1, 2}));
 }
 
-enum class Event { kBegin0, kBegin1, kDefer0, kDefer1, kReady0, kGiveUp1, kGone0, kGone1, kTick, kExpire };
-constexpr std::array<Event, 10> kEvents = {Event::kBegin0, Event::kBegin1, Event::kDefer0, Event::kDefer1,
+enum class Event { kBegin0, kBegin1, kRenew0, kDefer0, kDefer1, kReady0, kGiveUp1, kGone0, kGone1, kTick, kExpire };
+constexpr std::array<Event, 11> kEvents = {Event::kBegin0, Event::kBegin1, Event::kRenew0,
+                                           Event::kDefer0, Event::kDefer1,
                                            Event::kReady0, Event::kGiveUp1, Event::kGone0, Event::kGone1,
                                            Event::kTick, Event::kExpire};
 constexpr int kDepth = 6;
 
 struct Model {
   std::map<int, int64_t> began;
+  std::map<int, int64_t> renewed;
   std::map<int, std::vector<int>> waiting;
   std::set<int> accepted;
   std::set<int> resumed;
@@ -216,6 +242,7 @@ void Finish(Book& book, Model& model, int key, Ending ending, int64_t now) {
   }
   EXPECT(ended->held_ms == now - model.began[key]);
   model.began.erase(key);
+  model.renewed.erase(key);
   model.waiting.erase(key);
 }
 
@@ -224,8 +251,8 @@ void CheckInvariants(const Book& book, const Model& model, int64_t now) {
   EXPECT(book.size() == model.began.size());
   for (int key : {0, 1}) EXPECT(book.Holds(key) == model.began.contains(key));
   const std::vector<int> overdue = book.Overdue(now);
-  for (int key : overdue) EXPECT(model.began.contains(key) && now - model.began.at(key) >= hold::kDeadlineMs);
-  for (const auto& [key, at] : model.began) {
+  for (int key : overdue) EXPECT(model.began.contains(key) && now - model.renewed.at(key) >= hold::kDeadlineMs);
+  for (const auto& [key, at] : model.renewed) {
     EXPECT((now - at >= hold::kDeadlineMs) == (std::find(overdue.begin(), overdue.end(), key) != overdue.end()));
     EXPECT((book.RemainingMs(key, now) == 0) == (now - at >= hold::kDeadlineMs));
   }
@@ -241,11 +268,16 @@ void Step(Book& book, Model& model, int64_t& now, Event event) {
       EXPECT(began == !model.began.contains(key));
       if (began) {
         model.began[key] = now;
+        model.renewed[key] = now;
         model.waiting[key];
         ++model.begins;
       }
       return;
     }
+    case Event::kRenew0:
+      EXPECT(book.Renew(0, kBlocker, now) == model.began.contains(0));
+      if (model.began.contains(0)) model.renewed[0] = now;
+      return;
     case Event::kDefer0:
     case Event::kDefer1: {
       const int key = event == Event::kDefer0 ? 0 : 1;
@@ -264,7 +296,7 @@ void Step(Book& book, Model& model, int64_t& now, Event event) {
     case Event::kTick: now += hold::kDeadlineMs / 2; return;
     case Event::kExpire:
       for (int key : book.Overdue(now)) Finish(book, model, key, Ending::kTimedOut, now);
-      for (const auto& [key, at] : model.began) EXPECT(now - at < hold::kDeadlineMs);
+      for (const auto& [key, at] : model.renewed) EXPECT(now - at < hold::kDeadlineMs);
       return;
   }
 }
@@ -293,7 +325,7 @@ void EveryReachableSequenceKeepsTheInvariants() {
     while (at < kDepth && ++path[at] == kEvents.size()) path[at++] = 0;
     if (at == kDepth) break;
   }
-  EXPECT(sequences == 1000000);
+  EXPECT(sequences == 1771561);
 }
 
 }
@@ -301,6 +333,7 @@ void EveryReachableSequenceKeepsTheInvariants() {
 int main() {
   SchemesMatchTheMacHold();
   DeadlineIsTenSeconds();
+  AskingAgainRestartsOnlyARunningHold();
   AnEarlyDeadlineWakeRearmsInsteadOfStranding();
   BeginDeferAndReadyResumeEveryWaiterOnce();
   GiveUpResumesButProfileGoneDropsWaiters();

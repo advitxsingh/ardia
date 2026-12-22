@@ -1474,7 +1474,7 @@ class RulesetHoldTests(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertRegex(ran.stdout, r'^8 tests, \d+ checks, 0 failures$')
+        self.assertRegex(ran.stdout, r'^9 tests, \d+ checks, 0 failures$')
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_the_hold_state_machine_walks_every_reachable_sequence(self):
@@ -1573,6 +1573,20 @@ class RulesetHoldTests(unittest.TestCase):
         self.assertIn('base::WeakPtr<HoldThrottle>', glue)
         self.assertNotIn('base::Unretained', glue)
 
+    def test_asking_again_never_starts_a_hold_on_any_system(self):
+        glue = (DESKTOP / 'ac_desktop_ruleset_hold.cc').read_text()
+        desktop = glue[glue.index('bool HoldDesktopNavigationsForRulesets('):]
+        self.assertRegex(desktop, r'if \(renew\) \{\s*return Holds\(\)\.Renew\(original, extension_id, NowMs\(\)\);\s*\}')
+        self.assertLess(desktop.index('if (renew) {'), desktop.index('Holds().Begin('))
+        mac = (REPO / 'engine/ardiacore/src/ardia/core/ac_navigation_hold.mm').read_text()
+        started = mac[mac.index('bool HoldNavigationsForRulesets('):]
+        self.assertRegex(started, r'if \(renew\) \{\s*return running && running->Renew\(extension_id\);\s*\}')
+        self.assertLess(started.index('if (renew) {'), started.index('std::make_unique<Hold>('))
+        renewed = mac[mac.index('bool Renew('):]
+        renewed = renewed[:renewed.index('\n  }\n')]
+        self.assertRegex(renewed, r'if \(extension_id != extension_id_\) \{\s*return false;')
+        self.assertIn('deadline_.Reset();', renewed)
+
     def test_the_shared_profile_ops_answer_every_hold_op(self):
         ops = (DESKTOP / 'ac_desktop_profile_ops.cc').read_text()
         dispatch = ops[ops.index('void DispatchDesktopProfileOp('):]
@@ -1580,8 +1594,9 @@ class RulesetHoldTests(unittest.TestCase):
         handled = handled[:handled.index('  if (op == "fetchIcon") {')]
         for op in HOLD_OPS:
             self.assertIn(f'op == "{op}"', handled)
-        for call in ('HoldDesktopNavigationsForRulesets(target, extension_id);',
-                     'ReleaseDesktopNavigationHold(target, StringArg(args, "reason"));',
+        self.assertRegex(handled, r'answer\.Set\("held", HoldDesktopNavigationsForRulesets\(\s*target, extension_id,\s*'
+                                  r'args\.FindBool\("renew"\)\.value_or\(false\)\)\);')
+        for call in ('ReleaseDesktopNavigationHold(target, StringArg(args, "reason"));',
                      'ReleaseDesktopNavigationHoldReady(target);'):
             self.assertIn(call, handled)
         unsupported = json.loads((REPO / 'engine/desktop-unsupported-ops.json').read_text())
@@ -2177,9 +2192,10 @@ void StartDesktopIconFetch(GURL target,
 }
 
 std::vector<std::tuple<std::string, Profile*, std::string>> g_navigation_hold_calls;
-bool HoldDesktopNavigationsForRulesets(Profile* profile, const std::string& extension_id) {
-  g_navigation_hold_calls.emplace_back("hold", profile, extension_id);
-  return true;
+bool g_navigation_hold_runs = true;
+bool HoldDesktopNavigationsForRulesets(Profile* profile, const std::string& extension_id, bool renew) {
+  g_navigation_hold_calls.emplace_back(renew ? "renew" : "hold", profile, extension_id);
+  return g_navigation_hold_runs;
 }
 void ReleaseDesktopNavigationHold(Profile* profile, const std::string& reason) {
   g_navigation_hold_calls.emplace_back("release", profile, reason);
@@ -2344,9 +2360,23 @@ int main() {
     hold.Set("op", "holdNavigationsUntilRulesetsOf");
     hold.Set("profile", "");
     hold.Set("extensionId", blocker);
-    assert(run(hold).FindBool("ok") == true);
+    base::DictValue began = run(hold);
+    assert(began.FindBool("ok") == true && began.FindBool("held") == true);
     assert(g_navigation_hold_calls.size() == 1);
     assert(g_navigation_hold_calls.back() == std::make_tuple(std::string("hold"), &regular, blocker));
+
+    base::DictValue again;
+    again.Set("op", "holdNavigationsUntilRulesetsOf");
+    again.Set("profile", "");
+    again.Set("extensionId", blocker);
+    again.Set("renew", true);
+    assert(run(again).FindBool("held") == true);
+    assert(g_navigation_hold_calls.back() == std::make_tuple(std::string("renew"), &regular, blocker));
+    g_navigation_hold_runs = false;
+    base::DictValue too_late = run(again);
+    assert(too_late.FindBool("ok") == true && too_late.FindBool("held") == false);
+    g_navigation_hold_runs = true;
+    g_navigation_hold_calls.resize(1);
 
     base::DictValue bad_id;
     bad_id.Set("op", "holdNavigationsUntilRulesetsOf");

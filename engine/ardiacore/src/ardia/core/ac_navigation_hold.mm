@@ -52,6 +52,14 @@ class Hold : public ProfileObserver {
   }
   const std::string& extension_id() const { return extension_id_; }
 
+  bool Renew(const std::string& extension_id) {
+    if (extension_id != extension_id_) {
+      return false;
+    }
+    deadline_.Reset();
+    return true;
+  }
+
   void Release(bool in_force, const std::string& why);
 
   void OnProfileWillBeDestroyed(Profile* profile) override;
@@ -159,21 +167,26 @@ void OnRulesetsInForce(content::BrowserContext* context,
 
 }
 
-void HoldNavigationsForRulesets(Profile* profile, const std::string& extension_id) {
+bool HoldNavigationsForRulesets(Profile* profile, const std::string& extension_id, bool renew) {
   g_ardia_dnr_rulesets_in_force = &OnRulesetsInForce;
-  Profile* original = profile->GetOriginalProfile();
-  if (Holds().contains(original)) {
-    return;
+  Hold* running = HoldFor(profile);
+  if (renew) {
+    return running && running->Renew(extension_id);
   }
+  if (running) {
+    return true;
+  }
+  Profile* original = profile->GetOriginalProfile();
   auto* rules =
       extensions::declarative_net_request::RulesMonitorService::Get(original);
   if (!rules) {
-    return;
+    return false;
   }
   if (rules->ruleset_manager()->GetMatcherForExtension(extension_id)) {
-    return;
+    return false;
   }
   Holds()[original] = std::make_unique<Hold>(original, extension_id);
+  return true;
 }
 
 void ReleaseNavigationHold(Profile* profile, const std::string& reason) {

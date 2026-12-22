@@ -201,12 +201,16 @@ void InstallDesktopNavigationHold() {
 }
 
 bool HoldDesktopNavigationsForRulesets(Profile* profile,
-                                       const std::string& extension_id) {
+                                       const std::string& extension_id,
+                                       bool renew) {
   if (!profile || extension_id.empty()) {
     return false;
   }
   InstallDesktopNavigationHold();
   Profile* original = profile->GetOriginalProfile();
+  if (renew) {
+    return Holds().Renew(original, extension_id, NowMs());
+  }
   if (Holds().Holds(original)) {
     return true;
   }
