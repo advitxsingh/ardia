@@ -99,7 +99,7 @@ unsafe extern "system" fn power_callback(
     _setting: *const c_void,
 ) -> u32 {
     if let Some(hub) = crate::system_state::WatchHub::existing() {
-        hub.refresh_with(read);
+        hub.ask_for_power();
     }
     ERROR_SUCCESS
 }

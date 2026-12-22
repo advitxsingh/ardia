@@ -90,6 +90,7 @@ pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
 const UNNOTIFIED_READ_EVERY: Duration = Duration::from_secs(5);
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
+type PowerReader = Box<dyn Fn() -> SystemState + Send + Sync>;
 
 pub(crate) struct WatchHub {
     refresh_lock: Mutex<()>,
@@ -98,6 +99,9 @@ pub(crate) struct WatchHub {
     next_id: AtomicU64,
     active: AtomicBool,
     started: Once,
+    power_reader: OnceLock<PowerReader>,
+    power_asked: AtomicBool,
+    power_being_read: AtomicBool,
 }
 
 static WATCH_HUB: OnceLock<WatchHub> = OnceLock::new();
@@ -119,6 +123,9 @@ impl WatchHub {
             next_id: AtomicU64::new(1),
             active: AtomicBool::new(false),
             started: Once::new(),
+            power_reader: OnceLock::new(),
+            power_asked: AtomicBool::new(false),
+            power_being_read: AtomicBool::new(false),
         }
     }
 
@@ -134,31 +141,53 @@ impl WatchHub {
         reader: impl Fn() -> SystemState + Send + Sync + 'static,
     ) {
         self.started.call_once(|| {
+            let _ = self.power_reader.set(Box::new(reader));
             let notified = register();
             self.active.store(true, Ordering::Release);
-            self.read_power(Duration::ZERO, !notified, Arc::new(reader));
+            self.ask_for_power();
+            if !notified {
+                self.keep_asking_for_power();
+            }
         });
     }
 
-    fn read_power(
-        &'static self,
-        after: Duration,
-        again: bool,
-        reader: Arc<dyn Fn() -> SystemState + Send + Sync>,
-    ) {
-        crate::counted::schedule_under("ardia-power-read", after, move || {
-            let counting = crate::counted::token();
-            let spawned = crate::counted::thread_under("ardia-power-read", counting, move || {
-                ardia_platform::scheduling::ThreadRole::Utility.apply();
-                self.refresh_with(&*reader);
-                if again {
-                    self.read_power(UNNOTIFIED_READ_EVERY, again, reader);
-                }
-            });
-            if let Err(problem) = spawned {
-                log::warn!("the battery state isn't read: {problem}");
-            }
+    fn keep_asking_for_power(&'static self) {
+        crate::counted::schedule_under("ardia-power-read", UNNOTIFIED_READ_EVERY, move || {
+            self.ask_for_power();
+            self.keep_asking_for_power();
         });
+    }
+
+    pub(crate) fn ask_for_power(&'static self) {
+        self.power_asked.store(true, Ordering::SeqCst);
+        if self.power_being_read.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let counting = crate::counted::token();
+        let spawned = crate::counted::thread_under("ardia-power-read", counting, move || {
+            ardia_platform::scheduling::ThreadRole::Utility.apply();
+            self.read_power_while_asked();
+        });
+        if let Err(problem) = spawned {
+            self.power_being_read.store(false, Ordering::SeqCst);
+            log::warn!("the battery state isn't read: {problem}");
+        }
+    }
+
+    fn read_power_while_asked(&self) {
+        loop {
+            while self.power_asked.swap(false, Ordering::SeqCst) {
+                if let Some(reader) = self.power_reader.get() {
+                    self.refresh_with(reader);
+                }
+            }
+            self.power_being_read.store(false, Ordering::SeqCst);
+            if !self.power_asked.load(Ordering::SeqCst)
+                || self.power_being_read.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+        }
     }
 
     pub(crate) fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
@@ -491,6 +520,69 @@ mod tests {
             assert_eq!(notices.recv_timeout(GIVE_UP), Ok(answered));
             assert!(notices.try_recv().is_err());
         }
+    }
+
+    #[test]
+    fn asking_for_power_never_reads_on_the_callers_thread_and_ends_in_one_more_reading() {
+        let first = SystemState {
+            physical_memory: 16 << 30,
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let plugged_in = SystemState {
+            power_unread: false,
+            ..first
+        };
+        let unplugged = SystemState {
+            on_battery: true,
+            ..plugged_in
+        };
+        let hub = leaked(first);
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        let (begun, readings) = std::sync::mpsc::channel();
+        let (answer, held) = std::sync::mpsc::channel::<SystemState>();
+        let held = Mutex::new(held);
+        let ask_three_times = move || (0..3).for_each(|_| hub.ask_for_power());
+        let (started, returned) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            hub.start_with(
+                || {
+                    ask_three_times();
+                    true
+                },
+                move || {
+                    let _ = begun.send(());
+                    held.lock().recv().unwrap_or(plugged_in)
+                },
+            );
+            let _ = started.send(());
+        });
+        assert_eq!(
+            returned.recv_timeout(GIVE_UP),
+            Ok(()),
+            "the caller waits for the reading it asked for"
+        );
+        assert_eq!(readings.recv_timeout(GIVE_UP), Ok(()));
+        ask_three_times();
+        assert!(readings.try_recv().is_err(), "two readings at once");
+        answer.send(plugged_in).unwrap();
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(plugged_in));
+        assert_eq!(
+            readings.recv_timeout(GIVE_UP),
+            Ok(()),
+            "what was asked during a reading is lost"
+        );
+        answer.send(unplugged).unwrap();
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(unplugged));
+        let ended = std::time::Instant::now() + GIVE_UP;
+        while hub.power_being_read.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < ended, "the reading never ends");
+            std::thread::yield_now();
+        }
+        assert!(readings.try_recv().is_err(), "more than one more reading");
     }
 
     #[test]
