@@ -76,6 +76,16 @@ impl SystemState {
     }
 }
 
+pub(crate) fn trace_memory_pressure(previous: SystemState, next: SystemState) {
+    if previous.memory_pressure != next.memory_pressure {
+        ardia_profile::trace::flight::note(
+            ardia_profile::trace::flight::EventKind::MemoryPressure,
+            next.memory_pressure.severity().into(),
+            0,
+        );
+    }
+}
+
 pub const LOW_POWER_TEST_KEY: &str = "lowPowerMode";
 
 pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
@@ -215,18 +225,21 @@ impl WatchHub {
     }
 
     pub(crate) fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
+        self.refresh(reader, |_, read| read);
+    }
+
+    pub(crate) fn refresh(
+        &self,
+        reader: impl FnOnce() -> SystemState,
+        merge: impl FnOnce(SystemState, SystemState) -> SystemState,
+    ) {
         let changed = {
             let _refresh = self.refresh_lock.lock();
-            let next = reader();
+            let read = reader();
             let mut guard = self.state.lock();
+            let next = merge(*guard, read);
             let previous = std::mem::replace(&mut *guard, next);
-            if previous.memory_pressure != next.memory_pressure {
-                ardia_profile::trace::flight::note(
-                    ardia_profile::trace::flight::EventKind::MemoryPressure,
-                    next.memory_pressure.severity().into(),
-                    0,
-                );
-            }
+            trace_memory_pressure(previous, next);
             previous.on_battery != next.on_battery
                 || previous.low_power_mode != next.low_power_mode
                 || previous.memory_pressure != next.memory_pressure
