@@ -51,11 +51,7 @@ impl Loss {
     }
 
     fn count(self) -> Value {
-        if self.uncounted {
-            Value::Null
-        } else {
-            json!(self.dropped)
-        }
+        (!self.uncounted).then_some(self.dropped).into()
     }
 
     fn event(self) -> Option<(String, Value)> {

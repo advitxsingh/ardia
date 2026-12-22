@@ -481,11 +481,14 @@ mod tests {
             let answer = futures::executor::block_on(styles_in(&inspection, "p", None));
             let answer = answer.expect("styles");
             assert_eq!(answer["truncated"], want);
-            assert_eq!(
-                answer["eventsDropped"],
-                json!((dropped > 0).then_some(dropped))
-            );
+            let count = (dropped > 0).then(|| json!(dropped));
+            assert_eq!(answer.get("eventsDropped"), count.as_ref());
         }
+        crate::control_ops::devtools::lose_from_every_inspection();
+        let answer = futures::executor::block_on(styles_in(&inspection, "p", None));
+        let answer = answer.expect("styles");
+        assert_eq!(answer["truncated"], true);
+        assert_eq!(answer.get("eventsDropped"), Some(&Value::Null));
     }
 
     #[test]

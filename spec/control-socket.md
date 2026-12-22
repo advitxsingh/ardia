@@ -1148,10 +1148,10 @@ always has `truncated`; everything else is added only then).
 - `eventsDropped` counts DevTools events. One `Tracing.dataCollected` event holds many trace entries.
 - It adds up what this limit dropped, what the engine says it dropped, and events the engine cut because they were over
   16 MiB. Each is counted once.
-- It's `null` when some may be gone but the number can't be known: Ardia's queue for all engine events overflowed, and
-  that doesn't tell which session lost any.
-- Not included: what the engine dropped after the last event it sent, and on Windows and Linux single events over 4 MiB,
-  which are turned away before they are matched to a session.
+- It's `null` when some may be gone but the number can't be known. Either Ardia's queue for all engine events overflowed,
+  or on Windows and Linux a single event was still over 16 MiB when it reached the app. Neither tells which session lost
+  any, so every open inspection says so.
+- Not included: what the engine dropped after the last event it sent.
 - `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
   more than 1,000,000 entries.
 
@@ -1163,9 +1163,10 @@ and never for a private window's page.
 **Engine.** The tab-reading methods run on the engine's event-capable sessions (`engine.cliDevToolsOpen` with
 `scope: "inspect"`, `ac_cli_devtools_sessions.cc`, #4055): a separate DevTools client per session that never shares or
 resets another client's overrides, sends only the same `INSPECTION_METHODS` list again in the engine (an inspect session
-refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; trace chunks up
-to 16 MiB). On Windows, whose engine has no such session yet, they answer `failed` with "This Ardia can't open a DevTools
-inspection session on a tab yet." Ardia's app makes no request for a source map: React Native's `fetch` follows
+refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; events up to
+16 MiB arrive whole on every OS). A tab with no live page, such as a sleeping one, has nothing to attach to:
+`perfTrace`, `issues`, `styles` and `logpoint` then answer `failed` with "This Ardia can't open a DevTools inspection
+session on a tab yet.", on every OS. Ardia's app makes no request for a source map: React Native's `fetch` follows
 redirects and buffers whole bodies, so it can't enforce the limits such a fetch needs.
 
 **Why not the DevTools frontend's own trace engine.** `third_party/devtools-frontend`'s `models/trace` handlers and

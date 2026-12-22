@@ -701,6 +701,17 @@ async fn session_gone(
     )
 }
 
+pub fn lose_from_every_inspection() -> Vec<(i64, String, String)> {
+    with_inspecting(|book| {
+        book.iter_mut()
+            .map(|(session, watched)| {
+                watched.events.lose_uncounted();
+                (*session, watched.profile.clone(), watched.owner.clone())
+            })
+            .collect()
+    })
+}
+
 pub fn reconcile(c: &AppCoordinator) {
     LOSSES.with(|losses| *losses += 1);
     let held: Vec<(i64, Owned)> = with_sessions(|sessions| {
@@ -709,14 +720,7 @@ pub fn reconcile(c: &AppCoordinator) {
             .map(|(session, owned)| (*session, owned.clone()))
             .collect()
     });
-    let inspected: Vec<(i64, String, String)> = with_inspecting(|book| {
-        book.iter_mut()
-            .map(|(session, watched)| {
-                watched.events.lose_uncounted();
-                (*session, watched.profile.clone(), watched.owner.clone())
-            })
-            .collect()
-    });
+    let inspected = lose_from_every_inspection();
     if held.is_empty() && inspected.is_empty() {
         return;
     }

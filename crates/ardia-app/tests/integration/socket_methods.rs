@@ -1125,7 +1125,8 @@ fn logpoint_engine(engine: &MockBrowserEngine) {
 
 #[test]
 fn an_inspection_that_lost_events_says_its_answer_is_truncated() {
-    for dropped in [0, 3] {
+    const UNKNOWN: i64 = -1;
+    for dropped in [0, 3, UNKNOWN] {
         let r = running();
         let tab = r.open(&r.main_window(), "http://127.0.0.1/lossy");
         logpoint_engine(&r.engine);
@@ -1133,6 +1134,13 @@ fn an_inspection_that_lost_events_says_its_answer_is_truncated() {
         let emitter = r.engine.clone();
         engine.set_service_handler("ac_cli_devtools_send", move |_, args| {
             let result = match args["method"].as_str().unwrap_or_default() {
+                "Audits.enable" | "Debugger.enable" if dropped == UNKNOWN => {
+                    emitter.emit(EngineEvent::EventsDropped {
+                        count: 1,
+                        resync: false,
+                    });
+                    json!({})
+                }
                 "Audits.enable" | "Debugger.enable" => {
                     emitter.emit(service(
                         "cliDevTools",
@@ -1152,16 +1160,24 @@ fn an_inspection_that_lost_events_says_its_answer_is_truncated() {
                 c.call("devtools.logpoint", json!({ "tab": tab, "url": "http://127.0.0.1/app.js", "line": 1, "expression": "1" })),
             ]
         });
-        let want = if dropped > 0 {
-            json!(true)
-        } else {
-            Value::Null
+        let count = match dropped {
+            0 => None,
+            UNKNOWN => Some(Value::Null),
+            counted => Some(json!(counted)),
         };
+        let truncated = count.as_ref().map(|_| json!(true));
         for reply in replies {
             assert!(reply.get("error").is_none(), "{reply}");
-            assert_eq!(reply["result"]["truncated"], want, "{reply}");
-            let count = (dropped > 0).then_some(dropped);
-            assert_eq!(reply["result"]["eventsDropped"], json!(count), "{reply}");
+            assert_eq!(
+                reply["result"].get("truncated"),
+                truncated.as_ref(),
+                "{reply}"
+            );
+            assert_eq!(
+                reply["result"].get("eventsDropped"),
+                count.as_ref(),
+                "{reply}"
+            );
         }
     }
 }
