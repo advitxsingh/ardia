@@ -8,7 +8,7 @@ use crate::record::{
     record_latency_since, record_since, report_fps, take_fps_events, window_frame_counts,
     window_opening,
 };
-use crate::report::SLOW_FRAME_EVENT;
+use crate::report::{FPS_EVENT, SLOW_FRAME_EVENT};
 use crate::{FrameMetric, FrameSlot};
 
 const MS_NS: u64 = 1_000_000;
@@ -194,10 +194,10 @@ fn a_frame_that_slept_reports_neither_a_slow_frame_nor_a_stutter() {
         fps_totals()[FrameSlot::Main as usize].write(&WindowFps::default(), &mut totals, "");
         assert_eq!(totals["missed_refreshes"], 0);
         submit(FrameActivity::Click, false, 0, 300 * MS_NS);
-        let slow = take_fps_events(0);
-        assert_eq!(slow.len(), 1);
-        assert_eq!(slow[0].0, SLOW_FRAME_EVENT);
-        assert_eq!(slow[0].1["work_us"], 300_000);
+        let reports = take_fps_events(0);
+        let kinds: Vec<_> = reports.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, [SLOW_FRAME_EVENT, FPS_EVENT]);
+        assert_eq!(reports[0].1["work_us"], 300_000);
         report_fps(false);
     });
 }
