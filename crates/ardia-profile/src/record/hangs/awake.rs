@@ -14,7 +14,8 @@ use crate::record::now_ns;
 pub(super) const CLOCK_NOISE_NS: u64 = 50_000_000;
 const LOGGED_SLEEPS: usize = 8;
 static SLEPT_BEFORE_TURN_NS: AtomicU64 = AtomicU64::new(u64::MAX);
-static SLEPT_WHEN_LOGGED_NS: AtomicU64 = AtomicU64::new(u64::MAX);
+const NEVER_LOGGED: u64 = u64::MAX;
+static SLEPT_WHEN_LOGGED_NS: AtomicU64 = AtomicU64::new(NEVER_LOGGED);
 static SLEEPS: Mutex<SleepLog> = Mutex::new(SleepLog::EMPTY);
 #[cfg(test)]
 static TEST_SLEPT_NS: AtomicU64 = AtomicU64::new(0);
@@ -41,9 +42,18 @@ impl SleepLog {
         next: 0,
     };
 
-    fn push(&mut self, sleep: Sleep) {
-        self.recent[self.next] = sleep;
-        self.next = (self.next + 1) % LOGGED_SLEEPS;
+    fn log(&mut self, slept_ns: u64, noticed_at_ns: u64) {
+        if !is_news(slept_ns) {
+            return;
+        }
+        let logged_ns = SLEPT_WHEN_LOGGED_NS.swap(slept_ns, Relaxed);
+        if logged_ns != NEVER_LOGGED {
+            self.recent[self.next] = Sleep {
+                noticed_at_ns,
+                slept_ns: slept_ns - logged_ns,
+            };
+            self.next = (self.next + 1) % LOGGED_SLEEPS;
+        }
     }
 
     fn slept_between_ns(&self, start_ns: u64, end_ns: u64) -> u64 {
@@ -70,27 +80,18 @@ pub(crate) fn slept_ns() -> u64 {
 
 pub(super) fn turn_began() {
     let slept_ns = slept_ns();
-    log_sleep(slept_ns);
+    if is_news(slept_ns) {
+        let noticed_at_ns = now_ns();
+        if let Some(mut sleeps) = SLEEPS.try_lock() {
+            sleeps.log(slept_ns, noticed_at_ns);
+        }
+    }
     SLEPT_BEFORE_TURN_NS.store(slept_ns, Relaxed);
 }
 
-fn log_sleep(slept_ns: u64) {
-    let new_since = |logged_ns: u64| slept_ns.saturating_sub(logged_ns) >= CLOCK_NOISE_NS;
+fn is_news(slept_ns: u64) -> bool {
     let logged_ns = SLEPT_WHEN_LOGGED_NS.load(Relaxed);
-    if logged_ns != u64::MAX && !new_since(logged_ns) {
-        return;
-    }
-    let mut sleeps = SLEEPS.lock();
-    let logged_ns = SLEPT_WHEN_LOGGED_NS.load(Relaxed);
-    if logged_ns == u64::MAX {
-        SLEPT_WHEN_LOGGED_NS.store(slept_ns, Relaxed);
-    } else if new_since(logged_ns) {
-        SLEPT_WHEN_LOGGED_NS.store(slept_ns, Relaxed);
-        sleeps.push(Sleep {
-            noticed_at_ns: now_ns(),
-            slept_ns: slept_ns - logged_ns,
-        });
-    }
+    logged_ns == NEVER_LOGGED || slept_ns.saturating_sub(logged_ns) >= CLOCK_NOISE_NS
 }
 
 pub(crate) fn slept_between_ns(start_ns: u64, end_ns: u64) -> u64 {
@@ -99,8 +100,10 @@ pub(crate) fn slept_between_ns(start_ns: u64, end_ns: u64) -> u64 {
     }
     #[cfg(test)]
     TEST_LOOKUPS.fetch_add(1, Relaxed);
-    log_sleep(slept_ns());
-    SLEEPS.lock().slept_between_ns(start_ns, end_ns)
+    let (slept_ns, noticed_at_ns) = (slept_ns(), now_ns());
+    let mut sleeps = SLEEPS.lock();
+    sleeps.log(slept_ns, noticed_at_ns);
+    sleeps.slept_between_ns(start_ns, end_ns)
 }
 
 pub(crate) fn awake_between_ns(start_ns: u64, end_ns: u64) -> u64 {
@@ -160,6 +163,6 @@ pub(super) fn reset_for_tests() {
     TEST_SLEPT_NS.store(0, Relaxed);
     TEST_LOOKUPS.store(0, Relaxed);
     SLEPT_BEFORE_TURN_NS.store(u64::MAX, Relaxed);
-    SLEPT_WHEN_LOGGED_NS.store(u64::MAX, Relaxed);
+    SLEPT_WHEN_LOGGED_NS.store(NEVER_LOGGED, Relaxed);
     *SLEEPS.lock() = SleepLog::EMPTY;
 }

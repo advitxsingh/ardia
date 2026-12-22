@@ -221,6 +221,30 @@ fn slept_time_is_never_looked_up_for_a_measurement_under_the_floor() {
     });
 }
 
+#[test]
+fn a_turn_never_waits_for_another_thread_that_reads_the_sleep_log() {
+    on_every_awake_machine(|machine| {
+        let started = now_ns();
+        machine.sleep(HOUR_NS);
+        machine.work(SECOND_NS);
+        let reading = SLEEPS.lock();
+        let (began, returned) = std::sync::mpsc::channel();
+        let turn = std::thread::spawn(move || {
+            turn_began();
+            let _ = began.send(());
+        });
+        assert_eq!(
+            returned.recv_timeout(Duration::from_secs(60)),
+            Ok(()),
+            "the turn waits for the sleep log"
+        );
+        drop(reading);
+        turn.join().unwrap();
+        turn_began();
+        assert_eq!(awake_between_ns(started, now_ns()), SECOND_NS);
+    });
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Event {
     ShortWork,
