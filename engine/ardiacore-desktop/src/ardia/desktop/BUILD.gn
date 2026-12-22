@@ -30,6 +30,7 @@ source_set("policies") {
     "ac_desktop_window_state.h",
     "generated/ac_desktop_routes.h",
   ]
+  public_deps = [ "//chrome/browser/ardia:quiet_time" ]
 }
 
 source_set("cores") {

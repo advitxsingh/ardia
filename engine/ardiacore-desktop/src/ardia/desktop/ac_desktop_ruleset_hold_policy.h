@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "chrome/browser/ardia/ac_quiet_time.h"
+
 namespace ardia::desktop_ruleset_hold {
 
 inline constexpr int64_t kDeadlineMs = 10000;
@@ -83,8 +85,9 @@ class Book {
     if (extension_id.empty() || holds_.contains(key)) {
       return false;
     }
-    holds_.emplace(key, Entry{std::move(extension_id), now_ms, now_ms,
-                              std::nullopt, {}, std::move(guard)});
+    holds_.emplace(key, Entry{std::move(extension_id), now_ms,
+                              ardia::QuietTime(now_ms), std::nullopt, {},
+                              std::move(guard)});
     return true;
   }
 
@@ -93,8 +96,14 @@ class Book {
     if (found == holds_.end() || found->second.extension_id != extension_id) {
       return false;
     }
-    found->second.renewed_ms = std::max(found->second.renewed_ms, now_ms);
+    found->second.quiet.Heard(now_ms);
     return true;
+  }
+
+  void Beat(int64_t now_ms) {
+    for (auto& [key, entry] : holds_) {
+      entry.quiet.Beat(now_ms);
+    }
   }
 
   bool Defer(const Key& key, Waiter waiter, int64_t now_ms) {
@@ -134,13 +143,13 @@ class Book {
     if (found == holds_.end()) {
       return std::nullopt;
     }
-    return std::max<int64_t>(0, kDeadlineMs - (now_ms - found->second.renewed_ms));
+    return std::max<int64_t>(0, kDeadlineMs - found->second.quiet.QuietMs(now_ms));
   }
 
   std::vector<Key> Overdue(int64_t now_ms) const {
     std::vector<Key> overdue;
     for (const auto& [key, entry] : holds_) {
-      if (now_ms - entry.renewed_ms >= kDeadlineMs) {
+      if (entry.quiet.QuietMs(now_ms) >= kDeadlineMs) {
         overdue.push_back(key);
       }
     }
@@ -151,7 +160,7 @@ class Book {
   struct Entry {
     std::string extension_id;
     int64_t began_ms = 0;
-    int64_t renewed_ms = 0;
+    ardia::QuietTime quiet;
     std::optional<int64_t> first_waited_ms;
     std::vector<Waiter> waiters;
     Guard guard;

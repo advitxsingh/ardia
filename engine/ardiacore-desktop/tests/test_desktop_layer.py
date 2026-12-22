@@ -1459,6 +1459,7 @@ class TabRevealTests(unittest.TestCase):
             self.build_and_run(scratch, 'tab_reveal_test_sanitized', sanitize)
 
 
+QUIET_TIME = REPO / 'engine/chromium/src/chrome/browser/ardia/ac_quiet_time.h'
 HOLD_OPS = ('holdNavigationsUntilRulesetsOf', 'releaseNavigationHold', 'releaseNavigationHoldReady')
 
 
@@ -1469,12 +1470,13 @@ class RulesetHoldTests(unittest.TestCase):
         if compiler_is_clang(compiler):
             flags += ['-Wshorten-64-to-32', '-Wunsafe-buffer-usage']
         binary = pathlib.Path(scratch, name)
-        built = subprocess.run([compiler, *flags, *extra, '-I', str(SOURCE), str(ROOT / 'tests/ruleset_hold_policy_test.cc'),
+        built = subprocess.run([compiler, *flags, *extra, '-I', str(SOURCE),
+                                '-I', str(QUIET_TIME.parents[3]), str(ROOT / 'tests/ruleset_hold_policy_test.cc'),
                                 '-o', str(binary)], capture_output=True, text=True, timeout=300)
         self.assertEqual(built.returncode, 0, built.stderr)
         ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertRegex(ran.stdout, r'^14 tests, \d+ checks, 0 failures$')
+        self.assertRegex(ran.stdout, r'^18 tests, \d+ checks, 0 failures$')
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_the_hold_state_machine_walks_every_reachable_sequence(self):
@@ -1556,18 +1558,18 @@ class RulesetHoldTests(unittest.TestCase):
         guard = glue[glue.index('class HoldGuard : public ProfileObserver {'):]
         guard = guard[:guard.index('\n};\n')]
         self.assertIn('observation_.Observe(profile);', guard)
-        self.assertIn('Arm(policy::kDeadlineMs);', guard)
-        self.assertIn('deadline_.Start(FROM_HERE, base::Milliseconds(delay_ms),', guard)
-        passed = glue[glue.index('void HoldGuard::DeadlinePassed() {'):]
+        self.assertIn('Arm(ardia::kQuietBeatMs);', guard)
+        self.assertIn('beat_.Start(FROM_HERE, base::Milliseconds(delay_ms),', guard)
+        passed = glue[glue.index('void HoldGuard::OnBeat() {'):]
         passed = passed[:passed.index('\n}\n')]
-        self.assertIn('Holds().RemainingMs(profile_, NowMs())', passed)
-        self.assertRegex(passed, r'if \(left && \*left > 0\) \{\s*Arm\(\*left\);\s*return;')
-        self.assertTrue(passed.rstrip().endswith('EndOverdueHolds();'))
+        self.assertLess(passed.index('Holds().Beat(now_ms);'), passed.index('Holds().RemainingMs(profile_, now_ms)'))
+        self.assertRegex(passed, r'if \(left && \*left > 0\) \{\s*Arm\(std::min\(\*left, ardia::kQuietBeatMs\)\);\s*return;')
+        self.assertTrue(passed.rstrip().endswith('EndOverdueHolds(now_ms);'))
         begin = glue[glue.index('bool HoldDesktopNavigationsForRulesets('):]
         self.assertRegex(begin, r'const int64_t began_ms = NowMs\(\);\s*return Holds\(\)\.Begin\(original, extension_id, began_ms,')
         gone = guard[guard.index('void OnProfileWillBeDestroyed('):]
         self.assertLess(gone.index('observation_.Reset();'), gone.index('EndHold(profile_, policy::Ending::kProfileGone'))
-        self.assertIn('deadline_.Stop();', gone)
+        self.assertIn('beat_.Stop();', gone)
         self.assertRegex(glue, r'std::make_unique<HoldGuard>\(original\)\);')
         self.assertIn('BindOnce(&HoldThrottle::ResumeHeld,', glue)
         self.assertIn('base::WeakPtr<HoldThrottle>', glue)
@@ -1585,7 +1587,12 @@ class RulesetHoldTests(unittest.TestCase):
         renewed = mac[mac.index('bool Renew('):]
         renewed = renewed[:renewed.index('\n  }\n')]
         self.assertRegex(renewed, r'if \(extension_id != extension_id_\) \{\s*return false;')
-        self.assertIn('deadline_.Reset();', renewed)
+        self.assertIn('quiet_.Heard(NowMs());', renewed)
+        beat = mac[mac.index('void Hold::OnBeat() {'):]
+        beat = beat[:beat.index('\n}\n')]
+        self.assertLess(beat.index('quiet_.Beat(now_ms);'), beat.index('quiet_.QuietMs(now_ms)'))
+        self.assertRegex(beat, r'if \(left > 0\) \{\s*Arm\(std::min\(left, ardia::kQuietBeatMs\)\);\s*return;')
+        self.assertTrue(beat.rstrip().endswith('Release(false, "timed out");'))
 
     def test_the_shared_profile_ops_answer_every_hold_op(self):
         ops = (DESKTOP / 'ac_desktop_profile_ops.cc').read_text()

@@ -183,6 +183,7 @@ source_set("core") {
     "//chrome/browser",
     "//chrome/browser/apps/platform_apps",
     "//chrome/browser/ardia",
+    "//chrome/browser/ardia:quiet_time",
     "//chrome/browser/devtools",
     "//chrome/browser/extensions",
     "//chrome/browser/permissions/system",
