@@ -718,38 +718,43 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
-    fn stopping_ends_the_pending_load(
+    struct BeforeStop {
+        load_event: usize,
+        stop_event: usize,
+        requests: usize,
+    }
+
+    fn pending_requests(server: &Server) -> usize {
+        server
+            .pending_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn loading_ends_after_stop(
         tab: &TabId,
         seen: &Seen,
         server: &Server,
-        asked_at: usize,
+        before: &BeforeStop,
     ) -> bool {
-        let requests = || {
-            server
-                .pending_requests
-                .load(std::sync::atomic::Ordering::SeqCst)
-        };
         let ended = || !services::page_loading(tab);
-        let (stopped_at, requests_at_stop) = (event_count(seen), requests());
         let stopped = Instant::now();
-        page::stop(tab);
-        drop(server.pending.lock().expect("pending request").take());
         if wait(5, ended) {
             return true;
         }
         let waited = stopped.elapsed();
         let state = load_state(tab);
-        let events = events_between(seen, stopped_at, usize::MAX);
+        let events = events_between(seen, before.stop_event, usize::MAX);
         let outcome = if wait(30, ended) {
             format!("loading ended late, after {:?}", stopped.elapsed())
         } else {
             format!("loading never ended in {:?}", stopped.elapsed())
         };
         eprintln!(
-            "still loading {waited:?} after Stop: {state}\n  {outcome}: {}\n  /pending requests: {requests_at_stop} at Stop, {} since\n  events from the load to Stop:\n    {}\n  events in the first {waited:?} after Stop:\n    {events}",
+            "still loading {waited:?} after Stop: {state}\n  {outcome}: {}\n  /pending requests: {} at Stop, {} since\n  events from the load to Stop:\n    {}\n  events in the first {waited:?} after Stop:\n    {events}",
             load_state(tab),
-            requests().saturating_sub(requests_at_stop),
-            events_between(seen, asked_at, stopped_at),
+            before.requests,
+            pending_requests(server).saturating_sub(before.requests),
+            events_between(seen, before.load_event, before.stop_event),
         );
         false
     }
@@ -860,7 +865,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         let committed = page::committed_document(tab);
         let expected_origin = site_settings::origin_of(base);
-        let before_pending = event_count(seen);
+        let load_event = event_count(seen);
         page::load(tab, &format!("http://localhost:{}/pending", server.port));
         let pending = wait(10, || {
             server.pending.lock().is_ok_and(|request| request.is_some())
@@ -875,9 +880,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 })
                 && during_pending == committed,
         );
+        let before_stop = BeforeStop {
+            load_event,
+            stop_event: event_count(seen),
+            requests: pending_requests(server),
+        };
+        page::stop(tab);
+        drop(server.pending.lock().expect("pending request").take());
         run.check(
             "the pending navigation stops",
-            stopping_ends_the_pending_load(tab, seen, server, before_pending),
+            loading_ends_after_stop(tab, seen, server, &before_stop),
         );
         unsafe {
             let view: *mut AnyObject = page::view(tab).map_or(std::ptr::null_mut(), |v| v.0.cast());
