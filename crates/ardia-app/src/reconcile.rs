@@ -1367,13 +1367,8 @@ impl AppCoordinator {
             }
         }
         for tab in before.iter().filter(|tab| !shown_now.contains(tab)) {
-            let shown_elsewhere = self
-                .bridge
-                .lock()
-                .shown
-                .iter()
-                .any(|(other, tabs)| *other != window.id && tabs.contains(tab));
-            if shown_elsewhere {
+            let moved = state.tab(tab.as_str()).filter(|t| t.window_id != window.id);
+            if moved.is_some() && self.shown_or_mounted_everywhere(state).contains(tab) {
                 continue;
             }
             self.note_tab_left_screen(tab);

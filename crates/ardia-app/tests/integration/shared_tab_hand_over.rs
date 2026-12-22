@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
-use ardia_engine::{BrowserEngine, EngineTabId, EngineWindowId, MockBrowserEngine};
+use ardia_engine::mock::MockCall;
+use ardia_engine::{BrowserEngine, EngineTabId, EngineWindowId, MockBrowserEngine, TabCommand};
 use ardia_state::actions::{Action, NewTab, Outcome};
 use ardia_state::model::TabPin;
 use ardia_state::settings::SettingsPatch;
@@ -231,5 +232,28 @@ fn a_neighbour_the_person_or_an_extension_picks_is_followed() {
         shared.pump();
         assert_eq!(shared.shown(0), OTHER, "{kind:?}: an extension's pick");
         assert_eq!(shared.shown(1), PAGE);
+    }
+}
+
+#[test]
+fn a_page_moving_to_any_window_never_leaves_the_screen() {
+    for kind in KINDS {
+        let shared = Shared::new(kind, 3);
+        for window in [1, 2, 0, 2, 1, 0] {
+            let live = shared.page();
+            shared.engine.take_calls();
+            shared.click(window, PAGE);
+            assert_eq!(shared.on_screen(window), Some(live), "{kind:?}");
+            let calls = shared.engine.take_calls();
+            let left = MockCall::Tab(live, TabCommand::ExitExclusiveAccess);
+            assert!(!calls.contains(&left), "{kind:?}: left full screen");
+            assert!(!calls.contains(&MockCall::EnterPip(live)), "{kind:?}");
+        }
+        shared.click(0, NEAR);
+        let left = MockCall::Tab(shared.page(), TabCommand::ExitExclusiveAccess);
+        assert!(
+            shared.engine.take_calls().contains(&left),
+            "{kind:?}: a page that is really hidden still leaves full screen"
+        );
     }
 }
