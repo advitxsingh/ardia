@@ -3177,6 +3177,7 @@ impl Window {
     ) -> Result<Self> {
         let WindowOptions {
             window_bounds,
+            restore_position,
             titlebar,
             focus,
             show,
@@ -3231,6 +3232,7 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                restore_position,
                 titlebar,
                 kind,
                 is_movable,
