@@ -74,6 +74,7 @@ mod macos {
         port: u16,
         requests: Mutex<HashSet<String>>,
         pending: Mutex<Option<TcpStream>>,
+        pending_requests: std::sync::atomic::AtomicUsize,
     }
 
     fn respond(mut stream: TcpStream, server: &Server) {
@@ -99,6 +100,9 @@ mod macos {
         let _ = reader.read_exact(&mut body);
         let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
         if path == "/pending" {
+            server
+                .pending_requests
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *server.pending.lock().expect("pending request") = Some(stream);
             return;
         }
@@ -193,6 +197,7 @@ mod macos {
             port: listener.local_addr().ok()?.port(),
             requests: Mutex::default(),
             pending: Mutex::default(),
+            pending_requests: std::sync::atomic::AtomicUsize::new(0),
         });
         let serving = server.clone();
         std::thread::spawn(move || {
@@ -672,6 +677,83 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn event_count(seen: &Seen) -> usize {
+        seen.lock().map_or(0, |events| events.len())
+    }
+
+    fn events_between(seen: &Seen, from: usize, to: usize) -> String {
+        let listed: Vec<String> = seen
+            .lock()
+            .map(|events| {
+                events
+                    .iter()
+                    .take(to)
+                    .skip(from)
+                    .map(|(_, event)| format!("{event:?}").chars().take(240).collect())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if listed.is_empty() {
+            "none".to_owned()
+        } else {
+            listed.join("\n    ")
+        }
+    }
+
+    fn load_state(tab: &TabId) -> String {
+        let Some(view) = page::view(tab) else {
+            return "no page".to_owned();
+        };
+        unsafe {
+            let web: *mut AnyObject = view.0.cast();
+            let url: Option<Retained<AnyObject>> = msg_send![web, URL];
+            let url: Option<Retained<NSString>> =
+                url.and_then(|url| msg_send![&*url, absoluteString]);
+            let progress: f64 = msg_send![web, estimatedProgress];
+            let loading: bool = msg_send![web, isLoading];
+            format!(
+                "loading={loading} progress={progress:.2} url={}",
+                url.map_or_else(|| "none".to_owned(), |url| url.to_string())
+            )
+        }
+    }
+
+    fn stopping_ends_the_pending_load(
+        tab: &TabId,
+        seen: &Seen,
+        server: &Server,
+        asked_at: usize,
+    ) -> bool {
+        let requests = || {
+            server
+                .pending_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let ended = || !services::page_loading(tab);
+        let (stopped_at, requests_at_stop) = (event_count(seen), requests());
+        let stopped = Instant::now();
+        page::stop(tab);
+        drop(server.pending.lock().expect("pending request").take());
+        if wait(5, ended) {
+            return true;
+        }
+        let waited = stopped.elapsed();
+        let state = load_state(tab);
+        let events = events_between(seen, stopped_at, usize::MAX);
+        let outcome = if wait(30, ended) {
+            format!("loading ended late, after {:?}", stopped.elapsed())
+        } else {
+            format!("loading never ended in {:?}", stopped.elapsed())
+        };
+        eprintln!(
+            "still loading {waited:?} after Stop: {state}\n  {outcome}: {}\n  /pending requests: {requests_at_stop} at Stop, {} since\n  events from the load to Stop:\n    {}\n  events in the first {waited:?} after Stop:\n    {events}",
+            load_state(tab),
+            requests().saturating_sub(requests_at_stop),
+            events_between(seen, asked_at, stopped_at),
+        );
+        false
+    }
+
     fn uploads_reach_the_page(
         run: &mut Run,
         tab: &TabId,
@@ -778,6 +860,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         let committed = page::committed_document(tab);
         let expected_origin = site_settings::origin_of(base);
+        let before_pending = event_count(seen);
         page::load(tab, &format!("http://localhost:{}/pending", server.port));
         let pending = wait(10, || {
             server.pending.lock().is_ok_and(|request| request.is_some())
@@ -792,11 +875,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 })
                 && during_pending == committed,
         );
-        page::stop(tab);
-        drop(server.pending.lock().expect("pending request").take());
         run.check(
             "the pending navigation stops",
-            wait(5, || !services::page_loading(tab)),
+            stopping_ends_the_pending_load(tab, seen, server, before_pending),
         );
         unsafe {
             let view: *mut AnyObject = page::view(tab).map_or(std::ptr::null_mut(), |v| v.0.cast());
