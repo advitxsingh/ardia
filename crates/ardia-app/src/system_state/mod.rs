@@ -62,6 +62,18 @@ impl SystemState {
         self.battery_level
             .is_some_and(|level| (level * 100.0).round() <= 20.0)
     }
+
+    pub(crate) fn on_battery_if_read(self) -> Option<bool> {
+        (!self.power_unread).then_some(self.on_battery)
+    }
+
+    pub(crate) fn with_power_of(self, power: Self) -> Self {
+        Self {
+            memory_pressure: self.memory_pressure,
+            physical_memory: self.physical_memory,
+            ..power
+        }
+    }
 }
 
 pub const LOW_POWER_TEST_KEY: &str = "lowPowerMode";
@@ -111,7 +123,7 @@ impl WatchHub {
     }
 
     fn global() -> &'static Self {
-        let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read_now()));
+        let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read_memory_now()));
         hub.start_with(platform::start_notifications, platform::read);
         hub
     }
@@ -135,15 +147,14 @@ impl WatchHub {
         reader: Arc<dyn Fn() -> SystemState + Send + Sync>,
     ) {
         crate::counted::schedule_under("ardia-power-read", after, move || {
-            let spawned = std::thread::Builder::new()
-                .name("ardia-power-read".into())
-                .spawn(move || {
-                    ardia_platform::scheduling::ThreadRole::Utility.apply();
-                    self.refresh_with(&*reader);
-                    if again {
-                        self.read_power(UNNOTIFIED_READ_EVERY, again, reader);
-                    }
-                });
+            let counting = crate::counted::token();
+            let spawned = crate::counted::thread_under("ardia-power-read", counting, move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
+                self.refresh_with(&*reader);
+                if again {
+                    self.read_power(UNNOTIFIED_READ_EVERY, again, reader);
+                }
+            });
             if let Err(problem) = spawned {
                 log::warn!("the battery state isn't read: {problem}");
             }
@@ -204,13 +215,27 @@ impl WatchHub {
         id
     }
 
+    pub(crate) fn watch(&'static self, on_change: Listener) -> WatchGuard {
+        WatchGuard {
+            hub: self,
+            id: self.subscribe(on_change),
+        }
+    }
+
     fn unsubscribe(&self, id: u64) {
         self.listeners.lock().retain(|(known, _)| *known != id);
     }
 }
 
-pub struct WatchGuard {
+pub(crate) struct WatchGuard {
+    hub: &'static WatchHub,
     id: u64,
+}
+
+impl WatchGuard {
+    pub(crate) fn hub(&self) -> &'static WatchHub {
+        self.hub
+    }
 }
 
 impl std::fmt::Debug for WatchGuard {
@@ -221,16 +246,12 @@ impl std::fmt::Debug for WatchGuard {
 
 impl Drop for WatchGuard {
     fn drop(&mut self) {
-        if let Some(hub) = WATCH_HUB.get() {
-            hub.unsubscribe(self.id);
-        }
+        self.hub.unsubscribe(self.id);
     }
 }
 
-pub fn watch(on_change: Listener) -> WatchGuard {
-    let hub = WatchHub::global();
-    let id = hub.subscribe(on_change);
-    WatchGuard { id }
+pub(crate) fn hub() -> &'static WatchHub {
+    WatchHub::global()
 }
 
 pub fn is_watching() -> bool {
@@ -246,7 +267,7 @@ pub fn current_for(force_low_power: bool) -> SystemState {
 pub(crate) fn current_for_hub(hub: Option<&WatchHub>, force_low_power: bool) -> SystemState {
     let mut state = match hub {
         Some(hub) if hub.active.load(Ordering::Acquire) => hub.snapshot(),
-        _ => read_now(),
+        _ => read_memory_now(),
     };
     state.low_power_mode |= force_low_power;
     state

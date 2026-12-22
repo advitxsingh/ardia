@@ -61,11 +61,11 @@ pub(crate) fn read() -> SystemState {
         battery_level,
         low_power_mode: low_power_mode(),
         power_unread: false,
-        ..read_now()
+        ..read_memory_now()
     }
 }
 
-pub(crate) fn read_now() -> SystemState {
+pub(crate) fn read_memory_now() -> SystemState {
     SystemState {
         memory_pressure: read_memory_pressure_only(),
         physical_memory: physical_memory(),

@@ -204,7 +204,7 @@ pub(crate) fn read() -> SystemState {
     PowerFiles::of_this_machine().wait_for_state()
 }
 
-pub(crate) fn read_now() -> SystemState {
+pub(crate) fn read_memory_now() -> SystemState {
     let (physical_memory, available) =
         crate::posix::read_lossy(MEMINFO).map_or((0, None), |text| meminfo(&text));
     let memory_pressure = combined_memory_pressure(psi_pressure(), physical_memory, available);
@@ -238,7 +238,7 @@ impl PowerFiles {
             low_power_mode: crate::posix::read_lossy(&self.profile)
                 .is_some_and(|profile| low_power_profile(&profile)),
             power_unread: false,
-            ..read_now()
+            ..read_memory_now()
         }
     }
 }
@@ -520,10 +520,10 @@ fn watch_power(
     files: PowerFiles,
     uevents: fn() -> Option<OwnedFd>,
 ) -> bool {
-    std::thread::Builder::new()
-        .name("ardia-sys-state".into())
-        .spawn(move || Watcher::open(&files, uevents()).run(hub, &files))
-        .is_ok()
+    crate::counted::thread_under("ardia-sys-state", crate::counted::token(), move || {
+        Watcher::open(&files, uevents()).run(hub, &files);
+    })
+    .is_ok()
 }
 
 pub(crate) fn start_notifications() -> bool {
@@ -867,7 +867,7 @@ mod tests {
         let kind = battery.join("type");
         let name = std::ffi::CString::new(kind.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-        let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(read_now())));
+        let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(read_memory_now())));
         let (tell, notices) = std::sync::mpsc::channel();
         hub.subscribe(Arc::new(move || {
             let state = hub.snapshot();

@@ -153,11 +153,11 @@ pub(crate) fn read() -> SystemState {
         battery_level,
         low_power_mode,
         power_unread: false,
-        ..read_now()
+        ..read_memory_now()
     }
 }
 
-pub(crate) fn read_now() -> SystemState {
+pub(crate) fn read_memory_now() -> SystemState {
     let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
     memory.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
     let memory_ok = unsafe { GlobalMemoryStatusEx(&raw mut memory) } != 0;
