@@ -97,6 +97,34 @@ void AskingAgainRestartsOnlyARunningHold() {
   EXPECT(!book.Holds(1));
 }
 
+void NoEndedHoldComesBackWhenAskedAgain() {
+  for (Ending ending : {Ending::kReady, Ending::kGaveUp, Ending::kTimedOut, Ending::kProfileGone}) {
+    ++tests;
+    Book book;
+    EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+    EXPECT(book.Begin(2, std::string(kBlocker), 0, std::make_unique<Guard>()));
+    EXPECT(book.Defer(1, 41, 100));
+    EXPECT(book.Renew(1, kBlocker, 2000));
+    std::optional<Book::Ended> ended = book.End(1, ending, 3000);
+    EXPECT(ended && ended->waiters.size() == (hold::ResumesHeld(ending) ? 1u : 0u));
+    EXPECT(!book.Renew(1, kBlocker, 3000));
+    EXPECT(!book.Renew(1, kBlocker, 4000));
+    EXPECT(!book.Holds(1) && !book.RemainingMs(1, 4000).has_value());
+    EXPECT(!book.Defer(1, 42, 4000));
+    EXPECT(book.RemainingMs(2, 4000) == 6000);
+  }
+  EXPECT(g_guards_alive == 0);
+}
+
+void AnAppThatOnlyRepeatsTheOldRequestGetsNoMoreTime() {
+  ++tests;
+  Book book;
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(!book.Begin(1, std::string(kBlocker), 8000, std::make_unique<Guard>()));
+  EXPECT(book.RemainingMs(1, 8000) == 2000);
+  EXPECT(book.Overdue(hold::kDeadlineMs) == std::vector<int>{1});
+}
+
 int64_t RunDeadlineTimer(Book& book, int key, int64_t armed_at, std::vector<int64_t> wakes_early_by) {
   int64_t now = armed_at + hold::kDeadlineMs;
   for (size_t fired = 0;; ++fired) {
@@ -334,6 +362,8 @@ int main() {
   SchemesMatchTheMacHold();
   DeadlineIsTenSeconds();
   AskingAgainRestartsOnlyARunningHold();
+  NoEndedHoldComesBackWhenAskedAgain();
+  AnAppThatOnlyRepeatsTheOldRequestGetsNoMoreTime();
   AnEarlyDeadlineWakeRearmsInsteadOfStranding();
   BeginDeferAndReadyResumeEveryWaiterOnce();
   GiveUpResumesButProfileGoneDropsWaiters();

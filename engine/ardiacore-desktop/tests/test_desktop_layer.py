@@ -1474,7 +1474,7 @@ class RulesetHoldTests(unittest.TestCase):
         self.assertEqual(built.returncode, 0, built.stderr)
         ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
-        self.assertRegex(ran.stdout, r'^9 tests, \d+ checks, 0 failures$')
+        self.assertRegex(ran.stdout, r'^14 tests, \d+ checks, 0 failures$')
 
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_the_hold_state_machine_walks_every_reachable_sequence(self):
