@@ -5955,6 +5955,30 @@ test("the freeze watcher counts awake time, never the raw clock", () => {
   }
 });
 
+const rawTimingProblems = (record, frames, cadence) => {
+  const problems = [...production(record).matchAll(/SPANS\[[^\]]+\]\.record\((\w+)\)/g)].filter(([, length]) => length !== "awake").map(([use]) => use);
+  for (const awake of ["let us = awake_between_ns(ns_at(start), ns_at(end)) / 1_000;", "let us = awake_between_ns(started, end_ns) / 1_000;", "offer_culprit(Culprit::Span(span), awake.as_micros() as u64);"]) {
+    if (!production(record).includes(awake)) problems.push(`record.rs no longer has ${awake}`);
+  }
+  if (!/let frame_counted =\s*slept_ns == 0 &&/.test(production(frames))) problems.push("record_frame counts a frame the machine slept in");
+  if (!/if slept_between_ns\(at_ns, stamp\) != 0 \{\s*\*stream = Stream::default\(\);\s*return;/.test(production(cadence))) problems.push("submit_frame keeps a frame the machine slept in");
+  return problems;
+};
+
+test("span, key, command and frame timings leave out the time the machine slept", () => {
+  const dir = "crates/ardia-profile/src/record";
+  const sources = [`${dir}.rs`, `${dir}/frames.rs`, `${dir}/cadence.rs`].map(read);
+  assert.deepEqual(rawTimingProblems(...sources), []);
+  const broken = (index, from, to) => {
+    assert.ok(sources[index].includes(from), from);
+    return rawTimingProblems(...sources.map((text, at) => (at === index ? text.replace(from, to) : text))).length;
+  };
+  assert.equal(broken(0, "SPANS[span as usize].record(awake)", "SPANS[span as usize].record(elapsed)"), 1);
+  assert.equal(broken(0, "let us = awake_between_ns(started, end_ns) / 1_000;", "let us = end_ns.saturating_sub(started) / 1_000;"), 1);
+  assert.equal(broken(1, "slept_ns == 0 && ", ""), 1);
+  assert.equal(broken(2, "slept_between_ns(at_ns, stamp) != 0", "false"), 1);
+});
+
 test("private windows register dead-click watching, not only regular ones", () => {
   const sites = [
     ["crates/ardia-ui/src/lib.rs", "open_browser_window"],
