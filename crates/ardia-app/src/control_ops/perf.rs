@@ -408,7 +408,9 @@ fn perf_trace(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             fields.insert("complete".into(), json!(recording.complete));
             fields.extend(finish(result, recording.truncated, params.get("insight")));
             fields.insert("fieldData".into(), field_data);
-            Ok(Value::Object(fields))
+            let mut answer = Value::Object(fields);
+            inspection.mark_truncated(&mut answer);
+            Ok(answer)
         }
         .await;
         if outcome.is_err() {
@@ -424,7 +426,7 @@ fn insight_param() -> Value {
 
 pub const METHODS: &[SocketMethod] = &[
     method! {
-        "devtools.perfTrace", false, Later(perf_trace) wait Some(Duration::from_secs(100)), "{tab, durationMs, reloaded, complete, navigation, metrics:{fcp, lcp, ttfb, tbt, inp, cls}, insights:[{id, title, rating, summary, savingsMs, details}], counts, truncated, rating, fieldData}",
+        "devtools.perfTrace", false, Later(perf_trace) wait Some(Duration::from_secs(100)), "{tab, durationMs, reloaded, complete, navigation, metrics:{fcp, lcp, ttfb, tbt, inp, cls}, insights:[{id, title, rating, summary, savingsMs, details}], counts, truncated, eventsDropped?, rating, fieldData}",
         "Record a performance trace of a tab in its own DevTools session (no emulation or network override of yours is touched) and answer Core Web Vitals with insights: LCP phases, layout-shift culprits, INP phases, long tasks, render-blocking and slow requests. reload needs a tab the command opened",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
@@ -477,6 +479,7 @@ mod tests {
         route(&json!({ "session": 1, "method": "Tracing.tracingComplete", "params": {} }));
         let (mut events, mut truncated) = (Vec::new(), false);
         let batch = futures::executor::block_on(inspection_events(1)).expect("still open");
+        assert_eq!(batch.last().expect("the loss").1["dropped"], 2);
         assert!(absorb(&mut events, &mut truncated, batch).is_some());
         assert_eq!(events.len(), 4);
         assert!(truncated);

@@ -1136,8 +1136,18 @@ that call and analysed into a model built for that call, so nothing carries over
 
 **Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
 reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
-or in the engine, answers `truncated: true` (`perfTrace` always has the field; `issues`, `styles` and `logpoint` add it
-only then).
+or in the engine, answers `truncated: true` and `eventsDropped` with how many, since its inspection opened (`perfTrace`
+always has `truncated`; everything else is added only then).
+
+- `eventsDropped` counts DevTools events. One `Tracing.dataCollected` event holds many trace entries.
+- It adds up what this limit dropped, what the engine says it dropped, and events the engine cut because they were over
+  16 MiB. Each is counted once.
+- It's `null` when some may be gone but the number can't be known: Ardia's queue for all engine events overflowed, and
+  that doesn't tell which session lost any.
+- Not included: what the engine dropped after the last event it sent, and on Windows and Linux single events over 4 MiB,
+  which are turned away before they are matched to a session.
+- `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
+  more than 1,000,000 entries.
 
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or

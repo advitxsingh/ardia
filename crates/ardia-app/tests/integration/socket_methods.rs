@@ -1160,6 +1160,8 @@ fn an_inspection_that_lost_events_says_its_answer_is_truncated() {
         for reply in replies {
             assert!(reply.get("error").is_none(), "{reply}");
             assert_eq!(reply["result"]["truncated"], want, "{reply}");
+            let count = (dropped > 0).then_some(dropped);
+            assert_eq!(reply["result"]["eventsDropped"], json!(count), "{reply}");
         }
     }
 }

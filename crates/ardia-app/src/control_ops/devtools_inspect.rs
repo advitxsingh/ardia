@@ -1,10 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::devtools::{
-    TRANSPORT_LOSS, forget_inspection, inspect_owner, inspection_events, watch_inspection,
+    Loss, TRANSPORT_LOSS, forget_inspection, inspect_owner, inspection_events, watch_inspection,
 };
 use super::issues::{MAX_ISSUES, describe_issues};
 use super::kit::{bad, failed, or_done, refused};
@@ -86,7 +85,7 @@ pub struct Inspection {
     owner: String,
     session: i64,
     enabled: parking_lot::Mutex<Vec<&'static str>>,
-    lost: AtomicBool,
+    lost: parking_lot::Mutex<Loss>,
     reading: futures::lock::Mutex<()>,
 }
 
@@ -129,7 +128,7 @@ impl Inspection {
             owner,
             session,
             enabled: parking_lot::Mutex::new(Vec::new()),
-            lost: AtomicBool::new(false),
+            lost: parking_lot::Mutex::default(),
             reading: futures::lock::Mutex::default(),
         })
     }
@@ -147,7 +146,7 @@ impl Inspection {
             owner: "o".into(),
             session,
             enabled: parking_lot::Mutex::new(Vec::new()),
-            lost: AtomicBool::new(false),
+            lost: parking_lot::Mutex::default(),
             reading: futures::lock::Mutex::default(),
         }
     }
@@ -174,8 +173,8 @@ impl Inspection {
         let events = inspection_events(self.session)
             .await
             .ok_or_else(|| failed(SESSION_ENDED))?;
-        if events.iter().any(|(method, _)| method == TRANSPORT_LOSS) {
-            self.lost.store(true, Ordering::Release);
+        for (_, told) in events.iter().filter(|(method, _)| method == TRANSPORT_LOSS) {
+            self.lost.lock().add(Loss::told_by(told));
         }
         Ok(events)
     }
@@ -197,9 +196,7 @@ impl Inspection {
     }
 
     pub fn mark_truncated(&self, answer: &mut Value) {
-        if self.lost.load(Ordering::Acquire) {
-            answer["truncated"] = json!(true);
-        }
+        self.lost.lock().mark(answer);
     }
 
     pub fn session(&self) -> i64 {
@@ -405,7 +402,7 @@ fn cause_chain(_: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlEr
 
 pub const METHODS: &[SocketMethod] = &[
     method! {
-        "devtools.issues", false, Later(issues) wait Some(Duration::from_secs(30)), "{tab, issues:[{code, kind, severity, title, explanation, fix, reasons, affected:{request, nodeId, frameId, source, cookie}}], dropped, byKind, truncated?}",
+        "devtools.issues", false, Later(issues) wait Some(Duration::from_secs(30)), "{tab, issues:[{code, kind, severity, title, explanation, fix, reasons, affected:{request, nodeId, frameId, source, cookie}}], dropped, byKind, truncated?, eventsDropped?}",
         "DevTools Issues for a tab (CORS, cookies and SameSite, Content Security Policy, mixed content, deprecations, …), each explained with a fix and the affected request, element, source line or cookie (never its value). Or explain Audits.issueAdded payloads you pass as issues",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
@@ -414,7 +411,7 @@ pub const METHODS: &[SocketMethod] = &[
         }, "required": [], "additionalProperties": false })
     },
     method! {
-        "devtools.styles", false, Later(styles) wait Some(Duration::from_secs(60)), "{tab, selector, properties:[{property, computed, winner:{value, important, origin, selector, specificity, source, inheritedFrom}, overridden:[{…, reason}]}], truncated?}",
+        "devtools.styles", false, Later(styles) wait Some(Duration::from_secs(60)), "{tab, selector, properties:[{property, computed, winner:{value, important, origin, selector, specificity, source, inheritedFrom}, overridden:[{…, reason}]}], truncated?, eventsDropped?}",
         "Which CSS rule wins for each property of the first element matching a selector: the winning declaration with its selector, specificity, origin and stylesheet line, every overridden one with why it lost, and the computed value. Without properties, the ones the page's own rules set",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
@@ -482,7 +479,12 @@ mod tests {
                 &json!({ "session": 1, "method": "Page.noise", "dropped": dropped }),
             );
             let answer = futures::executor::block_on(styles_in(&inspection, "p", None));
-            assert_eq!(answer.expect("styles")["truncated"], want);
+            let answer = answer.expect("styles");
+            assert_eq!(answer["truncated"], want);
+            assert_eq!(
+                answer["eventsDropped"],
+                json!((dropped > 0).then_some(dropped))
+            );
         }
     }
 

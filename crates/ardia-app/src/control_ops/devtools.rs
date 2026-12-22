@@ -15,8 +15,8 @@ use crate::ipc::ControlError;
 
 mod held;
 
-pub use held::TRANSPORT_LOSS;
 use held::{Events, HeldEvents};
+pub use held::{Loss, TRANSPORT_LOSS};
 
 pub const MAX_BATCH: usize = 64;
 const MAX_PARALLEL_BATCH: usize = 8;
@@ -604,16 +604,9 @@ pub fn route(payload: &Value) {
             ended = true;
             return true;
         }
-        let lost = payload.get("cut") == Some(&Value::Bool(true))
-            || ["dropped", "droppedByHost"].iter().any(|k| {
-                payload
-                    .get(*k)
-                    .and_then(Value::as_f64)
-                    .is_some_and(|n| n > 0.0)
-            });
-        if lost {
-            events.lose();
-        }
+        let told = |key| payload.get(key).and_then(Value::as_f64).unwrap_or(0.0) as u64;
+        let cut = u64::from(payload.get("cut") == Some(&Value::Bool(true)));
+        events.lose(cut + told("dropped") + told("droppedByHost"));
         if let Some(method) = payload.get("method").and_then(Value::as_str)
             && payload.get("cut") != Some(&Value::Bool(true))
         {
@@ -719,7 +712,7 @@ pub fn reconcile(c: &AppCoordinator) {
     let inspected: Vec<(i64, String, String)> = with_inspecting(|book| {
         book.iter_mut()
             .map(|(session, watched)| {
-                watched.events.lose();
+                watched.events.lose_uncounted();
                 (*session, watched.profile.clone(), watched.owner.clone())
             })
             .collect()

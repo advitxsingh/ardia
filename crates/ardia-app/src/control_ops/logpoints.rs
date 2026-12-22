@@ -653,7 +653,7 @@ fn line(description: &str) -> Value {
 
 pub const METHODS: &[SocketMethod] = &[
     method! {
-        "devtools.logpoint", true, Later(logpoint) wait Some(Duration::from_secs(40)), "{id, tab, url, line, column, original, label, bound, pending, matchedScript, truncated?}",
+        "devtools.logpoint", true, Later(logpoint) wait Some(Duration::from_secs(40)), "{id, tab, url, line, column, original, label, bound, pending, matchedScript, truncated?, eventsDropped?}",
         "Log an expression each time a line runs, without pausing the page, on a tab the command opened. url is the script's address or an original source path its source map names; the line is mapped through the map. Its console line starts with the answer's label. expression and condition run as the page's own JavaScript where the line runs, with the page's privileges, so they can change page state; keep them to reads. Logpoints end when this connection closes or the tab's inspection session ends",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
