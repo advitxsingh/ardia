@@ -54,6 +54,25 @@ fn a_span_on_any_thread_records_only_its_awake_time() {
 }
 
 #[test]
+fn a_sleep_just_before_a_span_never_hides_the_one_inside_it() {
+    on_every_machine(|machine| {
+        let recorded = [SECOND_NS, HOUR_NS, 2 * HOUR_NS].map(|before_ns| {
+            machine.restart();
+            turn_began();
+            machine.sleep(before_ns);
+            let guard = span(Span::SessionSave);
+            machine.work(400 * MS_NS);
+            machine.sleep(HOUR_NS);
+            machine.work(600 * MS_NS);
+            drop(guard);
+            let row = recorded(Span::SessionSave);
+            (row.count, row.max_us)
+        });
+        assert_eq!(recorded, [(1, 1_000_000); 3]);
+    });
+}
+
+#[test]
 fn a_key_action_records_only_its_awake_time() {
     on_every_awake_machine(|machine| {
         keystroke_began();

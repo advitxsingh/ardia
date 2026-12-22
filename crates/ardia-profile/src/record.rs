@@ -137,7 +137,7 @@ fn within_this_period(start_ns: u64, store: impl FnOnce()) {
 fn note_done(culprit: Culprit, start_ns: u64, end_ns: u64) {
     if on_main() {
         within_this_period(start_ns, || {
-            SLEPT_BEFORE_LAST_DONE_NS.store(slept_ns(), Relaxed);
+            SLEPT_BEFORE_LAST_DONE_NS.store(notice_sleep(), Relaxed);
             LAST_DONE.store(stamped(culprit, end_ns), Relaxed);
         });
     }
@@ -208,10 +208,11 @@ pub fn span(span: Span) -> SpanGuard {
             slept_before_ns: 0,
         };
     }
-    let (previous, slept_before_ns) = if on_main() {
-        (CURRENT_SPAN.swap(span as u8, Relaxed), slept_ns())
+    let slept_before_ns = notice_sleep();
+    let previous = if on_main() {
+        CURRENT_SPAN.swap(span as u8, Relaxed)
     } else {
-        (OFF_MAIN, 0)
+        OFF_MAIN
     };
     let period = current_period();
     SpanGuard {

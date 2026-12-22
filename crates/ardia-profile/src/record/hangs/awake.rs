@@ -67,7 +67,7 @@ impl SleepLog {
     }
 }
 
-pub(crate) fn slept_ns() -> u64 {
+fn slept_ns() -> u64 {
     #[cfg(not(test))]
     {
         platform::slept_ns()
@@ -78,7 +78,7 @@ pub(crate) fn slept_ns() -> u64 {
     }
 }
 
-pub(super) fn turn_began() {
+pub(crate) fn notice_sleep() -> u64 {
     let slept_ns = slept_ns();
     if is_news(slept_ns) {
         let noticed_at_ns = now_ns();
@@ -86,7 +86,11 @@ pub(super) fn turn_began() {
             sleeps.log(slept_ns, noticed_at_ns);
         }
     }
-    SLEPT_BEFORE_TURN_NS.store(slept_ns, Relaxed);
+    slept_ns
+}
+
+pub(super) fn turn_began() {
+    SLEPT_BEFORE_TURN_NS.store(notice_sleep(), Relaxed);
 }
 
 fn is_news(slept_ns: u64) -> bool {
