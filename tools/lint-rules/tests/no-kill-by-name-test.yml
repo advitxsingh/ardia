@@ -9,6 +9,9 @@ valid:
   - "fn f() -> std::path::PathBuf { std::path::PathBuf::from(\"/usr/bin/pkill\") }"
   - "fn f() -> Option<String> { Some(String::from(\"killall\")) }"
   - "fn f() { let _ = std::ffi::CString::new(\"pkill\"); }"
+  - "fn f() { LiveCommand::new(\"killall\"); }"
+  - "fn f() { <LiveCommand>::new(\"killall\"); }"
+  - "fn f() { Wrapper::<Command>::new(\"killall\"); }"
 invalid:
   - "fn f() { std::process::Command::new(\"/usr/bin/killall\").arg(\"Dock\").spawn(); }"
   - "fn f() { Command::new(\"killall\").arg(\"Finder\").status(); }"

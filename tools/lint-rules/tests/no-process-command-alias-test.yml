@@ -5,6 +5,8 @@ valid:
   - "use ardia_state::live::LiveCommand as Command;"
   - "use ardia_state::live::{LiveCommand as StateCommand, FolderState};"
   - "use crate::cli::Command as CliCommand;"
+  - "type Cmd = crate::cli::Command;"
+  - "type Sink = Rc<dyn Fn(LiveCommand)>;"
 invalid:
   - "use std::process::Command as Cmd;"
   - "use tokio::process::Command as TokioCommand;"
