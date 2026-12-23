@@ -345,6 +345,19 @@ void WebLinksOnly(const std::string& directory) {
   running = hand_off::Descriptor();
   assert(send(valid) == hand_off::Verdict::kFailed);
   assert(server.lines.size() == 1);
+
+  for (const bool hang_up : {true, false}) {
+    const auto folder = Made(directory + (hang_up ? "/disconnected" : "/timeout"));
+    auto owner = HoldExclusive(folder + "/ardia.lock", Mine());
+    Server receiver(folder + "/ArdiaControl.sock", 8);
+    receiver.hang_up = hang_up;
+    ScriptedPacer clock;
+    clock.on_poll = [&] { receiver.Pump(); };
+    const auto unconfirmed = hand_off::HandOffWebLinksOnly(folder, valid, {}, clock);
+    assert(unconfirmed.verdict == hand_off::Verdict::kFailed);
+    assert(Has(unconfirmed.err, hang_up ? "hung up" : "didn't answer"));
+    assert((receiver.lines == Strings{hand_off::OpenUrlsRequest(1, {"HTTPS://a/", "hTtP://b/Two"})}));
+  }
 }
 
 void EarlierReleasesFirst(const std::string& directory) {
