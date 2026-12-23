@@ -100,6 +100,12 @@ import Testing
     #expect(closed.navButton(forward: false) == CGRect(x: 24, y: 547, width: 48, height: 48))
   }
 
+  @Test func `the save password banner stays out of the closed Duo's strip on either side`() {
+    #expect(cover(trailing: 84).bannerSides == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 84))
+    #expect(cover(leading: 84).bannerSides == EdgeInsets(top: 0, leading: 84, bottom: 0, trailing: 0))
+    #expect(cover(.fullyOpen, trailing: 84).bannerSides == EdgeInsets())
+  }
+
   @Test func `the largest text keeps the strip's buttons below the status area and clear of the row`() {
     let closed = cover(trailing: 84, fontScale: 3.1)
     let nav = closed.navButton(forward: true)

@@ -1,5 +1,6 @@
 import ArdiaDesign
 import CoreGraphics
+import SwiftUI
 
 nonisolated public struct BarGeometry: Hashable, Sendable {
   public static let pillHeight: CGFloat = 30
@@ -42,6 +43,10 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
   public var trailingInset: CGFloat {
     if let strip, strip.isTrailing { return strip.rowInset }
     return insets.sideInset(safeSide: safeTrailing)
+  }
+  public var bannerSides: EdgeInsets {
+    guard strip != nil else { return EdgeInsets() }
+    return EdgeInsets(top: 0, leading: safeLeading, bottom: 0, trailing: safeTrailing)
   }
   public var centerY: CGFloat { screen.height - insets.bottom - control / 2 }
 
