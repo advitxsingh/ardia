@@ -36,6 +36,7 @@ impl AppThreads {
     pub(crate) fn may_wake_windows(cx: &gpui::TestAppContext) -> Self {
         cx.executor().allow_parking();
         cx.executor().forbid_parking();
+        crate::calendar::keep_off_unless_running();
         Self(cx.dispatcher.clone())
     }
 
@@ -69,9 +70,11 @@ impl Drop for AppThreads {
 mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::task::Poll;
     use std::thread::{self, ThreadId};
 
+    use ardia_state::ids::IdGen;
     use ardia_ui::host_data::{HostLink, HostSignal, HostTopics};
     use futures::channel::oneshot;
     use gpui::TestAppContext;
@@ -91,6 +94,25 @@ mod tests {
         ) -> impl gpui::IntoElement {
             gpui::div()
         }
+    }
+
+    #[gpui::test]
+    fn an_app_started_here_leaves_the_calendars_thread_off(cx: &mut TestAppContext) {
+        let _threads = AppThreads::may_wake_windows(cx);
+        let app = crate::AppCoordinator::new(
+            Arc::new(super::fresh_store(IdGen::with_launch("calendar-off"))),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig {
+                background: true,
+                scratch: true,
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        app.start();
+        assert!(
+            !crate::calendar::watches(&app.store),
+            "its first refresh would redraw a window at any moment"
+        );
     }
 
     #[gpui::test]
