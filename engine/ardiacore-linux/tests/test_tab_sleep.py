@@ -136,6 +136,62 @@ class PageDiscardingHelper {
 }
 
 
+OPENER_VISITS = r'''
+#include <cassert>
+#include <optional>
+#define DCHECK_CALLED_ON_VALID_SEQUENCE(checker)
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+struct Page { std::optional<bool> shown; bool active = false; int visits = 0; };
+struct TabStripModel { bool empty() const { return false; } };
+struct TabStripModelChange {
+  enum Type { kSelectionOnly, kInserted, kRemoved } kind;
+  Type type() const { return kind; }
+};
+struct TabStripSelectionChange {
+  Page* old_contents;
+  Page* new_contents;
+  bool active_tab_changed() const { return old_contents != new_contents; }
+};
+namespace ardiacore {
+std::optional<bool> ShownByHost(Page* page) { return page ? page->shown : std::nullopt; }
+}
+struct PageLiveStateDecorator {
+  static void SetIsActiveTab(Page* page, bool active) {
+    page->visits += active && !page->active;
+    page->active = active;
+  }
+};
+struct Observer {
+OBSERVER
+  }
+};
+int main() {
+  Observer chrome;
+  TabStripModel strip;
+  const auto change = [&](TabStripModelChange::Type type, Page* left, Page* selected) {
+    chrome.OnTabStripModelChanged(&strip, {type}, {left, selected});
+  };
+  Page opener{true, true}, link;
+  change(TabStripModelChange::kInserted, &opener, &link);
+  assert(opener.active && link.active);
+  change(TabStripModelChange::kRemoved, &link, &opener);
+  assert(opener.active && opener.visits == 0);
+
+  change(TabStripModelChange::kSelectionOnly, &opener, &link);
+  assert(!opener.active);
+
+  for (std::optional<bool> shown : {std::optional<bool>(false), std::optional<bool>()}) {
+    Page off_screen{shown, true};
+    change(TabStripModelChange::kInserted, &off_screen, &link);
+    assert(!off_screen.active);
+  }
+  Page first;
+  change(TabStripModelChange::kInserted, nullptr, &first);
+  assert(first.active);
+}
+'''
+
+
 class TabSleepTests(unittest.TestCase):
     def test_a_hidden_tab_sleeps_only_when_chrome_allows_it(self):
         with tempfile.TemporaryDirectory(prefix='ardia-tab-sleep-') as directory:
@@ -149,6 +205,15 @@ class TabSleepTests(unittest.TestCase):
                 ROOT / 'tests/fixtures/tab_sleep_scenarios.cc',
             ], extra_includes=[include, ROOT.parent / 'ardiacore-desktop/src'])
         self.assertIn('tab sleep scenarios passed', output)
+
+    def test_opening_a_link_in_front_adds_no_visit_to_the_page_still_on_screen(self):
+        patch = (ROOT.parent / 'patches/chromium-linux-opener-stays-active.patch').read_text()
+        lines = [line[1:] for line in patch.splitlines() if line.startswith((' ', '+')) and not line.startswith('+++')]
+        observer = '\n'.join(lines[lines.index('  void OnTabStripModelChanged('):]).replace(' override {', ' {')
+        with tempfile.TemporaryDirectory(prefix='ardia-opener-visits-') as directory:
+            program = pathlib.Path(directory) / 'opener_visits.cc'
+            program.write_text(OPENER_VISITS.replace('OBSERVER', observer))
+            compile_and_run(self, 'opener-visits', [program])
 
     def test_every_desktop_sleep_keeps_a_live_webrtc_peer_by_its_open_connection_only(self):
         mac = (ROOT.parent / 'ardiacore/src/ardia/core/ac_discard_veto.mm').read_text()

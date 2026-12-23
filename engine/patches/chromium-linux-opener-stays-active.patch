@@ -1,0 +1,41 @@
+On Linux, opening a link in a new foreground tab no longer counts a visit to the page it was opened from (#14502).
+The new tab is inserted in front in the opener's own Browser, so Chrome marked the opener inactive while Ardia still
+showed it. Moving the new tab to its own Browser selected the opener again, and Memory Saver counted that as a visit.
+An insertion now leaves the old tab active while the host shows it. The host clears the mark when it hides the tab.
+Every other change of selection keeps Chrome's behavior. Removable when the Linux host stops inserting a link's tab in
+front in the opener's Browser.
+
+--- a/chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.cc
++++ b/chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.cc
+@@ -1,12 +1,13 @@
+ // Copyright 2019 The Chromium Authors
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+ #include "chrome/browser/performance_manager/decorators/helpers/page_live_state_decorator_helper.h"
+ 
++#include "ardia/core/ac_host_visibility.h"  // nogncheck
+ #include "base/memory/raw_ptr.h"
+ #include "base/scoped_observation.h"
+ #include "chrome/browser/glic/public/glic_perf_traits_tracker.h"
+ #include "chrome/browser/media/webrtc/media_capture_devices_dispatcher.h"
+ #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+ #include "components/performance_manager/public/features.h"
+@@ -158,13 +159,16 @@
+   void OnTabStripModelChanged(
+       TabStripModel* tab_strip_model,
+       const TabStripModelChange& change,
+       const TabStripSelectionChange& selection) override {
+     DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+     if (selection.active_tab_changed() && !tab_strip_model->empty()) {
+-      if (selection.old_contents) {
++      const bool ardia_still_shows_old_tab =
++          change.type() == TabStripModelChange::kInserted &&
++          ardiacore::ShownByHost(selection.old_contents) == true;
++      if (selection.old_contents && !ardia_still_shows_old_tab) {
+         PageLiveStateDecorator::SetIsActiveTab(selection.old_contents, false);
+       }
+       if (selection.new_contents) {
+         PageLiveStateDecorator::SetIsActiveTab(selection.new_contents, true);
+       }
+     }
