@@ -51,8 +51,14 @@ struct PageTitleCommitTests {
       _ = try await view.evaluateJavaScript("history.replaceState({}, '', '/replaced'); document.title = 'Renamed'; 1")
       try await Self.waitUntil("the replaced address and its new title") { stored() == ["https://a.example/replaced", "Renamed"] }
 
+      tab.goBack()
+      try await Self.waitUntil("the Back button within the page") { stored() == ["https://a.example/", "Renamed"] }
+      _ = try await view.evaluateJavaScript("document.title = 'Renamed again'; 1")
+      try await Self.waitUntil("a new title after Back") { stored() == ["https://a.example/", "Renamed again"] }
+      _ = try await view.evaluateJavaScript("history.forward(); 1")
+      try await Self.waitUntil("the page's own Forward") { stored() == ["https://a.example/replaced", "Renamed again"] }
       _ = try await view.evaluateJavaScript("history.back(); 1")
-      try await Self.waitUntil("Back within the page") { stored() == ["https://a.example/", "Renamed"] }
+      try await Self.waitUntil("the page's own Back within the page") { stored() == ["https://a.example/", "Renamed again"] }
 
       _ = try await view.evaluateJavaScript("history.back(); 1")
       try await Self.waitUntil("the page's own Back") { tab.state.failure != nil || stored() == ["https://b.example/", ""] }

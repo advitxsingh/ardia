@@ -669,6 +669,7 @@ public final class WebTab: NSObject {
     if loading, !state.isLoading { state.loadGeneration &+= 1 }
     state.isLoading = loading
     if !loading {
+      commitMoveInPlace()
       state.isRetrying = false
       endRefreshIfDue()
     }
@@ -680,12 +681,17 @@ public final class WebTab: NSObject {
       state.url = url
       session?.pageMoved(self)
     }
-    if navigationCounter > 0, url != lastCommittedURL, url != approvedTraversal, webView?.backForwardList.currentItem?.url == url {
-      navigationCounter &+= 1
-      lastCommittedURL = url
-      session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
-    }
+    commitMoveInPlace()
     securityChanged()
+  }
+
+  private func commitMoveInPlace() {
+    guard navigationCounter > 0, let webView, let url = webView.url, url != lastCommittedURL else { return }
+    let isCurrentEntry = !isProvisional && url != approvedTraversal && webView.backForwardList.currentItem?.url == url
+    guard !webView.isLoading || isCurrentEntry else { return }
+    navigationCounter &+= 1
+    lastCommittedURL = url
+    session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
   }
 
   private func securityChanged() {
