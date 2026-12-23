@@ -71,6 +71,8 @@ object Bar {
     val pad = 6.dp
     val edge = 16.dp
     val gap = 4.dp
+    val pieceEdge = 4.dp
+    val pieceGap = 12.dp
     val pillHeight = 34.dp
     val pillMaxWidth = 240.dp
     val pillSideInset = 14.dp

@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -67,6 +68,7 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.ardia.android.browse.SearchOrigin
 import com.ardia.android.theme.LocalBarLook
+import com.ardia.android.theme.LocalMaterialDesign
 import com.ardia.android.theme.MaterialType
 import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
@@ -94,12 +96,21 @@ fun BoxScope.BarPlace(modifier: Modifier = Modifier, content: @Composable BoxSco
 }
 
 @Composable
-fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @Composable RowScope.() -> Unit) {
+fun BarSurface(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    if (!LocalMaterialDesign.current) {
+        Row(
+            modifier = modifier.fillMaxWidth().height(Bar.height).padding(horizontal = Bar.pieceEdge),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Bar.pieceGap),
+            content = content,
+        )
+        return
+    }
     Surface(
         modifier = modifier.fillMaxWidth().height(Bar.height),
         shape = CircleShape,
-        color = if (plain) Color.Transparent else barFill(),
-        shadowElevation = if (plain) 0.dp else 2.dp,
+        color = barFill(),
+        shadowElevation = 2.dp,
     ) {
         Row(
             modifier = Modifier.fillMaxHeight().padding(horizontal = Bar.pad),
@@ -114,7 +125,21 @@ fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @
 fun barFill(): Color = MaterialTheme.colorScheme.surfaceContainer.let { fill -> LocalBarLook.current.tint?.compositeOver(fill) ?: fill }
 
 @Composable
-fun barFieldFill(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
+fun barPiece(): Modifier =
+    if (LocalMaterialDesign.current) {
+        Modifier
+    } else {
+        Modifier
+            .shadow(2.dp, CircleShape)
+            .background(barFill())
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+    }
+
+@Composable
+fun barFieldFill(): Color = if (LocalMaterialDesign.current) MaterialTheme.colorScheme.surfaceContainerHigh else barFill()
+
+@Composable
+fun barFieldHeight(): Dp = if (LocalMaterialDesign.current) Bar.field else Bar.touchTarget
 
 @Composable
 fun barIconInk(): Color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -184,6 +209,7 @@ fun PageBar(
             Box(
                 modifier = Modifier
                     .size(Bar.touchTarget)
+                    .then(barPiece())
                     .clip(CircleShape)
                     .combinedClickable(
                         onClick = {
@@ -232,8 +258,9 @@ fun PageBar(
         Box(
             modifier = Modifier
                 .weight(1f)
-                .height(Bar.field)
+                .height(barFieldHeight())
                 .searchAnchor(SearchOrigin.Page)
+                .then(barPiece())
                 .clip(CircleShape)
                 .background(barFieldFill())
                 .then(
@@ -270,6 +297,10 @@ fun PageBar(
                 .semantics { contentDescription = "Address, ${model.host}" },
         ) {
             LoadWash(model.progress, model.loading, Modifier.matchParentSize())
+            if (!LocalMaterialDesign.current) {
+                CenteredAddress(model, onMenu)
+                return@Box
+            }
             Row(
                 modifier = Modifier.fillMaxHeight().padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -291,8 +322,33 @@ fun PageBar(
             ArdiaSymbols.plus,
             if (model.isPrivate) "New Incognito Tab" else "New Tab",
             onNewTab,
-            modifier = newTabPlate(),
+            modifier = barPiece().then(newTabPlate()),
         )
+    }
+}
+
+@Composable
+private fun CenteredAddress(model: PageBarModel, onMenu: () -> Unit) {
+    Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(Bar.touchTarget), contentAlignment = Alignment.Center) {
+            Symbol(ArdiaSymbols.magnifyingglass, size = Bar.fieldIcon, tint = barIconInk())
+        }
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            if (model.isPrivate || model.insecure) AddressGlyph(model)
+            Text(
+                model.host,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialType.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BarIconButton(ArdiaSymbols.ellipsis, "Page Menu", onMenu, size = Bar.fieldIcon)
     }
 }
 
@@ -439,6 +495,7 @@ fun DeckBar(
             Box(
                 Modifier
                     .size(Bar.touchTarget)
+                    .then(barPiece())
                     .clip(CircleShape)
                     .combinedClickable(
                         onClick = onIncognito,
@@ -462,7 +519,8 @@ fun DeckBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(Bar.field)
+                .height(barFieldHeight())
+                .then(barPiece())
                 .clip(CircleShape)
                 .background(barFieldFill())
                 .padding(start = 12.dp, end = 4.dp),
@@ -491,6 +549,7 @@ fun DeckBar(
                 Modifier
                     .size(Bar.touchTarget)
                     .searchAnchor(SearchOrigin.Deck)
+                    .then(barPiece())
                     .clip(CircleShape)
                     .then(barLook.plusTint?.let { Modifier.background(it) } ?: Modifier)
                     .combinedClickable(onClick = onNewTab, onLongClick = {

@@ -48,10 +48,12 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.Browser
 import com.ardia.android.theme.LocalAppDark
 import com.ardia.android.theme.LocalBarLook
+import com.ardia.android.theme.LocalMaterialDesign
 import com.ardia.android.theme.MaterialType
 import com.ardia.android.theme.ThemeChoice
 import com.ardia.android.theme.accentOf
@@ -168,7 +170,7 @@ private fun PictureBarTheme(choice: ThemeChoice, scheme: ColorScheme, page: Colo
         val own = choice.themeAt(dark, synced)
         barLookOf(choice, own, lookOf(choice, own, synced), dark, incognito = false, pageTone = page.toArgb())
     }
-    CompositionLocalProvider(LocalBarLook provides bar) {
+    CompositionLocalProvider(LocalBarLook provides bar, LocalMaterialDesign provides choice.material) {
         MaterialTheme(colorScheme = scheme) { PageBarTheme(content) }
     }
 }
@@ -212,13 +214,13 @@ internal fun AppearancePreviewCard(choice: ThemeChoice) {
                 Modifier
                     .fillMaxWidth()
                     .height(50.dp)
-                    .background(barFill())
+                    .background(if (choice.material) barFill() else pageColor)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(
-                    Modifier.size(32.dp),
+                    Modifier.size(32.dp).then(barPiece()),
                     contentAlignment = Alignment.Center,
                 ) {
                     Symbol(ArdiaSymbols.chevronLeft, size = 14.dp, tint = barIconInk())
@@ -227,18 +229,26 @@ internal fun AppearancePreviewCard(choice: ThemeChoice) {
                     Modifier
                         .weight(1f)
                         .height(32.dp)
+                        .then(barPiece())
                         .clip(CircleShape)
                         .background(barFieldFill())
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Symbol(ArdiaSymbols.lockFill, size = 11.dp, tint = barInk.copy(alpha = 0.8f))
-                    Text("ardia.dev", modifier = Modifier.weight(1f), style = MaterialType.bodySmall, color = barInk, maxLines = 1)
+                    Symbol(if (choice.material) ArdiaSymbols.lockFill else ArdiaSymbols.magnifyingglass, size = 11.dp, tint = barInk.copy(alpha = 0.8f))
+                    Text(
+                        "ardia.dev",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialType.bodySmall,
+                        color = barInk,
+                        textAlign = if (choice.material) TextAlign.Start else TextAlign.Center,
+                        maxLines = 1,
+                    )
                     Symbol(ArdiaSymbols.ellipsis, size = 12.dp, tint = barIconInk())
                 }
                 Box(
-                    Modifier.size(32.dp).then(newTabPlate()),
+                    Modifier.size(32.dp).then(barPiece()).then(newTabPlate()),
                     contentAlignment = Alignment.Center,
                 ) {
                     Symbol(ArdiaSymbols.plus, size = 14.dp, tint = barIconInk())
@@ -337,14 +347,17 @@ internal fun StyleThumb(choice: ThemeChoice, scheme: ColorScheme, swatch: Color)
             Box(Modifier.fillMaxWidth(0.65f).height(4.dp).clip(CircleShape).background(pageInk.copy(alpha = 0.25f)))
         }
         PictureBarTheme(choice, scheme, pageSurface) {
-            Box(
+            Row(
                 Modifier
                     .fillMaxWidth()
                     .height(22.dp)
-                    .background(barFill())
+                    .background(if (choice.material) barFill() else pageSurface)
                     .padding(horizontal = 5.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Box(Modifier.fillMaxWidth().height(14.dp).clip(CircleShape).background(barFieldFill()))
+                if (!choice.material) Box(Modifier.size(14.dp).then(barPiece()))
+                Box(Modifier.weight(1f).height(14.dp).then(barPiece()).clip(CircleShape).background(barFieldFill()))
+                if (!choice.material) Box(Modifier.size(14.dp).then(barPiece()))
             }
         }
     }
