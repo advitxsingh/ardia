@@ -10,6 +10,7 @@ struct DeckChrome: View {
   let onNewTab: (Bool) -> Void
   var headerOpacity: CGFloat = 1
   var barOpacity: CGFloat = 1
+  var raisedHandedOff = false
 
   @Environment(\.colorScheme) private var scheme
   @State private var dotsShown = false
@@ -34,7 +35,7 @@ struct DeckChrome: View {
           .offset(y: strip?.raise ?? 0)
           .padding(sides)
       }
-      DeckBottomBar(deck: deck, gap: geometry.insets.gap, strip: strip, onIncognito: onIncognito, onNewTab: onNewTab)
+      DeckBottomBar(deck: deck, gap: geometry.insets.gap, strip: strip, raisedHandedOff: strip != nil && raisedHandedOff, onIncognito: onIncognito, onNewTab: onNewTab)
         .opacity(barOpacity)
         .padding(.bottom, keyboard > 0 ? keyboard + geometry.insets.gap : geometry.insets.bottom)
         .padding(sides)

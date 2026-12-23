@@ -102,7 +102,7 @@ struct PageBar: View {
         .frame(width: nav.width, height: nav.height, alignment: geometry.strip == nil ? .center : .bottom)
         .overlay(alignment: geometry.strip == nil ? .leading : .bottom) {
           PullGhost(fold: fold) { bar in
-            PullLeadingGhost(spaces: bar.spaces)
+            PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
               .frame(width: geometry.control, height: geometry.control)
               .offset(y: geometry.pullGhostDrop)
           }
@@ -398,12 +398,34 @@ private struct PullGhost<Ghost: View>: View {
 
 private struct PullLeadingGhost: View {
   let spaces: Bool
+  var incognito = false
 
   var body: some View {
     if spaces {
       Image(systemName: "laptopcomputer").font(.system(size: BarGlyph.deckGhost, weight: .medium))
     } else {
-      IncognitoEyes(isOpen: true, size: 20)
+      IncognitoEyes(isOpen: !incognito, size: 20)
+    }
+  }
+}
+
+struct DeckRaisedStandIn: View {
+  let geometry: BarGeometry
+  let incognito: Bool
+  @Environment(\.deckTransition) private var deckTransition
+  @Environment(\.glassClarity) private var clarity
+
+  var body: some View {
+    if let frame = geometry.deckRaisedButton, let bar = deckTransition?.bar, bar.handed {
+      PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
+        .fontWeight(.medium)
+        .foregroundStyle(.primary)
+        .frame(width: frame.width, height: frame.height)
+        .clarityGlass(GlassTokens.glass(clarity: clarity, interactive: false, tint: nil, incognito: incognito), clarity: clarity, in: .circle)
+        .position(x: frame.midX, y: frame.midY)
+        .incognitoGlassScheme(incognito)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
   }
 }
