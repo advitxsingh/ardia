@@ -77,7 +77,8 @@ pub(crate) fn read_dia_sidebar(
                 found.primary_space_id,
             ));
         }
-        _ => {
+        found => {
+            let empty = matches!(found, Some(Ok(_)));
             read.dia.unreadable = true;
             let (from_app, lost): (Vec<&str>, Vec<&str>) = read::sidebar_kinds(plan, asks)
                 .into_iter()
@@ -85,7 +86,10 @@ pub(crate) fn read_dia_sidebar(
             if !from_app.is_empty() {
                 read.notes.push(SIDEBAR_UNREAD.to_owned());
             }
-            read.refused.extend(lost);
+            read.refused.extend(
+                lost.into_iter()
+                    .filter(|kind| !empty || *kind == "favorites"),
+            );
         }
     }
 }

@@ -28,7 +28,7 @@ pub(super) fn notice(
     let note = quiet_note(browser, quiet, PLATFORM);
     Some(
         div()
-            .mt(px(space::L))
+            .mb(px(space::L))
             .child(Notice::new("import-quiet", NoticeTone::Info, note, p)),
     )
 }

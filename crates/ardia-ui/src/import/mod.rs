@@ -1556,13 +1556,13 @@ fn progress_body(
             true,
             p,
         ))
-        .child(
+        .child(quiet::notice(view, source, p).unwrap_or_else(|| {
             div()
                 .mb(px(space::L))
                 .text_size(px(TypeSize::Small.points()))
                 .text_color(p.text_secondary)
-                .child(crate::i18n::t("Hold on while we fetch your data…")),
-        )
+                .child(crate::i18n::t("Hold on while we fetch your data…"))
+        }))
         .child(
             div()
                 .flex()
@@ -1570,7 +1570,6 @@ fn progress_body(
                 .gap(px(space::S))
                 .children(stages.iter().map(|stage| category_row(stage, p))),
         )
-        .children(quiet::notice(view, source, p))
         .into_any_element()
 }
 

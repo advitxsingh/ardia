@@ -494,11 +494,14 @@ fn the_import_window_shows_the_old_progress_and_done_steps(cx: &mut TestAppConte
     };
     host.update_import(|progress| progress.quiet = Some(quiet));
     visual.run_until_parked();
+    let named = visual
+        .debug_bounds("import-quiet")
+        .expect("a part that doesn't answer is named");
+    let rows = visual.debug_bounds("import-stage:bookmarks").unwrap();
     assert!(
-        visual.debug_bounds("import-quiet").is_some(),
-        "a part that doesn't answer is named"
+        named.bottom() <= rows.top(),
+        "it stays above the rows, which can be more than the window shows"
     );
-    assert!(visual.debug_bounds("import-stage:bookmarks").is_some());
     host.update_import(|progress| progress.quiet = None);
     visual.run_until_parked();
     assert!(visual.debug_bounds("import-quiet").is_none());
