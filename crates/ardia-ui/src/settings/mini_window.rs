@@ -119,9 +119,9 @@ pub struct Look {
 impl Look {
     pub fn settings(p: &Palette) -> Look {
         Look {
-            window: p.canvas().blend(p.control),
+            window: super::theme_section::preview_window_fill(p.dark),
             bar: p.row_selected,
-            page: p.control,
+            page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
