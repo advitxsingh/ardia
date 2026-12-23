@@ -45,8 +45,11 @@ errors, iOS 26 minimum, iPhone only.
     view, the request alerts, the password save banner and fill pill, and the summary stage.
   - `ArdiaBrowsing`: the browsing screen, its bar, gestures, overlays and reader root.
   - `ArdiaDuo`: the iPhone Duo surfaces. The wide and half-folded layouts (page card, toolbar, sidebar and its
-    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge and
-    division probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
+    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge,
+    division and occlusion probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
+    The occlusion probe ignores the safe area on purpose: inside it, an open Duo reports no status area (#14743).
+    `BarStrip` lives there too: on the closed Duo the page, start and deck bars put their side buttons in the status
+    strip, and only the deck goes back to one row while its keyboard is up, so no button rides up under the clock (#14744).
   - `ArdiaSearch`: the search stage, field, rows and voice.
   - `ArdiaStart`, `ArdiaDeck`, `ArdiaLibrary`, `ArdiaPageMenu`, `ArdiaSettings`, `ArdiaOnboarding`: one screen each.
   - Feature modules depend only on `ArdiaDesign` and `ArdiaShell`. Only three more edges exist: `ArdiaBrowsing` and
@@ -119,6 +122,8 @@ Storage
   Coming back stops a clear that is still running, so it never deletes what the new visit opens, and the next exit
   finishes it. A video in Picture in Picture holds the clear off until the next exit or launch. A new store of tab or
   history data must be added to `LiveServices.forgetStoredBrowsing`.
+- Talk to Me's old `UserDefaults` copy stays until a later launch finds the Rust value saved, and follows changes until
+  then, because store writes are queued and one can be lost (#14812).
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
@@ -213,7 +218,9 @@ UI
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
 - A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
   Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
-- Archive Inactive Tabs is saved but never runs (#13832). Its default has to become Never (#11137) before it does.
+- Archive Inactive Tabs runs at launch, when Ardia comes to the front and when the interval changes
+  (`LiveServices.archiveInactiveTabs`). The default stays Never, so nobody's tabs are archived until they pick an
+  interval (#13832).
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent
   WebKit from pausing inline video before the page went hidden (#4751). When Ardia resigns active, the isolated
@@ -282,6 +289,8 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
+- Copied and shared page links lose their trackers through `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the
+  desktop's rule). `LinkPasteboard` takes only a `CleanLink`. Files and links that aren't http or https stay as they are.
 
 ## Release
 

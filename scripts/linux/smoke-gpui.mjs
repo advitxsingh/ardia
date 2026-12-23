@@ -14,7 +14,7 @@ import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFe
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
-import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { browserProcess, noBrowserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
 import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
@@ -2887,8 +2887,9 @@ export async function runSmoke(options) {
         dataDir,
         url: new URL("/logout", server.url).href,
         openTab: (url) => extensionStage.control("new_tab", { url }),
-        main: () => browserProcess({ pids: family ? family.pids() : [], browser }),
+        main: () => browserProcess({ browser, results }),
         exited: () => exitInfo,
+        noneLeft: () => noBrowserProcess({ browser, results }),
         results,
       });
     } else {

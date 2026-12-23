@@ -60,6 +60,8 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
+  can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
@@ -89,6 +91,12 @@ Links signed with the key in `no_backup/link-key` act right away. Unsigned `ardi
 field. The Mac Tabs widget and `ardia://mac-tabs` follow `ardia_sync_offered`. The share sheet and widgets read
 `files/System/snapshot.json`. Sends the sheet couldn't finish stay in the `ardia-share-sends` preferences and retry
 when sync next connects, for up to a day. Expo's snapshot, queue and pinned page shortcuts carry over.
+
+## Copied and shared links
+
+`copyLink`, `shareLink` and the tab export in `ui/` drop trackers with the core's `cleanUrl`, the desktop's rule. If the
+core can't load, the link goes out as it is. `conventions.test.mjs` lists every place that writes to the clipboard or
+share sheet on both phones and fails on a new one.
 
 ## Release
 
