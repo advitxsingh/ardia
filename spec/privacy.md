@@ -71,6 +71,11 @@ them (`packages/sync/sync.md`). Only Google Drive sync, listed above, sends anyt
 Ardia asks the site itself for its icon, never a third party that would learn which sites you open. A site can redirect
 its own icon to another host, such as its image host, and Ardia follows that, as it does for the page's other files.
 
+There is one exception. Google Docs, Sheets, Slides, Forms and Drawings share `docs.google.com`, which has no icon for
+each app. For those five the phone asks Google's own image host, `ssl.gstatic.com`, for a fixed address per app
+(`crates/ardia-browsing-core/src/shared_hosts.rs`), with no cookies. The request says which app it is, never which
+document. The Incognito rules below are the same.
+
 - iPhone (`apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift`): `https://<host>/apple-touch-icon.png`, then
   `https://<host>/favicon.ico`, with no cookies, and only from public addresses. Answers stay in the app's own
   `Caches/SiteIcons`, 8 MB at most, until you clear the cache or your data, or history is deleted (below). In
