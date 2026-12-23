@@ -154,11 +154,7 @@ const PROGRESS_BEFORE_START: f64 = 0.1;
 pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
     let start_pending =
         unsafe { web.isLoading() && web.estimatedProgress() <= PROGRESS_BEFORE_START };
-    delegate
-        .ivars()
-        .early_stop
-        .borrow_mut()
-        .hold(start_pending)
+    delegate.ivars().early_stop.borrow_mut().hold(start_pending)
 }
 
 pub(super) fn pass_on_held_stop(

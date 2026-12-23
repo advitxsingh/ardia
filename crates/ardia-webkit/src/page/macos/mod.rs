@@ -30,8 +30,8 @@ use objc2_web_kit::{
 
 use super::first_load::{
     EarlyStop, FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations,
-    PageHold, PageNavigationTarget, SavedHistory, Step, StepTarget, begin_first_load, begin_navigation,
-    begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
+    PageHold, PageNavigationTarget, SavedHistory, Step, StepTarget, begin_first_load,
+    begin_navigation, begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
     proceed_still_warning, same_request, waits_for_rules,
 };
 use super::{

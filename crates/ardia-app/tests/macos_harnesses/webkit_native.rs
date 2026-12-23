@@ -924,7 +924,11 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         let forget_request = || drop(server.pending.lock().expect("pending request").take());
         for (load, url, presses) in [
             ("a load from another site", cross_site.clone(), 1),
-            ("a load from another site, pressed twice", cross_site.clone(), 2),
+            (
+                "a load from another site, pressed twice",
+                cross_site.clone(),
+                2,
+            ),
             ("a load from the same site", format!("{base}/pending"), 1),
             ("a redirected load", format!("{base}/to-pending"), 1),
         ] {
@@ -978,11 +982,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::stop(&tab);
         run.check(
             "Stop before the start ends a restored tab's load",
-            visited
-                && reopened
-                && restored
-                && loading
-                && wait(5, || !services::page_loading(&tab)),
+            visited && reopened && restored && loading && wait(5, || !services::page_loading(&tab)),
         );
         page::close(&tab);
 
