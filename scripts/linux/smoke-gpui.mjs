@@ -14,7 +14,7 @@ import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFe
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
-import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { browserProcess, noBrowserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
 import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
@@ -1917,9 +1917,9 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
   };
 }
 
-export async function quitOnceReady(dataDir, { signal = null, until = Date.now() + 150_000 } = {}) {
+export async function quitOnceReady(dataDir, { signal = null, now = Date.now, until = now() + 150_000 } = {}) {
   const socketPath = join(dataDir, SOCKET_NAME);
-  const live = () => !signal?.aborted && Date.now() < until;
+  const live = () => !signal?.aborted && now() < until;
   while (live()) {
     if (existsSync(socketPath)) {
       let client = null;
@@ -2889,6 +2889,7 @@ export async function runSmoke(options) {
         openTab: (url) => extensionStage.control("new_tab", { url }),
         main: () => browserProcess({ browser, results }),
         exited: () => exitInfo,
+        noneLeft: () => noBrowserProcess({ browser, results }),
         results,
       });
     } else {
