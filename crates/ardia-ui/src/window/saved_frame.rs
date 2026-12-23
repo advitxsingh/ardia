@@ -171,24 +171,38 @@ pub fn watch(
         if !changed && !geometry_changed {
             return;
         }
-        let id = id.clone();
-        let last = Rc::clone(&last);
-        let host = Arc::clone(&host);
-        let save_later = cx.spawn_in(window, async move |view, cx| {
-            cx.background_executor().timer(SAVE_DEBOUNCE).await;
-            if x11 {
-                let _ = view.update_in(cx, |_, window, _| {
-                    window.confirm_window_bounds();
-                    if window.is_visible() {
-                        note_change(&host, &id, &last, window.window_bounds(), true);
-                    }
-                });
-            }
-            flush(&id);
-        });
-        drop(timer.replace(save_later));
+        drop(timer.replace(schedule_save(
+            Arc::clone(&host),
+            id.clone(),
+            Rc::clone(&last),
+            x11,
+            window,
+            cx,
+        )));
     })
     .detach();
+}
+
+fn schedule_save(
+    host: Arc<dyn UiHost>,
+    id: WindowId,
+    last: Rc<Cell<Option<(Frame, bool)>>>,
+    x11: bool,
+    window: &mut Window,
+    cx: &mut Context<BrowserWindowView>,
+) -> Task<()> {
+    cx.spawn_in(window, async move |view, cx| {
+        cx.background_executor().timer(SAVE_DEBOUNCE).await;
+        if x11 {
+            let _ = view.update_in(cx, |_, window, _| {
+                window.confirm_window_bounds();
+                if window.is_visible() {
+                    note_change(&host, &id, &last, window.window_bounds(), true);
+                }
+            });
+        }
+        flush(&id);
+    })
 }
 
 fn note(host: &Arc<dyn UiHost>, id: &WindowId, placed: (Frame, bool)) {
@@ -364,23 +378,35 @@ mod tests {
     fn a_confirmed_restore_replaces_the_pending_frame_before_flush(cx: &mut TestAppContext) {
         let browser = crate::tests::support::Browser::open(cx);
         let host: Arc<dyn UiHost> = browser.host.clone();
-        let last = Cell::new(None);
         let pending = WindowBounds::Windowed(bounds());
-        let restored = WindowBounds::Windowed(Bounds::new(
-            point(px(65.), px(85.)),
-            size(px(880.), px(640.)),
-        ));
-        for observed in [pending, restored] {
-            assert!(note_change(&host, &browser.window, &last, observed, true));
+        for x11 in [false, true] {
+            let last = Rc::new(Cell::new(None));
+            assert!(note_change(&host, &browser.window, &last, pending, x11));
+            let (restored, _timer) = browser.update(cx, |_, window, cx| {
+                let timer = schedule_save(
+                    Arc::clone(&host),
+                    browser.window.clone(),
+                    Rc::clone(&last),
+                    x11,
+                    window,
+                    cx,
+                );
+                (window.window_bounds(), timer)
+            });
+            assert_ne!(pending, restored);
+            cx.run_until_parked();
+            cx.executor().advance_clock(SAVE_DEBOUNCE);
+            cx.run_until_parked();
+            assert!(!flush(&browser.window));
+            let expected = placement(if x11 { restored } else { pending }).expect("windowed");
+            let state = browser.state();
+            let saved = state.window(browser.window.as_str()).expect("open");
+            assert_eq!(
+                (saved.frame, saved.maximized),
+                (Some(expected.0), expected.1)
+            );
+            assert_eq!(last.get(), Some(expected));
         }
-        assert!(flush(&browser.window));
-        let state = browser.state();
-        let saved = state.window(browser.window.as_str()).expect("open");
-        assert_eq!(saved.frame, Some(Frame::new(65., 85., 880., 640.)));
-        assert!(!saved.maximized);
-        assert!(!note_change(&host, &browser.window, &last, restored, true));
-        assert!(note_change(&host, &browser.window, &last, pending, true));
-        assert!(flush(&browser.window));
     }
 
     #[gpui::test]
