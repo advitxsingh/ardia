@@ -109,6 +109,11 @@ impl AppCoordinator {
         let need_window = || window.clone().ok_or_else(|| "there's no window".to_owned());
         let need_tab = || tab.clone().ok_or_else(|| "there's no tab".to_owned());
         let act = |action| self.menu_action(action);
+        let in_little_ardia = |window: &WindowId| {
+            state
+                .window(window.as_str())
+                .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+        };
         if let Some(reason) = Command::parse_id(command).and_then(|(parsed, _)| parsed.refusal()) {
             return Err(reason.to_owned());
         }
@@ -236,10 +241,7 @@ impl AppCoordinator {
                     ardia_telemetry::counts::count("close_tab_closed_peek");
                     return act(Action::ClosePeek { window });
                 }
-                if state
-                    .window(window.as_str())
-                    .is_some_and(|w| w.kind == WindowKind::LittleArdia)
-                {
+                if in_little_ardia(&window) {
                     self.request_window_close(window);
                     return ran;
                 }
@@ -255,6 +257,10 @@ impl AppCoordinator {
             }
             BridgeCommand::App(Command::CloseAllTabs) => {
                 let window = need_window()?;
+                if in_little_ardia(&window) {
+                    self.request_window_close(window);
+                    return ran;
+                }
                 if let Some((clear, count)) = overflow_menu::clear_tabs(&state, &window) {
                     act(clear)?;
                     act(overflow_menu::note_cleared(&window, count))?;

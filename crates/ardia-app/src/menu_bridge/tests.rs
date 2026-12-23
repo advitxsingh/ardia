@@ -428,3 +428,27 @@ fn clean_up_and_close_all_close_the_tabs_the_window_would_and_offer_undo() {
     let mut open_again = state.view_tabs(window.as_str(), None).into_iter();
     assert!(open_again.any(|t| t.url == "https://used.example/"));
 }
+
+#[test]
+fn close_all_tabs_closes_a_little_ardia_window() {
+    let app = routed_app();
+    let little = app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::LittleArdia,
+            profile: None,
+            url: Some("https://little.example/".into()),
+            frame: None,
+        })
+        .expect("a Little Ardia window")
+        .window
+        .expect("its id");
+    app.pump();
+    let shown = || app.store().snapshot().window(little.as_str()).is_some();
+    assert!(shown());
+    assert_eq!(
+        app.run_command_at("closeAllTabs", None, Some(little.clone()), None),
+        Ok(CommandOutcome::Ran)
+    );
+    app.pump();
+    assert!(!shown());
+}
