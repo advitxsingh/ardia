@@ -209,6 +209,14 @@ impl TabLifecycle {
             .chain(self.privates.iter())
             .find(|tab| tab.id == id)
     }
+
+    #[must_use]
+    pub fn relaunch_tab(&self) -> Option<&TabEntry> {
+        self.open
+            .iter()
+            .find(|tab| self.selected_id.as_ref() == Some(&tab.id))
+            .or_else(|| ops::most_recent(self.open.iter()))
+    }
 }
 
 #[cfg(test)]
