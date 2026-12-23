@@ -2350,6 +2350,17 @@ mod linux_host {
         ];
         let fullscreen = [atom(engine, b"_NET_WM_STATE_FULLSCREEN")];
         let tiled = [1 << 6];
+        queued_maximize_after_resize(host, platform, engine, &maximized);
+        paired_placement_properties(host, platform, engine, &maximized, &fullscreen, &tiled);
+        single_placement_property(host, platform, engine, &maximized, &fullscreen, &tiled);
+    }
+
+    fn queued_maximize_after_resize(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        maximized: &[u32],
+    ) {
         for focus_queued in [false, true] {
             let (window, xid) = open_window(platform, 119 + u64::from(focus_queued));
             host.pump_until(|| is_viewable(engine, xid), "the window to map");
@@ -2378,7 +2389,7 @@ mod linux_host {
                     xid,
                     atom(engine, b"_NET_WM_STATE"),
                     xproto::AtomEnum::ATOM,
-                    &maximized,
+                    maximized,
                 )
                 .unwrap();
             place(engine, xid, [0, 0, 1050, 800]);
@@ -2394,6 +2405,16 @@ mod linux_host {
                 WindowBounds::Maximized(if focus_queued { confirmed } else { expected })
             );
         }
+    }
+
+    fn paired_placement_properties(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        maximized: &[u32],
+        fullscreen: &[u32],
+        tiled: &[u32],
+    ) {
         let edges = atom(engine, b"_GTK_EDGE_CONSTRAINTS");
         let wm_state = atom(engine, b"_NET_WM_STATE");
         for order in 0..12 {
@@ -2421,9 +2442,9 @@ mod linux_host {
                 resized.set(false);
                 if entering {
                     let (kind, values) = if edge {
-                        (xproto::AtomEnum::CARDINAL, &tiled[..])
+                        (xproto::AtomEnum::CARDINAL, tiled)
                     } else {
-                        (xproto::AtomEnum::ATOM, &maximized[..])
+                        (xproto::AtomEnum::ATOM, maximized)
                     };
                     engine
                         .change_property32(xproto::PropMode::REPLACE, xid, property, kind, values)
@@ -2449,7 +2470,11 @@ mod linux_host {
             change(enter_edges_first, true);
             change(!enter_edges_first, true);
             resize([0, 0, 1050, 800]);
-            assert_eq!(window.window_bounds(), WindowBounds::Maximized(normal));
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(normal),
+                "property order {order}, resize step {resize_step}"
+            );
             window.confirm_window_bounds();
             let restored = [65, 85, 880, 640];
             if resize_step == 0 {
@@ -2466,14 +2491,26 @@ mod linux_host {
                 } else {
                     window.toggle_fullscreen();
                 }
-                assert_eq!(window.window_bounds(), WindowBounds::Windowed(normal));
+                assert_eq!(
+                    window.window_bounds(),
+                    WindowBounds::Windowed(normal),
+                    "property order {order}, resize step {resize_step}"
+                );
                 resize(restored);
             }
             let restored = window.bounds();
-            assert_eq!(window.window_bounds(), WindowBounds::Windowed(restored));
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Windowed(restored),
+                "property order {order}, resize step {resize_step}"
+            );
             resize([0, 0, 1050, 800]);
             change(false, true);
-            assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(restored),
+                "property order {order}, resize step {resize_step}"
+            );
             if order == 0 {
                 engine
                     .change_property32(
@@ -2481,7 +2518,7 @@ mod linux_host {
                         xid,
                         wm_state,
                         xproto::AtomEnum::ATOM,
-                        &fullscreen,
+                        fullscreen,
                     )
                     .unwrap();
                 engine.sync().unwrap();
@@ -2502,13 +2539,23 @@ mod linux_host {
                 assert_eq!(window.window_bounds(), WindowBounds::Maximized(next));
             }
         }
+    }
+
+    fn single_placement_property(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        maximized: &[u32],
+        fullscreen: &[u32],
+        tiled: &[u32],
+    ) {
         let mut id = 120;
         for (atoms, wrap) in [
-            (&maximized[..], WindowBounds::Maximized as fn(_) -> _),
-            (&fullscreen[..], WindowBounds::Fullscreen),
+            (maximized, WindowBounds::Maximized as fn(_) -> _),
+            (fullscreen, WindowBounds::Fullscreen),
             (&maximized[..1], WindowBounds::Windowed),
             (&maximized[1..], WindowBounds::Windowed),
-            (&tiled[..], WindowBounds::Windowed),
+            (tiled, WindowBounds::Windowed),
         ] {
             for (move_only, configure_first, dispatch_between) in
                 [false, true].into_iter().flat_map(|move_only| {
@@ -2665,7 +2712,7 @@ mod linux_host {
                         xid,
                         atom(engine, b"_NET_WM_STATE"),
                         xproto::AtomEnum::ATOM,
-                        &maximized,
+                        maximized,
                     )
                     .unwrap();
                 engine.sync().unwrap();
@@ -2688,7 +2735,7 @@ mod linux_host {
                             xid,
                             property,
                             xproto::AtomEnum::ATOM,
-                            &fullscreen,
+                            fullscreen,
                         )
                         .unwrap();
                     engine.sync().unwrap();

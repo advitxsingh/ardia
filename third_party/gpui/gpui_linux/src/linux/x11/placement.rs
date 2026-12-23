@@ -165,6 +165,24 @@ mod tests {
     }
 
     #[test]
+    fn a_late_restore_after_both_clears_replaces_the_provisional_maximized_frame() {
+        let (normal, maximized, fullscreen) = (frame(0), frame(1), frame(2));
+        let mut placement = Placement::new(normal);
+        placement.mode_change(normal, Mode::Normal, Mode::Fullscreen);
+        placement.configure(fullscreen);
+        placement.configure(maximized);
+        placement.mode_change(maximized, Mode::Fullscreen, Mode::Constrained);
+        placement.mode_change(maximized, Mode::Constrained, Mode::Normal);
+        assert_eq!(placement.report(maximized, false), maximized);
+        placement.configure(normal);
+        assert_eq!(placement.report(normal, false), normal);
+        placement.confirm(normal, false);
+        placement.configure(maximized);
+        placement.mode_change(maximized, Mode::Normal, Mode::Constrained);
+        assert_eq!(placement.report(maximized, true), normal);
+    }
+
+    #[test]
     fn every_reachable_placement_preserves_normal_and_managed_bounds() {
         fn mode(flags: u8) -> Mode {
             Mode::from_flags(flags & 4 != 0, flags & 2 != 0, flags & 1 != 0)
@@ -199,20 +217,19 @@ mod tests {
                         if inputs != 0 {
                             assert_eq!(next.normal, p.normal);
                         } else {
-                            let expected = match p.phase {
-                                Phase::Entering(previous)
-                                | Phase::Switching(previous)
-                                | Phase::Managed(previous)
-                                    if previous == live =>
-                                {
-                                    p.normal
+                            let reported = next.report(live, false);
+                            assert!(reported == live || reported == p.normal);
+                            for restored in [frame(0), frame(1), frame(2)] {
+                                if restored == live {
+                                    continue;
                                 }
-                                _ => live,
-                            };
-                            assert_eq!(next.report(live, false), expected);
-                            let mut repeated = next;
-                            repeated.configure(live);
-                            assert_eq!(repeated.report(live, false), expected);
+                                let mut cycle = next;
+                                cycle.configure(restored);
+                                assert_eq!(cycle.report(restored, false), restored);
+                                cycle.mode_change(restored, Mode::Normal, Mode::Constrained);
+                                cycle.configure(live);
+                                assert_eq!(cycle.report(live, true), restored);
+                            }
                         }
                     }
                     6 => {

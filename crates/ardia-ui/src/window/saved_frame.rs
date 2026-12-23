@@ -364,7 +364,7 @@ mod tests {
 
     #[gpui::test]
     fn the_last_resize_survives_a_restart_even_when_quitting_immediately(cx: &mut TestAppContext) {
-        if ardia_state::platform::Platform::current().is_mac() {
+        if !APP_SAVES_FRAMES {
             return;
         }
         let mut browser = crate::tests::support::Browser::open(cx);
@@ -392,30 +392,30 @@ mod tests {
         let browser = crate::tests::support::Browser::open(cx);
         let host: Arc<dyn UiHost> = browser.host.clone();
         let pending = WindowBounds::Windowed(bounds());
-        for x11 in [false, true] {
+        let live = browser.update(cx, |_, window, _| WindowBounds::Windowed(window.bounds()));
+        assert_ne!(pending, live);
+        for (x11, initial) in [(false, pending), (true, pending), (true, live)] {
             let observation = Rc::new(Observation::default());
-            cx.simulate_unconfirmed_window_bounds(browser.handle.into(), pending);
-            let (restored, _timer) = browser.update(cx, |_, window, cx| {
+            cx.simulate_unconfirmed_window_bounds(browser.handle.into(), initial);
+            let _timer = browser.update(cx, |_, window, cx| {
                 let observed = window.window_bounds();
-                assert_eq!(observed, pending);
+                assert_eq!(observed, initial);
                 assert!(observation.observe(&host, &browser.window, window, x11));
                 assert!(!observation.observe(&host, &browser.window, window, x11));
-                let timer = schedule_save(
+                schedule_save(
                     Arc::clone(&host),
                     browser.window.clone(),
                     Rc::clone(&observation),
                     x11,
                     window,
                     cx,
-                );
-                (WindowBounds::Windowed(window.bounds()), timer)
+                )
             });
-            assert_ne!(pending, restored);
             cx.run_until_parked();
             cx.executor().advance_clock(SAVE_DEBOUNCE);
             cx.run_until_parked();
             assert!(!flush(&browser.window));
-            let expected = placement(if x11 { restored } else { pending }).expect("windowed");
+            let expected = placement(if x11 { live } else { pending }).expect("windowed");
             let state = browser.state();
             let saved = state.window(browser.window.as_str()).expect("open");
             assert_eq!(
@@ -423,7 +423,12 @@ mod tests {
                 (Some(expected.0), expected.1)
             );
             assert_eq!(observation.last.get(), Some(expected));
-            assert!(observation.pending.get().is_none());
+            browser.update(cx, |_, window, _| {
+                assert_eq!(
+                    observation.observe(&host, &browser.window, window, x11),
+                    x11
+                );
+            });
         }
     }
 
