@@ -3006,6 +3006,17 @@ fn popups_window_focus_and_extension_install_prompts() {
         insert(page, "foreground_tab");
         assert_eq!(shown(true), 1, "a tab that moved to an app window");
     }
+    let blocked = h
+        .engine
+        .simulate_link_tab(ew, app_page, "foreground_tab")
+        .unwrap();
+    let blocked_url = format!(
+        "chrome-extension://{}/document-blocked.html",
+        ardia_app::content_blocker::scripts::EXTENSION_ID
+    );
+    h.engine.set_page(blocked, &blocked_url, false).unwrap();
+    h.pump();
+    assert_eq!(shown(true), 0, "an app's link the content blocker stopped");
     let closed = insert(app_page, "foreground_tab");
     h.engine.emit(EngineEvent::TabWillClose { tab: closed });
     h.pump();

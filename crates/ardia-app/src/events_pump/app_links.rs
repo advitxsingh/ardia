@@ -27,6 +27,7 @@ impl AppCoordinator {
                 if !known
                     && disposition == "foreground_tab"
                     && opener.is_some_and(|opener| self.is_installed_app_page(opener))
+                    && !self.blocker_keeps_behind(*tab, disposition)
                 {
                     let link = (*tab, self.clock_now());
                     self.bridge.lock().app_links_unshown.insert(*window, link);
@@ -35,7 +36,9 @@ impl AppCoordinator {
             EngineEvent::TabRemoved { tab, .. } | EngineEvent::TabWillClose { tab } => {
                 let mut bridge = self.bridge.lock();
                 bridge.strip_tabs.remove(tab);
-                bridge.app_links_unshown.retain(|_, (link, _)| *link != *tab);
+                bridge
+                    .app_links_unshown
+                    .retain(|_, (link, _)| *link != *tab);
             }
             EngineEvent::WindowClosed { window } => {
                 let mut bridge = self.bridge.lock();
@@ -64,6 +67,12 @@ impl AppCoordinator {
         } else if active {
             self.effect(ShellEffect::FocusWindow { window });
         }
+    }
+
+    fn blocker_keeps_behind(&self, tab: EngineTabId, disposition: &str) -> bool {
+        self.engine()
+            .and_then(|engine| engine.tab_info(tab).ok())
+            .is_some_and(|info| crate::content_blocker::opens_behind(disposition, &info.url))
     }
 
     fn is_installed_app_page(&self, tab: EngineTabId) -> bool {
