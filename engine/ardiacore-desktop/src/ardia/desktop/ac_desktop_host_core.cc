@@ -102,6 +102,59 @@ CommittedQuitState CommittedQuitWatch::Read(
   return state;
 }
 
+namespace {
+
+constexpr int64_t kClosingTabsCheckMs = 50;
+
+bool AnyTabIsClosing() {
+  bool closing = false;
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&closing](BrowserWindowInterface* browser) {
+        TabStripModel* tabs = browser ? browser->GetTabStripModel() : nullptr;
+        for (int index = 0; tabs && index < tabs->count(); ++index) {
+          const DesktopTabObserver* observer =
+              DesktopTabObserver::FromWebContents(tabs->GetWebContentsAt(index));
+          closing = closing || (observer && observer->closing_after_unload());
+        }
+        return !closing;
+      });
+  return closing;
+}
+
+}
+
+ClosingTabsHold::ClosingTabsHold() = default;
+ClosingTabsHold::~ClosingTabsHold() = default;
+
+void ClosingTabsHold::RunOnceTabsAreGone(base::OnceClosure start) {
+  if (!AnyTabIsClosing()) {
+    Drop();
+    std::move(start).Run();
+    return;
+  }
+  start_ = std::move(start);
+  if (!timer_.IsRunning()) {
+    held_ms_ = 0;
+    timer_.Start(FROM_HERE, base::Milliseconds(kClosingTabsCheckMs),
+                 base::BindRepeating(&ClosingTabsHold::Check,
+                                     base::Unretained(this)));
+  }
+}
+
+void ClosingTabsHold::Drop() {
+  timer_.Stop();
+  start_.Reset();
+}
+
+void ClosingTabsHold::Check() {
+  held_ms_ += kClosingTabsCheckMs;
+  if (held_ms_ < kCommittedQuitStallLimitMs && AnyTabIsClosing()) {
+    return;
+  }
+  timer_.Stop();
+  std::move(start_).Run();
+}
+
 DesktopHostCore::DesktopHostCore() = default;
 DesktopHostCore::~DesktopHostCore() = default;
 

@@ -1603,6 +1603,7 @@ WIN_QUIT_HARNESS = r'''#include <cassert>
 #include <vector>
 
 #include "ardia/desktop/ac_desktop_quit_stall.h"
+#include "closing_tabs_fakes.h"
 
 #define FROM_HERE 0
 struct NullLog {
@@ -1645,6 +1646,10 @@ struct CallbackListSubscription {
 };
 inline std::function<void()> BindRepeating(void (*fn)()) { return fn; }
 inline std::function<void(bool)> BindRepeating(void (*fn)(bool)) { return fn; }
+template <class T> std::function<void()> BindRepeating(void (T::*fn)(), T* self) {
+  return [fn, self] { (self->*fn)(); };
+}
+inline std::function<void()> BindOnce(void (*fn)()) { return fn; }
 struct RepeatingTimer {
   bool running = false;
   int64_t every_ms = 0;
@@ -1655,6 +1660,7 @@ struct RepeatingTimer {
     task = std::move(fired);
   }
   void Stop() { running = false; }
+  bool IsRunning() const { return running; }
   void Fire() { if (running) task(); }
 };
 struct DictValue {
@@ -1667,7 +1673,21 @@ namespace browser_shutdown {
 bool IsTryingToQuit() { return trying_to_quit; }
 }
 std::function<void(bool)> closing_all_browsers;
+int quits = 0;
+void MarkExiting() {}
+void MarkStartSettled() {}
+int& RequestedExitCode() {
+  static int code = 0;
+  return code;
+}
+struct ChromeDevToolsManagerDelegate {
+  static void AllowBrowserToClose() {}
+};
 namespace chrome {
+void CloseAllBrowsersAndQuit() {
+  ++quits;
+  trying_to_quit = true;
+}
 void ExitIgnoreUnloadHandlers() { ++exits_ignoring_unload; }
 base::CallbackListSubscription AddClosingAllBrowsersCallback(std::function<void(bool)> fn) {
   closing_all_browsers = std::move(fn);
@@ -1696,11 +1716,11 @@ struct CommittedQuitWatch {
             .answered = answered};
   }
 };
+CLOSING_TABS_HOLD
 }
 
 namespace {
-WINDOWS_QUIT_WATCH
-}
+WINDOWS_QUIT
 
 constexpr int kTicksToBound =
     static_cast<int>(ardia::desktop::kCommittedQuitStallLimitMs / ardia::desktop::kCommittedQuitStallCheckMs);
@@ -1752,6 +1772,28 @@ int main() {
   assert(!emitted.empty() && emitted.back() == "quitCancelled" && KeepAlive());
   assert(exits_ignoring_unload == 3);
 
+  for (const bool cancelled : {false, true}) {
+    OpenPages pages(true);
+    trying_to_quit = false;
+    quits = 0;
+    emitted.clear();
+    QuitAppWithExitCode(7);
+    QuitApp();
+    QuitHold().timer_.Fire();
+    assert(quits == 0 && KeepAlive() && !QuitStillGoingWatch().running && emitted.empty());
+    if (cancelled) closing_all_browsers(false);
+    pages.PageIsGone();
+    for (int check = 0; check < 3; ++check) QuitHold().timer_.Fire();
+    assert(quits == (cancelled ? 0 : 1) && RequestedExitCode() == 7);
+    assert(QuitStillGoingWatch().running == !cancelled && (KeepAlive() != nullptr) == cancelled);
+    assert(emitted == std::vector<std::string>(cancelled ? 1 : 0, "quitCancelled"));
+    closing_all_browsers(false);
+  }
+  OpenPages open(false);
+  quits = 0;
+  QuitApp();
+  assert(quits == 1 && !KeepAlive() && QuitStillGoingWatch().running && !QuitHold().timer_.running);
+
   for (bool asked : reads_asked) assert(!asked);
   std::printf("windows quit watch passed\\n");
   return 0;
@@ -1782,13 +1824,20 @@ class CommittedQuitStallTests(unittest.TestCase):
     def test_windows_waits_out_its_native_downloads_prompt_and_ends_a_stalled_quit(self):
         win = (WIN / 'main.cc').read_text()
         start = win.index('constexpr base::TimeDelta kQuitCheckEvery =')
-        end = win.index('\n}\n\nvoid QuitApp() {', start)
+        end = win.index('\n}\n', win.index('void QuitAppWithExitCode(', start)) + 3
+        header = (DESKTOP / 'ac_desktop_host_core.h').read_text()
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        declared = header[header.index('class ClosingTabsHold {'):header.index('struct DesktopOffer {')]
+        defined = core[core.index('constexpr int64_t kClosingTabsCheckMs'):core.index('DesktopHostCore::DesktopHostCore()')]
+        hold = declared.replace(' private:', ' public:') + 'namespace {\n' + defined
         with tempfile.TemporaryDirectory(prefix='ardia-win-quit-stall-') as scratch:
             unit = pathlib.Path(scratch, 'win_quit.cc')
-            unit.write_text(WIN_QUIT_HARNESS.replace('WINDOWS_QUIT_WATCH', win[start:end]))
+            unit.write_text(WIN_QUIT_HARNESS.replace('WINDOWS_QUIT', win[start:end])
+                            .replace('CLOSING_TABS_HOLD', hold))
             binary = pathlib.Path(scratch, 'win_quit')
             compiler = os.environ.get('CXX', 'c++')
-            built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE), str(unit),
+            built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                                    '-I', str(ROOT / 'tests'), str(unit),
                                     '-o', str(binary)], capture_output=True, text=True, timeout=300)
             self.assertEqual(built.returncode, 0, built.stderr)
             ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
@@ -1829,7 +1878,7 @@ class CommittedQuitStallTests(unittest.TestCase):
         cancelled = win[win.index('void QuitWasCancelled() {'):]
         self.assertIn('QuitStall().Stop();', cancelled[:cancelled.index('\n}\n')])
         self.assertIn('QuitApp();', win[win.index('void QuitAppWithExitCode('):])
-        quit_app = win[win.index('void QuitApp() {'):]
+        quit_app = win[win.index('void CommitQuitApp() {'):]
         quit_app = quit_app[:quit_app.index('\n}\n')]
         self.assertLess(quit_app.index('WatchQuitCancelled();'), quit_app.index('chrome::CloseAllBrowsersAndQuit();'))
 

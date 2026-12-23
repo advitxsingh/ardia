@@ -3,10 +3,11 @@ import re
 import tempfile
 import unittest
 
-from support import VALUES, compile_and_run, method as extract, ROOT
+from support import DESKTOP, DESKTOP_SOURCE, VALUES, compile_and_run, method as extract, ROOT
 
 APP_HOST = (ROOT / 'src/ardia/linux/ac_linux_app_host.cc').read_text()
 SHUTDOWN_PATHS = ('  void StopLibrary() {', '  void FailStart(const std::string& reason) {', '  void CommitQuit(bool restart) {',
+                  '  void StartCommittedQuit(bool restart) {',
                   '  void WatchCommittedQuit(bool restart) {', '  void CheckCommittedQuit() {',
                   '  void StopWatchingCommittedQuit() {')
 
@@ -20,6 +21,7 @@ HARNESS = r'''#include <cassert>
 #include <vector>
 #include "base/values.h"
 #include "ardia/desktop/ac_desktop_quit_stall.h"
+#include "closing_tabs_fakes.h"
 
 #define FROM_HERE 0
 struct NullLog {
@@ -88,6 +90,9 @@ inline std::function<void()> BindOnce(void (*fn)()) { return fn; }
 template <class T> std::function<void()> BindOnce(void (T::*fn)(), T* self) {
   return [fn, self] { if (self) (self->*fn)(); };
 }
+template <class T> std::function<void()> BindOnce(void (T::*fn)(bool), T* self, bool value) {
+  return [fn, self, value] { if (self) (self->*fn)(value); };
+}
 template <class T> std::function<void()> BindRepeating(void (T::*fn)(), T* self) {
   return [fn, self] { if (self) (self->*fn)(); };
 }
@@ -111,6 +116,7 @@ struct RepeatingTimer {
     task = std::move(fired);
   }
   void Stop() { running = false; }
+  bool IsRunning() const { return running; }
   void Fire() { if (running) task(); }
 };
 struct SingleThreadTaskRunner {
@@ -121,6 +127,10 @@ struct SingleThreadTaskRunner {
     for (auto& task : tasks) task();
   }
 };
+}
+
+namespace ardia::desktop {
+CLOSING_TABS_HOLD
 }
 
 struct Lifecycle {
@@ -168,6 +178,7 @@ struct LinuxAppHost {
   base::RepeatingTimer committed_quit_timer_;
   base::TimeTicks committed_quit_checked_;
   bool committed_quit_restarts_ = false;
+  ardia::desktop::ClosingTabsHold closing_tabs_hold_;
   Stoppable fd_watches_;
   Stoppable page_notices_;
   Stoppable wanted_keyboard_pages_;
@@ -395,8 +406,50 @@ int main() {
     assert((engine_calls == std::vector<std::string>{"quit", "exit-ignoring-unload"}));
     linux_asks_about_downloads = true;
   }
+  g_ardia_linux_before_shutdown = nullptr;
+  enum class Ends { kTabGone, kTabNeverGoes, kStopped, kFailed, kCancelled };
+  for (const Ends ends : {Ends::kTabGone, Ends::kTabNeverGoes, Ends::kStopped, Ends::kFailed, Ends::kCancelled}) {
+    engine_calls.clear();
+    base::SingleThreadTaskRunner runner;
+    LinuxAppHost host;
+    host.ui_task_runner_ = &runner;
+    OpenPages pages(true);
+    base::RepeatingTimer& hold = host.closing_tabs_hold_.timer_;
+    host.CommitQuit(false);
+    host.CommitQuit(false);
+    hold.Fire();
+    runner.RunAll();
+    assert(engine_calls.empty() && host.keep_alive_ && host.quit_committed_ && host.committed_quit_timer_.running);
+    if (ends == Ends::kStopped) host.StopLibrary();
+    if (ends == Ends::kFailed) host.FailStart("refused");
+    if (ends == Ends::kCancelled) host.StopWatchingCommittedQuit();
+    if (ends != Ends::kTabNeverGoes) pages.PageIsGone();
+    for (int64_t held = 0; held < ardia::desktop::kCommittedQuitStallLimitMs; held += hold.every_ms) hold.Fire();
+    runner.RunAll();
+    const bool quits = ends != Ends::kStopped && ends != Ends::kCancelled;
+    assert(engine_calls == std::vector<std::string>(quits ? 1 : 0, "quit"));
+    assert(!hold.running && (ends == Ends::kCancelled) == (host.keep_alive_ != nullptr));
+  }
+  {
+    engine_calls.clear();
+    base::SingleThreadTaskRunner runner;
+    LinuxAppHost host;
+    host.ui_task_runner_ = &runner;
+    OpenPages pages(false);
+    host.CommitQuit(true);
+    runner.RunAll();
+    assert(engine_calls == std::vector<std::string>{"restart"} && !host.closing_tabs_hold_.timer_.running);
+  }
 }
 '''
+
+
+def closing_tabs_hold():
+    header = (DESKTOP / 'ac_desktop_host_core.h').read_text()
+    core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+    declared = header[header.index('class ClosingTabsHold {'):header.index('struct DesktopOffer {')]
+    defined = core[core.index('constexpr int64_t kClosingTabsCheckMs'):core.index('DesktopHostCore::DesktopHostCore()')]
+    return declared.replace(' private:', ' public:') + 'namespace {\n' + defined
 
 
 class LinuxAppHostShutdownTests(unittest.TestCase):
@@ -406,8 +459,9 @@ class LinuxAppHostShutdownTests(unittest.TestCase):
             root = pathlib.Path(directory)
             (root / 'base').mkdir()
             (root / 'base/values.h').write_text(VALUES)
-            (root / 'main.cc').write_text(HARNESS.replace('SHUTDOWN_METHODS', methods))
-            compile_and_run(self, 'app-host-shutdown', [root / 'main.cc'], extra_includes=[root])
+            (root / 'main.cc').write_text(HARNESS.replace('SHUTDOWN_METHODS', methods)
+                                           .replace('CLOSING_TABS_HOLD', closing_tabs_hold()))
+            compile_and_run(self, 'app-host-shutdown', [root / 'main.cc'], extra_includes=[root, DESKTOP_SOURCE.parent / 'tests'])
 
     def test_every_method_that_commits_the_quit_releases_the_devtools_keep_alive(self):
         bodies = {found.group(1): extract(APP_HOST[found.start():], found.group(0))

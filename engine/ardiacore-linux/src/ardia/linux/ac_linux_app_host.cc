@@ -1710,13 +1710,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
       keep_alive_.reset();
       return;
     }
+    closing_tabs_hold_.RunOnceTabsAreGone(
+        base::BindOnce(&LinuxAppHost::StartCommittedQuit,
+                       weak_factory_.GetWeakPtr(), restart));
+    WatchCommittedQuit(restart);
+  }
+
+  void StartCommittedQuit(bool restart) {
     ui_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(&LinuxAppHost::ReleaseKeepAliveForQuit,
                                   weak_factory_.GetWeakPtr()));
     ui_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(restart ? &chrome::AttemptRestart
                                           : &chrome::CloseAllBrowsersAndQuit));
-    WatchCommittedQuit(restart);
   }
 
   void ReleaseKeepAliveForQuit() { keep_alive_.reset(); }
@@ -1758,6 +1764,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingCommittedQuit() {
+    closing_tabs_hold_.Drop();
     committed_quit_timer_.Stop();
     committed_quit_stall_.Stop();
     committed_quit_watch_.reset();
@@ -3613,6 +3620,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   base::RepeatingTimer committed_quit_timer_;
   base::TimeTicks committed_quit_checked_;
   bool committed_quit_restarts_ = false;
+  ardia::desktop::ClosingTabsHold closing_tabs_hold_;
   base::CallbackListSubscription closing_all_browsers_subscription_;
 
   std::unique_ptr<ScopedKeepAlive> keep_alive_;

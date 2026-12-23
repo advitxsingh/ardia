@@ -18,6 +18,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "ui/base/window_open_disposition.h"
@@ -56,6 +57,22 @@ class CommittedQuitWatch {
   class AnswerCounter;
   uint64_t answered_ = 0;
   std::vector<std::unique_ptr<AnswerCounter>> counters_;
+};
+
+class ClosingTabsHold {
+ public:
+  ClosingTabsHold();
+  ~ClosingTabsHold();
+
+  void RunOnceTabsAreGone(base::OnceClosure start);
+  void Drop();
+
+ private:
+  void Check();
+
+  base::OnceClosure start_;
+  base::RepeatingTimer timer_;
+  int64_t held_ms_ = 0;
 };
 
 struct DesktopOffer {

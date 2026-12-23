@@ -205,6 +205,9 @@ inline std::function<void()> BindOnce(void (*fn)()) { return fn; }
 template <class T> std::function<void()> BindOnce(void (T::*fn)(), T* self) {
   return [fn, self] { (self->*fn)(); };
 }
+template <class T> std::function<void()> BindOnce(void (T::*fn)(bool), T* self, bool value) {
+  return [fn, self, value] { (self->*fn)(value); };
+}
 template <class T> std::function<void()> BindRepeating(void (T::*fn)(uint64_t), T* self, uint64_t value) {
   return [fn, self, value] { (self->*fn)(value); };
 }
@@ -241,6 +244,9 @@ struct LinuxAppHost {
       KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
   WeakFactory<LinuxAppHost> weak_factory_{this};
   std::vector<std::string> bridge_events;
+  struct {
+    void RunOnceTabsAreGone(std::function<void()> start) { start(); }
+  } closing_tabs_hold_;
 
   void CheckTerminateHeld(uint64_t) {}
   bool committed_quit_watched = false;
@@ -368,6 +374,7 @@ class QuitRouteTests(unittest.TestCase):
             '  void OnClosingAllBrowsers(bool closing)',
             '  void EmitQuitCancelled()',
             '  void CommitQuit(bool restart)',
+            '  void StartCommittedQuit(bool restart)',
             '  void ReleaseKeepAliveForQuit()',
         ))
         answer_terminate = extract(APP_HOST, '    if (op == "answerTerminate") {')
@@ -393,8 +400,10 @@ class QuitRouteTests(unittest.TestCase):
         self.assertNotIn('keep_alive_.reset();\n    ChromeDevToolsManagerDelegate', commit)
         posted = commit[commit.index('if (!ui_task_runner_) {'):]
         self.assertIn('keep_alive_.reset();\n      return;', posted)
-        self.assertLess(posted.index('&LinuxAppHost::ReleaseKeepAliveForQuit'), posted.index('&chrome::CloseAllBrowsersAndQuit'))
-        self.assertLess(commit.index('Emit("bridge", std::move(will_shut_down));'), commit.index('ReleaseKeepAliveForQuit'))
+        self.assertLess(commit.index('Emit("bridge", std::move(will_shut_down));'), commit.index('&LinuxAppHost::StartCommittedQuit'))
+        start = extract(APP_HOST, '  void StartCommittedQuit(bool restart)')
+        self.assertLess(start.index('&LinuxAppHost::ReleaseKeepAliveForQuit'), start.index('&chrome::CloseAllBrowsersAndQuit'))
+        self.assertEqual(start.count('ui_task_runner_->PostTask('), 2)
         self.assertIn('  void ReleaseKeepAliveForQuit() { keep_alive_.reset(); }', APP_HOST)
 
 

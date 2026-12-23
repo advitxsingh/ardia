@@ -1046,6 +1046,11 @@ std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
   return *watch;
 }
 
+ardia::desktop::ClosingTabsHold& QuitHold() {
+  static base::NoDestructor<ardia::desktop::ClosingTabsHold> hold;
+  return *hold;
+}
+
 constexpr bool kWindowsAsksAboutDownloadsItself = false;
 
 base::TimeTicks& QuitStallChecked() {
@@ -1058,6 +1063,7 @@ void QuitWasCancelled() {
     return;
   }
   QuitPending() = false;
+  QuitHold().Drop();
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
   QuitWatch().reset();
@@ -1096,7 +1102,7 @@ void CheckQuitStillGoing() {
   chrome::ExitIgnoreUnloadHandlers();
 }
 
-void WatchQuitCancelled() {
+void ExpectQuitCancelled() {
   static bool subscribed = false;
   if (!subscribed) {
     subscribed = true;
@@ -1104,6 +1110,10 @@ void WatchQuitCancelled() {
         base::BindRepeating(&OnClosingAllBrowsersChanged));
   }
   QuitPending() = true;
+}
+
+void WatchQuitCancelled() {
+  ExpectQuitCancelled();
   QuitStallChecked() = base::TimeTicks::Now();
   QuitWatch() = std::make_unique<ardia::desktop::CommittedQuitWatch>();
   QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));
@@ -1111,15 +1121,20 @@ void WatchQuitCancelled() {
                               base::BindRepeating(&CheckQuitStillGoing));
 }
 
+void CommitQuitApp() {
+  WatchQuitCancelled();
+  KeepAlive().reset();
+  ChromeDevToolsManagerDelegate::AllowBrowserToClose();
+  chrome::CloseAllBrowsersAndQuit();
+}
+
 }
 
 void QuitApp() {
   MarkExiting();
   MarkStartSettled();
-  WatchQuitCancelled();
-  KeepAlive().reset();
-  ChromeDevToolsManagerDelegate::AllowBrowserToClose();
-  chrome::CloseAllBrowsersAndQuit();
+  ExpectQuitCancelled();
+  QuitHold().RunOnceTabsAreGone(base::BindOnce(&CommitQuitApp));
 }
 
 void QuitAppWithExitCode(int exit_code) {
