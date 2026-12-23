@@ -21,6 +21,6 @@ rule:
         regex: '(ALPHA|OPACITY|WASH|DIM|SCRIM)$'
     - has:
         field: value
-        kind: float_literal
+        matches: literal-number
     - not:
         matches: in-test-code

@@ -21,8 +21,6 @@ rule:
               regex: 'SHADOW'
     - has:
         field: value
-        any:
-          - kind: float_literal
-          - kind: integer_literal
+        matches: literal-number
     - not:
         matches: in-test-code

@@ -5,9 +5,11 @@ valid:
   - 'hover_fill(shown, hover, radius::control())'
   - 'hover_swap(shown, rest, pressed, corner)'
   - 'button.square(size, icon_button::nested_radius(outer, inset, size))'
+  - 'focus_ring(accent, corner * 2., false)'
 invalid:
   - 'surface.rounded(px(radius::CARD))'
   - 'focus_ring(accent, 10., false)'
   - 'hover_fill(shown, hover, radius::CONTROL)'
   - 'hover_swap(shown, rest, pressed, 4.0)'
   - 'button.square(size, ardia_theme::tokens::radius::TOOLBAR)'
+  - 'focus_ring(accent, 5. * 2., false)'

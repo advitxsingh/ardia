@@ -2,7 +2,11 @@ id: no-raw-spacing-const
 valid:
   - "pub const ROW_GAP: f32 = ardia_theme::tokens::space::S;"
   - "pub const ROW_HEIGHT: f32 = 32.0;"
+  - "const SNAPSHOT_MARGIN: f32 = 2.0 * SIDE_ROOM;"
+  - "const EDGE_INSET: f32 = panel::INSET + 1.0;"
 invalid:
   - "pub const ROW_GAP: f32 = 6.0;"
   - "const EDGE_INSET: f32 = 7;"
   - "pub const LIST_PADDING: f32 = 12.5;"
+  - "const ROW_GAP: f32 = 3.0 * 2.0;"
+  - "const ROW_GAP: f32 = -(12 as f32 / 2.0);"

@@ -21,9 +21,7 @@ utils:
       - has:
           field: arguments
           has:
-            any:
-              - kind: integer_literal
-              - kind: float_literal
+            matches: literal-number
 rule:
   all:
     - any:
@@ -52,9 +50,7 @@ rule:
                         regex: '^(u32|u64|f32|f64)$'
                     - has:
                         field: value
-                        any:
-                          - kind: integer_literal
-                          - kind: float_literal
+                        matches: literal-number
         - all:
             - matches: literal-duration
             - inside:

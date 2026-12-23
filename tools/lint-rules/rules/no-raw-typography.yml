@@ -44,8 +44,7 @@ rule:
                     regex: '^(text_size|line_height|font_weight)$'
             - has:
                 any:
-                  - kind: float_literal
-                  - kind: integer_literal
+                  - matches: literal-number
                   - all:
                       - kind: call_expression
                       - has:
@@ -54,9 +53,7 @@ rule:
                       - has:
                           field: arguments
                           has:
-                            any:
-                              - kind: float_literal
-                              - kind: integer_literal
+                            matches: literal-number
         - all:
             - kind: field_identifier
             - regex: '^text_(xs|sm|base|lg|xl|[2-9]xl)$'

@@ -11,21 +11,11 @@ ignores:
   - crates/**/tests.rs
   - crates/**/*_tests.rs
   - third_party/**
-utils:
-  number:
-    any:
-      - kind: float_literal
-      - kind: integer_literal
 rule:
   all:
     - any:
         - all:
-            - any:
-                - matches: number
-                - all:
-                    - kind: unary_expression
-                    - has:
-                        matches: number
+            - matches: literal-number
             - follows:
                 stopBy: end
                 regex: '^,$'
@@ -37,7 +27,7 @@ rule:
                     field: function
                     regex: '^(\w+::)*shadow$'
         - all:
-            - matches: number
+            - matches: literal-number
             - follows:
                 stopBy: end
                 regex: '^,$'

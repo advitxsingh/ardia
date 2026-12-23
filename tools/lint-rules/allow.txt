@@ -91,6 +91,7 @@ no-raw-duration crates/ardia-ui/src/press_telemetry.rs::SWITCH_MATCH a press tel
 no-raw-duration crates/ardia-ui/src/settings/section_telemetry.rs::OPEN_CLAIM a settings telemetry matching span, not motion
 no-raw-duration crates/ardia-ui/src/settings/section_telemetry.rs::MAX_OPEN a settings telemetry cap, not motion
 no-raw-duration crates/ardia-ui/src/settings/updates.rs::FOLLOW_FOR how long update progress is polled, not motion
+no-raw-duration crates/ardia-ui/src/settings/updates.rs::FOLLOW_UPDATE_FOR how long an update under way is polled, not motion
 no-raw-duration crates/ardia-ui/src/sidebar/strip_counts.rs::NEW_SCROLL_GAP a scroll telemetry threshold, not motion
 no-raw-duration crates/ardia-ui/src/sidebar/strip_counts.rs::PICK_AFTER_SCROLL a scroll telemetry matching span, not motion
 no-raw-duration crates/ardia-ui/src/sidebar/group_list/motion.rs::FOLD_STUTTER_GAP a fold telemetry stutter threshold, not motion
@@ -98,6 +99,9 @@ no-raw-duration crates/ardia-ui/src/sidebar/group_list/motion.rs::FOLD_TIMED_FOR
 no-raw-duration crates/ardia-ui/src/sidebar/mod.rs::STALL_GAP_MS a scroll telemetry stall threshold, not motion
 no-raw-duration crates/ardia-ui/src/window/page_full_screen.rs::SLOW_PAGE_FULL_SCREEN_START a full-screen telemetry slow-start threshold, not motion
 no-raw-alpha-const crates/ardia-ui/src/content/peek_overlay.rs::LEAST_SHOWN_OPACITY the alpha below which the peek counts as hidden, a threshold rather than a wash
+no-raw-alpha-const crates/ardia-ui/src/little_ardia/gestures.rs::GONE_OPACITY one 8-bit alpha step, below which the swiped window counts as gone, a threshold rather than a wash
+no-raw-alpha-const crates/ardia-ui/src/settings/mini_window.rs::LIT_ALPHA the accent fill of the selected card or row in the tab switcher preview, a scaled drawing
+no-raw-alpha-const crates/ardia-ui/src/settings/mini_window.rs::FAINT_ALPHA the faint accent bar in the miniature window previews, a scaled drawing
 padded-resizing-box crates/ardia-ui/src/content/pane_handle.rs::pane_handle the top padding places the capsule inside its strip; fitting it into the strip is #11860
 padded-resizing-box crates/ardia-ui/src/bookmarks_bar/menus.rs::render_panels the folder list is never shorter than three rows, which hold both row insets
 active-window-from-main-window-alone third_party/gpui/gpui_macos/src/window.rs::open a new sheet hangs off the main window, and automatic tabbing joins the main window's tab group

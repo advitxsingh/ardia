@@ -18,6 +18,5 @@ rule:
 constraints:
   CORNER:
     any:
-      - kind: float_literal
-      - kind: integer_literal
+      - matches: literal-number
       - regex: '^(?:\w+::)*radius::(?:CARD|CONTROL|BADGE|TOOLBAR|SHEET|PANEL)$'
