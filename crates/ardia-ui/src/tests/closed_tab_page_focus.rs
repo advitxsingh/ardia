@@ -361,6 +361,12 @@ fn closing_sidebar_editors_returns_the_keyboard_to_the_page(cx: &mut TestAppCont
 fn page_beside_a_focused_empty_pane(cx: &mut TestAppContext) -> (Browser, Vec<TabId>, TabId) {
     let (browser, tabs) = pages_with_views(cx, 2);
     focused_on(&browser, cx, &tabs[0]);
+    let empty = open_empty_half(&browser, cx);
+    assert_ne!(empty, tabs[0], "the empty half opened and is active");
+    (browser, tabs, empty)
+}
+
+fn open_empty_half(browser: &Browser, cx: &mut TestAppContext) -> TabId {
     let clock = SteppedClock::start();
     browser.act(
         cx,
@@ -373,18 +379,20 @@ fn page_beside_a_focused_empty_pane(cx: &mut TestAppContext) -> (Browser, Vec<Ta
     browser.settle_split_motion(cx);
     drop(clock);
     let empty = browser.active();
-    assert_ne!(empty, tabs[0], "the empty half opened and is active");
     assert!(
-        browser.update(cx, |view, window, cx| {
-            view.split_empty.panes[&empty]
-                .panel
-                .input
-                .focus_handle(cx)
-                .is_focused(window)
-        }),
-        "the empty half's field has the keyboard before it goes away"
+        empty_half_holds_focus(browser, cx, &empty),
+        "the empty half's field has the keyboard as it opens"
     );
-    (browser, tabs, empty)
+    empty
+}
+
+fn empty_half_holds_focus(browser: &Browser, cx: &mut TestAppContext, half: &TabId) -> bool {
+    browser.update(cx, |view, window, cx| {
+        view.split_empty
+            .panes
+            .get(half)
+            .is_some_and(|pane| pane.panel.input.focus_handle(cx).is_focused(window))
+    })
 }
 
 #[gpui::test]
@@ -475,6 +483,21 @@ fn another_app_keeps_the_keyboard_when_the_empty_half_closes(cx: &mut TestAppCon
     browser.close_tabs(cx, vec![empty]);
     assert_eq!(browser.active(), tabs[0]);
     frames(&browser, cx, retry_frames());
+    assert_eq!(browser.host.page_focus_asks().len(), asks);
+}
+
+#[gpui::test]
+fn closing_one_of_two_empty_halves_gives_the_other_ones_field_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let (browser, _, first) = page_beside_a_focused_empty_pane(cx);
+    let second = open_empty_half(&browser, cx);
+    assert_ne!(first, second);
+    let asks = browser.host.page_focus_asks().len();
+    browser.close_tabs(cx, vec![second]);
+    assert_eq!(browser.active(), first);
+    frames(&browser, cx, retry_frames());
+    assert!(empty_half_holds_focus(&browser, cx, &first));
     assert_eq!(browser.host.page_focus_asks().len(), asks);
 }
 
