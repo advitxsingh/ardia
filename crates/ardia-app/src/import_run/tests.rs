@@ -3,6 +3,8 @@ use super::read::{arc_folder_of_plan, if_present};
 use super::*;
 use crate::import_readers::fixture;
 
+pub(crate) mod patience;
+
 fn chrome_plan(kinds: &[&str]) -> ImportPlan {
     ImportPlan {
         source_id: "chrome".into(),
@@ -1219,7 +1221,7 @@ const EVERY_CHROMIUM_FILE_KIND: [&str; 7] = [
     "extensions",
 ];
 
-fn chrome_fixture_key() -> crate::import_readers::chromium_secrets::Key {
+pub(super) fn chrome_fixture_key() -> crate::import_readers::chromium_secrets::Key {
     let secrets: Value =
         serde_json::from_slice(&std::fs::read(fixture("secrets.json")).unwrap()).unwrap();
     crate::import_readers::chromium_secrets::derive_key(
@@ -1484,20 +1486,24 @@ fn arc_rules_that_cant_be_inspected_fail_instead_of_being_skipped() {
     let mut plan = arc_plan(&[]);
     plan.profiles[0].path = arc.join("User Data/Default").display().to_string();
     plan.kinds = vec!["linkRules".into()];
+    let cancel = AtomicBool::new(false);
+    let patience = Patience::unheard(&cancel);
+    let extras =
+        |read: &mut ReadProfile| read::read_arc_extras(&plan, None, &arc, None, read, &patience);
     let mut found = ReadProfile::default();
-    read::read_arc_extras(&plan, None, None, &mut found);
+    extras(&mut found);
     assert!(found.arc_routing.as_ref().is_some_and(Result::is_ok));
     if !locked(&arc) {
         unlock(&arc);
         return;
     }
     let mut locked_out = ReadProfile::default();
-    read::read_arc_extras(&plan, None, None, &mut locked_out);
+    extras(&mut locked_out);
     unlock(&arc);
     assert!(locked_out.arc_routing.as_ref().is_some_and(Result::is_err));
     std::fs::remove_file(arc.join(ROUTING_FILE)).unwrap();
     let mut gone = ReadProfile::default();
-    read::read_arc_extras(&plan, None, None, &mut gone);
+    extras(&mut gone);
     assert!(gone.arc_routing.is_none());
 }
 

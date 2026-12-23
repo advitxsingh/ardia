@@ -515,7 +515,7 @@ pub(crate) mod database {
             Err(e) => return Err(format!("Couldn't read {name}: {e}")),
         };
         let mut bytes = Vec::new();
-        handle
+        crate::pulse::Beating(handle)
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)
             .map_err(|e| format!("Couldn't read {name}: {e}"))?;

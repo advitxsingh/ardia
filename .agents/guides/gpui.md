@@ -24,6 +24,7 @@ Hard-won rules and pitfalls for the Rust/GPUI desktop app in `crates/` and `thir
 ## Window controls and profile menus
 
 - Use `primitives::pane_frame` for split card bounds and corner radii. Swap and Replace cover the entire card including its toolbar. Only a new split gets the preview inset.
+- **Import reads run in timed parts (#14448)**: every read of another browser's data, presence checks included, goes through `Patience::part` or `if_there` (`crates/ardia-app/src/import_run/read/patience.rs`), and a reader's long loop calls `pulse::beat()`. A part that gives up leaves its thread behind on purpose: a stuck file read can't be interrupted, so its late answer is dropped instead. `import_run::tests::patience` fails on a read outside a part.
 - Use `primitives::sheets::window_scroll_body` for a scrolling utility window with traffic lights. The drag strip stays outside the scroll viewport. To exercise Import in a hidden test instance, set `HOME` to a scratch directory containing fixture browsers and send `input` with `window` set to `import`.
 - Build profile menus from `primitives::pop_up_menu::profile_menu_rows`. Use the row’s resolved accent for native and in-app items. Reserve a separate check column so the selected profile keeps its color.
 - Center trailing controls in the full tab strip. The [toolbar state matrix](../../spec/toolbar-control-matrix.md) covers the combinations and expected gaps.

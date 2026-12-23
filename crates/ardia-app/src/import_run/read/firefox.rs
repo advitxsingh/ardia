@@ -1,4 +1,5 @@
 use super::*;
+use crate::import::firefox_reads;
 
 pub(in crate::import_run) fn zen_session_failure(
     dir: &Path,
@@ -12,32 +13,34 @@ pub(in crate::import_run) fn zen_session_failure(
 pub(super) fn read_firefox(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
-    cancel: &AtomicBool,
+    patience: &Patience<'_>,
 ) -> ReadProfile {
     use crate::import_readers::{favicons, firefox, firefox_logins, zen};
-    let dir = PathBuf::from(&profile.path);
-    let places = dir.join("places.sqlite");
-    let has = |kind: &str| crate::import::firefox_reads(&dir, kind);
+    let dir = Path::new(&profile.path);
     let mut read = ReadProfile {
         name: profile.name.clone(),
         ..ReadProfile::default()
     };
     if wants(plan, "bookmarks") {
-        read.bookmarks = if_present(|| has("bookmarks"), || firefox::bookmarks(&places));
+        read.bookmarks = patience.if_there(&patience::BOOKMARKS, dir, firefox_reads, |dir, _| {
+            firefox::bookmarks(&dir.join("places.sqlite"))
+        });
     }
     if wants(plan, "history") {
-        read.history = if_present(|| has("history"), || firefox::history(&places));
-    }
-    if cancel.load(Ordering::Acquire) {
-        return read;
+        read.history = patience.if_there(&patience::HISTORY, dir, firefox_reads, |dir, _| {
+            firefox::history(&dir.join("places.sqlite"))
+        });
     }
     let zen_sidebar = definition(&plan.source_id)
         .is_some_and(|d| d.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
-    let sidebar = (by_spaces(plan) || (zen_sidebar && wants(plan, "favorites")))
-        .then(|| zen::load(&dir, &profile.id));
+    let sidebar = (by_spaces(plan) || (zen_sidebar && wants(plan, "favorites"))).then(|| {
+        let (dir, id) = (dir.to_path_buf(), profile.id.clone());
+        patience.part(&patience::SIDEBAR, move |_| zen::load(&dir, &id))
+    });
     let mut session_icons = Vec::new();
     match sidebar {
-        Some(Ok(sidebar)) if !sidebar.spaces.is_empty() => {
+        Some(None) => {}
+        Some(Some(Ok(sidebar))) if !sidebar.spaces.is_empty() => {
             if wants(plan, "favorites") {
                 read.favorites = Some(Ok(sidebar.essentials.clone()));
             }
@@ -54,25 +57,33 @@ pub(super) fn read_firefox(
                 Vec::new()
             }));
         }
-        Some(Err(problem)) if wants(plan, "tabs") && !has("tabs") => {
-            read.tabs = zen_session_failure(&dir, problem);
-        }
-        _ if wants(plan, "tabs") => {
-            read.tabs = if_present(
-                || has("tabs"),
-                || firefox::load_session(&dir).map(|session| session.tabs),
-            );
+        sidebar if wants(plan, "tabs") => {
+            let unread = sidebar.flatten().and_then(Result::err);
+            let dir = dir.to_path_buf();
+            read.tabs = patience
+                .part(&patience::TABS, move |_| match unread {
+                    Some(problem) if !firefox_reads(&dir, "tabs") => {
+                        zen_session_failure(&dir, problem)
+                    }
+                    _ => if_present(
+                        || firefox_reads(&dir, "tabs"),
+                        || firefox::load_session(&dir).map(|session| session.tabs),
+                    ),
+                })
+                .flatten();
         }
         _ => {}
     }
     if wants(plan, "passwords") {
-        read.passwords = if_present(|| has("passwords"), || firefox_logins::logins(&dir, ""));
+        read.passwords = patience.if_there(&patience::PASSWORDS, dir, firefox_reads, |dir, _| {
+            firefox_logins::logins(dir, "")
+        });
     }
     if wants(plan, "cookies") {
-        let found = if_present(
-            || has("cookies"),
-            || firefox::cookies(&dir, ardia_state::store::now_ms() as f64),
-        );
+        let now = ardia_state::store::now_ms() as f64;
+        let found = patience.if_there(&patience::COOKIES, dir, firefox_reads, move |dir, _| {
+            firefox::cookies(dir, now)
+        });
         if let Some(Ok(outcome)) = &found
             && outcome.skipped > 0
         {
@@ -84,8 +95,15 @@ pub(super) fn read_firefox(
         read.cookies = found.map(|found| found.map(|outcome| outcome.items));
     }
     let pages = read_pages(&read);
-    let known = favicons::session_icons(&session_icons, &pages);
-    read.favicons = favicons::firefox::merged(&dir, &pages, known);
+    if !pages.is_empty() {
+        let dir = dir.to_path_buf();
+        read.favicons = patience
+            .part(&patience::ICONS, move |_| {
+                let known = favicons::session_icons(&session_icons, &pages);
+                favicons::firefox::merged(&dir, &pages, known)
+            })
+            .unwrap_or_default();
+    }
     ardia_telemetry::counts::count("import_firefox_profiles");
     ardia_telemetry::counts::add("import_firefox_favicons", read.favicons.len() as u64);
     read

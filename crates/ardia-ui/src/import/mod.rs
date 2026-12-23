@@ -1,7 +1,9 @@
 pub mod engine_offer;
+mod quiet;
 pub mod steps;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
+pub use quiet::{QuietPart, quiet_note};
 
 use crate::primitives::tokens::typography::TextRole;
 use std::sync::Arc;
@@ -1568,6 +1570,7 @@ fn progress_body(
                 .gap(px(space::S))
                 .children(stages.iter().map(|stage| category_row(stage, p))),
         )
+        .children(quiet::notice(view, source, p))
         .into_any_element()
 }
 
