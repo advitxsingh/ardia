@@ -256,7 +256,7 @@ impl UiHost for AppCoordinator {
         frames: Vec<(TabId, Rect)>,
         holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
-        if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
+        if self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
         let holes = if crate::popup_host::needs_page_holes(self.backend()) {
@@ -265,6 +265,9 @@ impl UiHost for AppCoordinator {
             Vec::new()
         };
         let mut bridge = self.bridge.lock();
+        if self.is_shutting_down() && !bridge.asks_in(&frames) {
+            return;
+        }
         let same_holes = bridge
             .page_holes
             .get(&window)

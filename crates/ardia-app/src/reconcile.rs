@@ -271,8 +271,11 @@ impl AppCoordinator {
         let Some(engine) = self.engine() else {
             return;
         };
-        if !engine.is_started() || self.is_shutting_down() {
+        if !engine.is_started() {
             return;
+        }
+        if self.is_shutting_down() {
+            return self.place_asking_tab(engine.as_ref());
         }
         self.reconcile_runs
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -925,7 +928,7 @@ impl AppCoordinator {
         }
     }
 
-    fn reconcile_page_slots(
+    pub(crate) fn reconcile_page_slots(
         &self,
         window: &WindowId,
         engine_window: EngineWindowId,
@@ -951,7 +954,7 @@ impl AppCoordinator {
             .collect();
         let gone: Vec<_> = placed
             .keys()
-            .filter(|tab| !wanted.contains_key(tab))
+            .filter(|tab| !self.is_shutting_down() && !wanted.contains_key(tab))
             .copied()
             .collect();
         for tab in gone {
@@ -1034,7 +1037,7 @@ impl AppCoordinator {
             bridge.page_slot_retries.remove(window);
         }
         drop(bridge);
-        if let Some(at) = next_retry {
+        if let Some(at) = next_retry.filter(|_| !self.is_shutting_down()) {
             self.schedule_page_slot_retry(window, at, now);
         }
     }
@@ -2769,6 +2772,7 @@ impl AppCoordinator {
                 runtime.engine = Default::default();
             }
             bridge.focused_link_frames.remove(tab);
+            bridge.asking_tab.take_if(|asking| *asking == *tab);
             bridge.media.waiting_for_wake.remove(tab);
             bridge.clear_tab_icon(tab);
             bridge.readers.remove(tab);
@@ -5345,20 +5349,82 @@ mod tests {
     }
 
     #[test]
-    fn a_page_question_interrupts_its_windows_hover_cards_even_while_quitting() {
+    fn a_page_question_while_quitting_clears_hover_cards_and_updates_only_the_asking_page() {
         let _scope = ControlScope::isolated();
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
             let h = SlotApp::build(backend, false);
-            h.slots(Vec::new());
-            let key = h.show_calls()[0]["key"].clone();
+            let hole = PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
+            let frame = |tab: &TabId| {
+                let frames = vec![(tab.clone(), h.frame)];
+                h.app.page_slots(h.window.clone(), frames, Vec::new());
+                h.pump_all();
+            };
+            let last_shown = || h.show_calls().last().cloned().unwrap();
+            frame(&h.tab);
+            let key = last_shown()["key"].clone();
+            let other = h
+                .app
+                .dispatch_action(Action::NewTab {
+                    window: h.window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://slot-reconcile.test/other".into()),
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            frame(&other);
+            let other_key = last_shown()["key"].clone();
+            assert_ne!(key, other_key);
+            h.app
+                .dispatch_action(Action::ActivateTab { tab: h.tab.clone() })
+                .unwrap();
+            h.slots(vec![hole]);
+            assert_eq!(last_shown()["key"], key);
+            assert!(last_shown()["holes"].is_array());
+
             h.engine_sends("bridge", json!({"event": "willShutDown"}));
             assert!(h.app.is_shutting_down());
+            h.transport.calls.lock().clear();
+            frame(&h.tab);
+            assert!(h.show_calls().is_empty(), "{backend:?}: nothing asks yet");
             let interrupt = crate::ShellEffect::InterruptHoverCards {
                 window: h.window.clone(),
             };
             assert!(!h.app.take_effects().contains(&interrupt));
-            h.engine_sends("tab", json!({"key": key, "name": "questionShown"}));
+            let ask = |key: &Value| {
+                h.engine_sends("tab", json!({"key": key, "name": "questionShown"}));
+            };
+            ask(&key);
             assert!(h.app.take_effects().contains(&interrupt), "{backend:?}");
+            frame(&other);
+            assert!(h.show_calls().is_empty(), "{backend:?}: other pages wait");
+            frame(&h.tab);
+            ask(&other_key);
+            frame(&other);
+            ask(&key);
+            frame(&h.tab);
+            let mut shown = h.show_calls();
+            shown.retain(|args| args["visible"] == json!(true));
+            assert!(shown.iter().all(|args| args["holes"].is_null()));
+            let shown: Vec<_> = shown.iter().map(|args| &args["key"]).collect();
+            if backend == EngineBackend::Linux {
+                assert_eq!(shown, [&key, &other_key, &key]);
+            } else {
+                assert_eq!(shown, [&key], "{backend:?}: showing another page moves it");
+            }
+
+            let sink = h.transport.sink.lock().clone().expect("a sink");
+            let cancelled = json!({"event": "quitCancelled"}).to_string();
+            sink(
+                "bridge",
+                ardia_engine::desktop::HostPayload::Json(&cancelled),
+            );
+            assert!(h.app.pump().repaint.contains(&h.window), "{backend:?}");
+            assert!(h.app.bridge.lock().asking_tab.is_none());
+            h.slots(vec![hole]);
+            assert!(last_shown()["holes"].is_array(), "{backend:?}");
         }
     }
 
