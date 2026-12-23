@@ -42,6 +42,9 @@ define_class!(
 
             #[unsafe(method(webView:didCommitNavigation:))]
             unsafe fn committed(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                with_safety(self, |s| {
+                    s.strict_url = s.pending_block_pages.committed_strict_url(navigation);
+                });
                 self.on_commit(web, self.finish_site_data_navigation(navigation));
             }
 
@@ -65,6 +68,9 @@ define_class!(
             ) {
                 let loading = still_loading(web);
                 self.track_stop(|load| load.failed(loading));
+                if let Some(navigation) = navigation {
+                    with_safety(self, |s| s.pending_block_pages.failed(navigation));
+                }
                 if self.finish_site_data_navigation(navigation) {
                     self.emit(WebKitEvent::PendingLoadEnded);
                 }
@@ -84,6 +90,7 @@ define_class!(
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
                 self.track_stop(StoppedLoad::settled);
+                with_safety(self, |s| s.pending_block_pages.clear());
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()
