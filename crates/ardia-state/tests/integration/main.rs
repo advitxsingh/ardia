@@ -12,6 +12,7 @@ mod close_shared_top_app;
 mod closed_pin_copies;
 mod closed_window_profiles;
 mod closing_window_keeps_page;
+mod closing_window_lists_pages;
 mod cmd_w_termination;
 mod containers;
 mod downloads;

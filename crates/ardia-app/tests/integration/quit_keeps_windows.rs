@@ -75,6 +75,7 @@ impl TwoWindows {
         assert_eq!(state.tabs[&self.blank].url, "", "{when}");
         let pages = state.tabs.values().filter(|t| t.url == PAGE);
         assert_eq!(pages.count(), 1, "{when}");
+        assert!(state.closed.is_empty(), "{when}: nothing listed");
     }
 
     fn assert_kept_and_back_after_a_relaunch(&self) {

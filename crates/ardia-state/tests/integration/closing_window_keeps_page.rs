@@ -247,6 +247,7 @@ fn a_blank_pane_beside_the_tab_in_front_stays_blank() {
     w.act(Action::CloseWindow { window: one });
     check_invariants(&w.state);
     assert_eq!(w.state.tabs[&pane].url, "", "the pane is on screen");
+    assert_eq!(times_listed(&w, PAGE), 1);
 }
 
 #[test]
@@ -331,7 +332,8 @@ fn without_a_home_address_every_copy_and_every_other_pin_stays_as_it_is() {
     for (copy, url) in kept {
         assert_eq!(w.state.tabs[&copy].url, url);
     }
-    assert_eq!(times_listed(&w, PAGE), 0);
+    assert_eq!(times_listed(&w, PAGE), 1);
+    assert_eq!(times_listed(&w, rows[0]), 1);
 }
 
 #[test]
