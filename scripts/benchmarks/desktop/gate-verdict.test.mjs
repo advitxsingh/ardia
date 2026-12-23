@@ -177,6 +177,31 @@ test("the CLI checks every round before it prints a row: an incomplete or empty 
   }
 });
 
+test("the CLI names an unmeasured row beside a FAIL as it does beside a pass", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gate-verdict-"));
+  try {
+    const quick = (wakeups) => ({
+      meta: { ...complete().meta, quick: true, kind: "gpui" },
+      launch: Array(4).fill({ window: 1, withContent: 1 }),
+      session: [],
+      quick: [{ idle: { tabs1: { total: idle.total, kinds: { browser: { cpu: 0.1, wakeups } } } }, tabSwitch: Array(8).fill(7), swipe: { p99: 9, turns: 40, switched: 6, unopened: 600, opened: Array(4).fill(30) }, newWindow: Array(4).fill(win) }],
+    });
+    for (const [label, wakeups] of [["old", 2], ["same", 2], ["worse", 9]]) for (const r of ["r1", "r2"]) {
+      mkdirSync(join(dir, r, label), { recursive: true });
+      writeFileSync(join(dir, r, label, "results.json"), JSON.stringify(quick(wakeups)));
+    }
+    const judge = (candidate) => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "gate-verdict.mjs"), "--quick", "--control", "old", "--candidate", candidate, join(dir, "r1"), join(dir, "r2")], { encoding: "utf8" });
+    const unmeasured = ", but NOT MEASURED: idle power, visible window, video power, launch → before main()";
+    for (const [candidate, status, verdict] of [["same", 0, "gate: pass (2 rounds)"], ["worse", 1, "gate: FAIL (idle wakeups 1 tab, browser)"]]) {
+      const cli = judge(candidate);
+      assert.equal(cli.status, status, cli.stderr);
+      assert.equal(cli.stdout.trim().split("\n").at(-1), verdict + unmeasured);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("a build identity of nulls or empty strings is no identity", () => {
   for (const source of [{ version: null, build: null, cdhash: null }, { version: "0.2.48", build: "", cdhash: "ab12" }, { version: "0.2.48", build: 139, cdhash: "ab12" }]) {
     const r = complete("/dist/0.2.48/export/Ardia.app", source);

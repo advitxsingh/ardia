@@ -117,7 +117,7 @@
 //
 // Sections (MARK:)
 //   Probes          acperf() runs acperf.swift (rusage, waitwindow, newwindow, quit); markerLibrary() builds acmark.m;
-//                   usage(), usageDelta(), footprint(): CPU, wakeups and phys_footprint per process kind
+//                   usage(), usageDelta() (usage-delta.mjs), footprint(): CPU, wakeups and phys_footprint per process kind
 //   Test pages      PAGE_SCRIPT (window.__ac: fcp, frame, visibility, shown), staticPage, animPage, the local server
 //   CDP             Cdp: page targets and their window.__ac
 //   App instances   prepareBenchApp (scripts/lib/app-copy.mjs: copy, bundle, marker entitlements, re-sign), buildBundle, Instance (hidden `open -g -n`
@@ -208,6 +208,7 @@ import { LOADING_FIXTURE, summary } from "./native-summary.mjs";
 import { appIdentity, copyCachedTemplate, defaultCacheDir, fileSha256, keyProblems, lookupTemplate, sourceChanged, storePair, TEMPLATE_MAX_AGE_HOURS, templateKey, cachedAgeHours, uboSeeded, uboVersion } from "./template-cache.mjs";
 import { sideLaunchEnv, startupTrace } from "./launch-env.mjs";
 import { premainOf } from "./premain.mjs";
+import { usageDelta } from "./usage-delta.mjs";
 import { GpuiControl, gpuiOps, gpuiPhaseProblems, gpuiSeedSession, isGpuiApp, readyForGpui, socketPathProblem, writeGpuiAccess } from "./gpui-driver.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -326,30 +327,6 @@ function usage(root) {
   const byPid = new Map(procs.map((p) => [p.pid, p.kind]));
   const lines = procs.length ? acperf("rusage", ...procs.map((p) => String(p.pid))).out.split("\n").filter(Boolean) : [];
   return lines.map((l) => JSON.parse(l)).map((u) => ({ ...u, kind: byPid.get(u.pid) }));
-}
-
-function usageDelta(a, b) {
-  const before = new Map(a.map((u) => [u.pid, u]));
-  const kinds = {};
-  let total = { cpu: 0, wakeups: 0 };
-  const countsEnergy = b.some((u) => u.energyNj > 0);
-  for (const u of b) {
-    const p = before.get(u.pid);
-    if (!p) continue;
-    const secs = (u.at - p.at) / 1000;
-    const cpu = ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100;
-    const wakeups = (u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
-    const milliwatts = countsEnergy && Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : NaN;
-    const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, milliwatts: 0, count: 0 });
-    k.cpu += cpu;
-    k.wakeups += wakeups;
-    k.milliwatts += milliwatts;
-    k.count++;
-    total.cpu += cpu;
-    total.wakeups += wakeups;
-    total.milliwatts = (total.milliwatts ?? 0) + milliwatts;
-  }
-  return { total, kinds };
 }
 
 const footprint = (snap) => {

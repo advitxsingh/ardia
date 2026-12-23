@@ -313,10 +313,11 @@ takes any app). It refuses a nightly on either side (a nightly takes `quick-gate
 GPUI app. Both copies are signed ad hoc and prepared once (`native-bench --only prepare`), then each round, in a new
 folder, runs `native-bench --prepared --only launch,session,windows,energy --launch-runs 6 --runs 2` on both, interleaved,
 and `gate-verdict.mjs` reads the rounds pooled: a row fails when the pooled ranges separate, or when it's worse in
-every round by more than the previous release's own round-to-round spread. Exit 0 pass, 1 a row fails, 2 a round is
-invalid (a phase, run or sample missing, or the rounds measuring different builds: rerun it), 10 no candidate or
-control, 12 prepare, 13, 14 and 16 to 22 the rounds, 15 no verdict, 64 usage, 75 the lock, and 130, 143 or 129 when
-INT, TERM or HUP stopped it: it stops the running bench's whole process group and the app instances under `--out`
+every round by more than the previous release's own round-to-round spread. The two power rows (idle and video) have
+their own rule: they fail only when worse in every round and by more than their own limit. Exit 0 pass, 1 a row
+fails, 2 a round is invalid (a phase, run or sample missing, or the rounds measuring different builds: rerun it), 10 no
+candidate or control, 12 prepare, 13, 14 and 16 to 22 the rounds, 15 no verdict, 64 usage, 75 the lock, and 130, 143 or
+129 when INT, TERM or HUP stopped it: it stops the running bench's whole process group and the app instances under `--out`
 before it exits, so the lock is never given back while a bench still runs (`stable-gate.sh --help`).
 
 **A React Native control (0.2.50, the control of 0.2.51).** The GPUI candidate brings no bench bundle to run on it and

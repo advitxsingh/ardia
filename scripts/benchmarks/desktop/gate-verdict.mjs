@@ -9,8 +9,10 @@
 //
 // A row fails when the pooled ranges separate (the candidate's best run is worse than the control's worst), or when the
 // candidate is worse in every round (two rounds at least) and its pooled median is worse by more than the control's own
-// round-to-round spread of medians. One round can only fail on separated ranges, so a stable gate runs two. The judged
-// rows are the ones those gates' pooled tables judged; memory is printed beside them, not judged, as it was then.
+// round-to-round spread of medians. One round can only fail on separated ranges, so a stable gate runs two. The two
+// power rows have their own rule: they fail only when the candidate is worse in every round and its pooled median is
+// worse by more than the row's own limit (POWER_ROWS). The other judged rows are the ones those gates' pooled tables
+// judged; memory is printed beside them, not judged, as it was then.
 // A round is invalid, and nothing is scored, when it isn't complete: each side needs the launch, session and windows
 // phases, --launch-runs launches and --runs session and windows runs, every one with all its samples (16 switches,
 // 5 new tabs, 3 + 8 new windows, both idle windows), none left out, and every round the same two apps.
@@ -247,8 +249,12 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
       if ((!c?.values?.length || !k?.values?.length) && !limit?.optional) problems.push(`round ${i + 1}: no samples for "${name}"${unmeasured[name] ? ` (${unmeasured[name]})` : ""}`);
       return { control: c ?? { values: [] }, candidate: k ?? { values: [] } };
     });
-    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, unmeasured: unmeasured[name] || limit?.unmeasured, fail: false };
-    if (unmeasured[name] && !limit?.optional) problems.push(`"${name}" lacks a sample (${unmeasured[name]})`);
+    const missing = { label, name, missing: true, optional: !!limit?.optional, unmeasured: unmeasured[name] || limit?.unmeasured, fail: false };
+    if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return missing;
+    if (unmeasured[name] && !limit?.optional) {
+      problems.push(`"${name}" lacks a sample (${unmeasured[name]})`);
+      return missing;
+    }
     return { label, name, ...(limit ? limitVerdict(perRound, limit) : rowVerdict(perRound)) };
   });
   rounds.forEach((round, i) => {
@@ -343,7 +349,7 @@ function main() {
   const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS, reported: false, unmeasured } : { unmeasured, notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
   console.log(verdictTable(v, [opt.control, opt.candidate], opt.quick ? "limit" : `${opt.control} round spread`));
   for (const p of v.problems) console.log(`invalid: ${p}`);
-  console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})${notMeasured(v)}`);
+  console.log(v.problems.length ? "gate: INVALID" : v.fails.length ? `gate: FAIL (${v.fails.join(", ")})${notMeasured(v)}` : `gate: pass (${v.rounds} round${v.rounds > 1 ? "s" : ""})${notMeasured(v)}`);
   if (opt.json) writeFileSync(opt.json, JSON.stringify(v, null, 1));
   process.exit(v.problems.length ? 2 : v.fails.length ? 1 : 0);
 }

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { GATE_ROWS, QUICK_COUNTS, QUICK_GATE_ROWS, gateVerdict, notMeasured, quickRoundProblems, unmeasuredPower, verdictTable } from "./gate-verdict.mjs";
 import { QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
 import { PREMAIN_ROW_NAMES } from "./premain.mjs";
+import { usageDelta } from "./usage-delta.mjs";
 
 const idle = (wakeups) => ({ total: { cpu: 0.5, wakeups: wakeups + 5 }, kinds: { browser: { cpu: 0.3, wakeups } } });
 const window = (ms) => ({ window: ms, withContent: ms, firstPaint: ms + 40, firstFrame: ms + 20 });
@@ -137,15 +138,23 @@ test("a power row that wasn't measured says why, never shows a number and is nam
 test("a stable's gate is invalid when only one of a round's two power runs was measured", () => {
   const watts = (milliwatts) => ({ total: { cpu: 1, wakeups: 10, milliwatts }, kinds: {}, framesPerSec: 0 });
   const full = { display: { asleep: false, locked: false }, videoPlaying: true, idle: watts(0.1), video: watts(6.2) };
-  const judge = (last) => {
+  const judge = (last, reasons = {}) => {
     const side = (energy) => ({ ...results(), energy });
     const raw = [{ control: side([full, full]), candidate: side([full, full]) }, { control: side([full, full]), candidate: side(last ? [full, last] : [full]) }];
-    return gateVerdict(raw.map((r) => ({ control: summary(r.control), candidate: summary(r.candidate) })), { rows: GATE_ROWS.filter(([label]) => /power/.test(label)), unmeasured: unmeasuredPower(raw, 2) }).problems.join("; ");
+    const v = gateVerdict(raw.map((r) => ({ control: summary(r.control), candidate: summary(r.candidate) })), { rows: GATE_ROWS.filter(([label]) => /power/.test(label)), reported: false, unmeasured: unmeasuredPower(raw, 2) });
+    const lines = verdictTable(v, ["control", "candidate"]).split("\n");
+    for (const { label } of v.rows) {
+      const line = lines.find((l) => l.startsWith(`| ${label} |`));
+      if (reasons[label]) assert.equal(line, `| ${label} | — | — | — | — | — | **NOT MEASURED**: ${reasons[label]} |`);
+      else assert.match(line, /\| pass \|$/);
+    }
+    return v.problems.join("; ");
   };
   assert.equal(judge(full), "");
-  assert.match(judge({ ...full, display: { asleep: false, locked: true } }), /power.*lacks a sample \(the screen was locked\)/);
-  assert.match(judge({ ...full, videoPlaying: false }), /video.*lacks a sample \(the video didn't play\)/);
-  assert.match(judge(null), /power.*lacks a sample \(the energy phase didn't run\)/);
+  const both = (why) => ({ "idle power, visible window": why, "video power": why });
+  assert.match(judge({ ...full, display: { asleep: false, locked: true } }, both("the screen was locked")), /power.*lacks a sample \(the screen was locked\)/);
+  assert.match(judge({ ...full, videoPlaying: false }, { "video power": "the video didn't play" }), /video.*lacks a sample \(the video didn't play\)/);
+  assert.match(judge(null, both("the energy phase didn't run")), /power.*lacks a sample \(the energy phase didn't run\)/);
 });
 
 test("the energy count is the process's own, which Apple silicon fills in, and a zero count is no measurement", () => {
@@ -153,8 +162,16 @@ test("the energy count is the process's own, which Apple silicon fills in, and a
   assert.match(probe, /"energyNj": info\.ri_energy_nj/);
   assert.doesNotMatch(probe, /ri_billed_energy/);
   const bench = readFileSync(new URL("./native-bench.mjs", import.meta.url), "utf8");
-  assert.match(bench, /const countsEnergy = b\.some\(\(u\) => u\.energyNj > 0\)/);
   assert.match(bench, /opt\["video-file"\] \?\?= ownVideo\(\)/);
+  const milliwatts = (before, after) => {
+    const at = (time, energyNj) => [{ pid: 1, kind: "browser", at: time, cpuNs: 0, idleWakeups: 0, interruptWakeups: 0, energyNj }];
+    const { total, kinds } = usageDelta(at(1000, before), at(3000, after));
+    return [total.milliwatts, kinds.browser.milliwatts];
+  };
+  assert.deepEqual(milliwatts(0, 0), [NaN, NaN]);
+  assert.deepEqual(milliwatts(undefined, undefined), [NaN, NaN]);
+  assert.deepEqual(milliwatts(undefined, 7e6), [NaN, NaN]);
+  assert.deepEqual(milliwatts(1e6, 7e6), [3, 3]);
 });
 
 test("a quick verdict with fewer than two rounds is invalid", () => {
