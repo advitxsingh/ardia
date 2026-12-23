@@ -148,6 +148,7 @@ public struct BrowsingRoot: View {
       .allowsHitTesting(!page.isZapping && !isDeckLanding)
       .accessibilityHidden(page.isZapping)
       .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: page.isZapping)
+      DeckRaisedStandIn(geometry: geometry, incognito: page.isPrivate)
       miniPlayerBeside(geometry: geometry, presentation: presentation, barPage: shown.state)
         .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: miniPlayerState(presentation: presentation))
       SaveOfferLayer(tab: tab, safeTop: safeTop)

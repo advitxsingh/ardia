@@ -115,9 +115,11 @@ import Testing
     let deckRow = closed.screen.height - closed.insets.barTopFromBottom
     let deckButton = deckRow - BarStrip.buttonGap - BarInsets.control / 2
     #expect(closed.pullGhostDrop == drop)
+    #expect(closed.deckRaisedButton == CGRect(x: 394, y: deckButton - 24, width: 48, height: 48))
     #expect(closed.navButton(forward: false).midY + closed.pullGhostDrop == deckButton)
     #expect(closed.navButton(forward: true).maxY - closed.control / 2 + closed.pullGhostDrop == deckButton)
     #expect(cover(.none, trailing: 84, fontScale: fontScale).pullGhostDrop == 0)
+    #expect(cover(.none, trailing: 84, fontScale: fontScale).deckRaisedButton == nil)
   }
 
   @Test(arguments: [ScreenSpace.Hinge.partiallyOpen, .fullyOpen])

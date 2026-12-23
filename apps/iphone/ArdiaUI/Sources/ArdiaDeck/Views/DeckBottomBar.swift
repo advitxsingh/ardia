@@ -7,6 +7,7 @@ struct DeckBottomBar: View {
   let deck: DeckModel
   let gap: CGFloat
   let strip: BarStrip?
+  let raisedHandedOff: Bool
   let onIncognito: () -> Void
   let onNewTab: (Bool) -> Void
 
@@ -23,7 +24,7 @@ struct DeckBottomBar: View {
           Button {
             app.present(.spaces, from: .spaces)
           } label: {
-            DeckGlassCircle(size: BarInsets.control, incognito: incognito, tint: nil) {
+            DeckGlassCircle(size: BarInsets.control, incognito: incognito, tint: nil, handedOff: raisedHandedOff) {
               Image(systemName: "laptopcomputer")
                 .fixedFont(.init(size: 18, weight: .medium))
                 .dynamicTypeSize(.large)
@@ -37,7 +38,7 @@ struct DeckBottomBar: View {
           .accessibilityHint("Shows your Mac’s spaces.")
           .raisedInBarStrip(strip)
         } else {
-          DeckIncognitoSwitch(deck: deck, size: BarInsets.control, action: onIncognito)
+          DeckIncognitoSwitch(deck: deck, size: BarInsets.control, handedOff: raisedHandedOff, action: onIncognito)
             .raisedInBarStrip(strip)
         }
         DeckSearchField(deck: deck)
