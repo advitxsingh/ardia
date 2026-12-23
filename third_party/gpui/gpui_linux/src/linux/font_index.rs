@@ -3,8 +3,9 @@ use cosmic_text::{
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
 };
 use fontconfig_parser::FontConfig;
-use gpui_wgpu::font_weights::{
-    font_with_only_a_weight_axis, only_weights_are_compared, weight_range,
+use gpui_wgpu::{
+    font_weights::{font_with_only_a_weight_axis, only_weights_are_compared, weight_range},
+    unread_fonts,
 };
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::{Arc, Once, OnceLock},
     thread,
 };
 
@@ -68,7 +69,8 @@ struct Face {
 
 struct FontFile {
     path: PathBuf,
-    contents: OnceLock<Option<Mmap>>,
+    contents: OnceLock<Mmap>,
+    reported: Once,
 }
 
 struct UnopenedFace {
@@ -81,16 +83,27 @@ impl FontFile {
         Arc::new(Self {
             path: path.to_owned(),
             contents: OnceLock::new(),
+            reported: Once::new(),
         })
     }
 
     fn contents(&self) -> &[u8] {
-        let open = || {
-            let file = fs::File::open(&self.path).ok()?;
-            unsafe { Mmap::map(&file) }.ok()
-        };
-        self.contents.get_or_init(open).as_deref().unwrap_or(&[])
+        if let Some(font) = self.contents.get() {
+            return font;
+        }
+        match map(&self.path).ok().filter(|font| !font.is_empty()) {
+            Some(font) => self.contents.get_or_init(|| font),
+            None => {
+                self.reported.call_once(|| unread_fonts::report(&self.path));
+                &[]
+            }
+        }
     }
+}
+
+fn map(path: &Path) -> io::Result<Mmap> {
+    let file = fs::File::open(path)?;
+    unsafe { Mmap::map(&file) }
 }
 
 impl AsRef<[u8]> for UnopenedFace {
@@ -245,11 +258,9 @@ impl Scan {
             .is_none_or(|entry| entry.stamp != stamp)
         {
             self.parsed += 1;
-            let mut parsed = Database::new();
-            parsed.load_font_file(path)?;
             let entry = Entry {
                 stamp,
-                faces: parsed.faces().map(|face| Face::of(face, &parsed)).collect(),
+                faces: Face::parse(map(path)?),
                 used: false,
             };
             self.entries.insert(path.to_owned(), entry);
@@ -285,6 +296,12 @@ impl From<Metadata> for Stamp {
 }
 
 impl Face {
+    fn parse(font: Mmap) -> Vec<Self> {
+        let mut parsed = Database::new();
+        parsed.load_font_source(Source::Binary(Arc::new(font)));
+        parsed.faces().map(|face| Self::of(face, &parsed)).collect()
+    }
+
     fn of(face: &FaceInfo, database: &Database) -> Self {
         let english = |language: &Language| *language == Language::English_UnitedStates;
         let families = face.families.iter();
@@ -797,6 +814,83 @@ mod tests {
                 assert_eq!(opened(root.path()), expected);
             }
         }
+    }
+
+    #[test]
+    fn a_full_match_list_opens_no_other_fonts() {
+        let regular = gpui::font("Ardia Test Primary");
+        let mut bold = regular.clone();
+        bold.weight = FontWeight::BOLD;
+        for matches in 250..=256 {
+            let root = fixture();
+            let database = load(root.path()).0;
+            let mut system = FontSystem::new_with_locale_and_db("en-US".into(), database);
+            for weight in 1..=matches {
+                let attrs = Attrs::new().family(Family::Fantasy).weight(Weight(weight));
+                match_faces(&mut system, &attrs);
+            }
+            let system = CosmicTextSystem::with_font_system(system, "Ardia Test Primary");
+            let runs = [(2, &regular), (1, &bold)].map(|(len, font)| FontRun {
+                len,
+                font_id: system.font_id(font).unwrap(),
+            });
+            system.layout_line("ImI", px(14.), &runs);
+            assert_eq!(
+                opened(root.path()),
+                ["Primary", "Several"],
+                "after {matches} matches"
+            );
+        }
+    }
+
+    fn drawn(system: &CosmicTextSystem) -> Vec<usize> {
+        let text = "I中m";
+        let font_id = system.font_id(&gpui::font("Ardia Test Primary")).unwrap();
+        let run = FontRun {
+            len: text.len(),
+            font_id,
+        };
+        let line = system.layout_line(text, px(14.), &[run]);
+        let glyphs = line.runs.iter().flat_map(|run| &run.glyphs);
+        glyphs
+            .filter(|glyph| glyph.id.0 != 0)
+            .map(|glyph| glyph.index)
+            .collect()
+    }
+
+    #[test]
+    fn a_font_that_vanishes_after_the_scan_leaves_the_other_text_drawn() {
+        let root = fixture();
+        let [_, system] = text_systems(root.path());
+        fs::remove_file(root.path().join("elsewhere/Han.ttf")).unwrap();
+        for _ in 0..3 {
+            assert_eq!(drawn(&system), [0, 4]);
+        }
+    }
+
+    #[test]
+    fn a_font_is_used_once_its_file_can_be_read_again() {
+        let root = fixture();
+        let [_, system] = text_systems(root.path());
+        let han = root.path().join("elsewhere/Han.ttf");
+        let away = root.path().join("away");
+        fs::rename(&han, &away).unwrap();
+        assert_eq!(drawn(&system), [0, 4]);
+        fs::write(&han, "").unwrap();
+        assert_eq!(drawn(&system), [0, 4]);
+        fs::rename(&away, &han).unwrap();
+        assert_eq!(drawn(&system), [0, 1, 4]);
+    }
+
+    #[test]
+    fn a_weight_range_comes_from_the_bytes_that_were_parsed() {
+        let root = fixture();
+        let several = root.path().join("fonts/Several.ttc");
+        let font = map(&several).unwrap();
+        fs::remove_file(&several).unwrap();
+        let faces = Face::parse(font);
+        let ranges: Vec<_> = faces.iter().map(|face| face.weights).collect();
+        assert_eq!(ranges, [Some((400., 700.)), None, Some((400., 700.))]);
     }
 
     #[test]

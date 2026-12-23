@@ -1,6 +1,6 @@
-use std::cell::Cell;
+use std::{cell::Cell, sync::Arc};
 
-use cosmic_text::{Attrs, AttrsList, FontSystem};
+use cosmic_text::{Attrs, AttrsList, FontMatchKey, FontSystem};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 const WEIGHT: [u8; 4] = *b"wght";
@@ -23,15 +23,24 @@ pub fn only_weights_are_compared() -> bool {
     COMPARING.get()
 }
 
-pub fn match_faces(font_system: &mut FontSystem, attrs: &Attrs<'_>) {
+pub fn match_faces(font_system: &mut FontSystem, attrs: &Attrs<'_>) -> Arc<Vec<FontMatchKey>> {
     let _comparing = Comparing {
         before: COMPARING.replace(true),
     };
-    font_system.get_font_matches(attrs);
+    font_system.get_font_matches(attrs)
 }
 
 pub(crate) fn match_faces_of_line(font_system: &mut FontSystem, line: &AttrsList) {
-    match_faces(font_system, &line.defaults());
+    let defaults = match_faces(font_system, &line.defaults());
+    match_faces_of_spans(font_system, line);
+    let defaults_after_spans = match_faces(font_system, &line.defaults());
+    let matches_were_dropped = !Arc::ptr_eq(&defaults, &defaults_after_spans);
+    if matches_were_dropped {
+        match_faces_of_spans(font_system, line);
+    }
+}
+
+fn match_faces_of_spans(font_system: &mut FontSystem, line: &AttrsList) {
     for (_, attrs) in line.spans_iter() {
         match_faces(font_system, &attrs.as_attrs());
     }

@@ -64,6 +64,7 @@ pub(crate) struct CosmicTextSystemState {
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
     color_emoji_font: Option<Option<FontId>>,
+    unread_fonts: crate::fast::unread_fonts::UnreadFonts,
 }
 
 #[derive(Clone)] // crate::fast::synthetic_italic clones a face for its italic twin
@@ -210,6 +211,7 @@ impl CosmicTextSystem {
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
             color_emoji_font: None,
+            unread_fonts: crate::fast::unread_fonts::UnreadFonts::default(),
         }))
     }
 
@@ -871,6 +873,10 @@ impl CosmicTextSystemState {
 
     #[profiling::function]
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+        if self.unread_fonts.reload(&mut self.font_system) {
+            self.fallback_faces.clear();
+            self.color_emoji_font = None;
+        }
         if contains_paragraph_separator(text) {
             self.layout_line_with_separators(text, font_size, font_runs)
         } else {
