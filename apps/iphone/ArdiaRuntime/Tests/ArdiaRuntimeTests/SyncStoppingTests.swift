@@ -145,7 +145,7 @@ struct SyncStoppingTests {
     try JSONEncoder().encode(marker).write(to: sync.appending(path: SyncStopping.file))
     try left.write(to: second)
     #expect(SyncStopping.load(directory: sync)?.pending == nil)
-    #expect(SyncStopping.load(directory: sync)?.deviceIds == ghosts)
+    #expect((SyncStopping.load(directory: sync)?.deviceIds ?? []) == ghosts)
   }
 
   @Test("A stop that lands while the other file can't be read doesn't come back with it")
