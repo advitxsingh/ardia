@@ -40,6 +40,7 @@ import com.ardia.android.theme.MaterialType
 import com.ardia.android.ui.Bar
 import com.ardia.android.ui.BarIconButton
 import com.ardia.android.ui.Symbol
+import com.ardia.android.ui.cleanSharedTitle
 import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
 
