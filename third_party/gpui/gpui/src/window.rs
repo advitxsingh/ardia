@@ -3177,6 +3177,7 @@ impl Window {
     ) -> Result<Self> {
         let WindowOptions {
             window_bounds,
+            restore_position,
             titlebar,
             focus,
             show,
@@ -3231,6 +3232,7 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                restore_position,
                 titlebar,
                 kind,
                 is_movable,
@@ -4719,6 +4721,11 @@ impl Window {
     /// after it has been closed
     pub fn window_bounds(&self) -> WindowBounds {
         self.platform_window.window_bounds()
+    }
+
+    #[allow(missing_docs)]
+    pub fn confirm_window_bounds(&self) {
+        self.platform_window.confirm_window_bounds();
     }
 
     pub(crate) fn last_window_bounds(&self) -> WindowBounds {
