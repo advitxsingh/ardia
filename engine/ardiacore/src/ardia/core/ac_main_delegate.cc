@@ -30,6 +30,7 @@
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
+#include "chrome/browser/ardia/ac_reclaim_policy.h"
 #include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "chrome/browser/chrome_content_browser_client.h"
 #include "chrome/common/chrome_paths.h"
@@ -168,6 +169,7 @@ class ACBrowserMainExtraParts : public ChromeBrowserMainExtraParts {
     StartLifetimeObservers();
     ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
+    ardia::InstallReclaimPolicy();
   }
   void PostBrowserStart() override {
     g_browser_started = true;

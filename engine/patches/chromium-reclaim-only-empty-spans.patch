@@ -1,0 +1,54 @@
+Lets the browser process give back only allocator blocks that are completely empty (F9-13, F9-14). PartitionAlloc's
+periodic reclaim runs on the main thread and also walks the free slots inside partly used blocks. Under memory pressure
+those are the pages the system swaps out first, so the walk reads them back from disk while it holds the partition lock,
+and the main thread waits for one or the other. MemoryReclaimer::SetOnlyEmptySlotSpans drops every reclaim flag but
+kDecommitEmptySlotSpans in Reclaim, which covers the periodic reclaim and ac_memory_trim's ReclaimAll. Nothing calls it
+unless the test switch ArdiaReclaimOnlyEmptySlotSpans is on (ac_reclaim_policy.cc), so the default is Chromium's own.
+
+--- a/base/allocator/partition_allocator/src/partition_alloc/memory_reclaimer.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/memory_reclaimer.cc
+@@ -60,7 +60,16 @@
+   Reclaim(kFlags);
+ }
+ 
++void MemoryReclaimer::SetOnlyEmptySlotSpans(bool only_empty_slot_spans) {
++  only_empty_slot_spans_.store(only_empty_slot_spans,
++                               std::memory_order_relaxed);
++}
++
+ void MemoryReclaimer::Reclaim(int flags) {
++  if (only_empty_slot_spans_.load(std::memory_order_relaxed)) {
++    flags &= PurgeFlags::kDecommitEmptySlotSpans;
++  }
++
+   internal::ScopedGuard lock(
+       lock_);  // Has to protect from concurrent (Un)Register calls.
+ 
+@@ -102,6 +111,7 @@
+   partitions_.clear();
+   adaptive_interval_config_ = AdaptiveIntervalConfig();
+   next_reclaim_interval_micros_.store(0, std::memory_order_relaxed);
++  only_empty_slot_spans_.store(false, std::memory_order_relaxed);
+ }
+ 
+ // static
+--- a/base/allocator/partition_allocator/src/partition_alloc/memory_reclaimer.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/memory_reclaimer.h
+@@ -105,6 +105,8 @@
+   // Same as above, but does not limit reclaim time to avoid test flakiness.
+   void ReclaimForTesting() PA_LOCKS_EXCLUDED(lock_);
+ 
++  void SetOnlyEmptySlotSpans(bool only_empty_slot_spans);
++
+  private:
+   MemoryReclaimer();
+   ~MemoryReclaimer();
+@@ -137,6 +139,8 @@
+   // Atomic so that those lock-free accesses are well defined.
+   std::atomic<int64_t> next_reclaim_interval_micros_{0};
+ 
++  std::atomic<bool> only_empty_slot_spans_{false};
++
+   friend class internal::base::NoDestructor<MemoryReclaimer>;
+   friend class MemoryReclaimerTest;
+ };

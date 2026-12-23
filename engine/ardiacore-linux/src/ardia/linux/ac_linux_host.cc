@@ -168,6 +168,7 @@
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
+#include "chrome/browser/ardia/ac_reclaim_policy.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
@@ -9143,6 +9144,7 @@ void StartLinuxHost() {
       &ardia::MaybeProxyLeanURLLoaderFactory;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
   ardia::InstallCliNetworkRing();
+  ardia::InstallReclaimPolicy();
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
