@@ -231,6 +231,9 @@ static void FakeChromeClasses() {
   class_addMethod(frameless, @selector(constrainFrameRect:toScreen:), imp_implementationWithBlock(^NSRect(NSWindow *, NSRect rect, NSScreen *screen) {
     return PulledOntoScreen(rect, screen ?: NSScreen.mainScreen);
   }), method_getTypeEncoding(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:))));
+  class_addMethod(frameless, @selector(isZoomed), imp_implementationWithBlock(^BOOL(NSWindow *window) {
+    return NSEqualRects(window.frame, NSScreen.screens.firstObject.visibleFrame);
+  }), method_getTypeEncoding(class_getInstanceMethod(NSWindow.class, @selector(isZoomed))));
   objc_registerClassPair(frameless);
 }
 
@@ -340,8 +343,8 @@ static BOOL SendScroll(NSWindow *window, CGScrollPhase phase) {
   return [ArdiaPiPController handleSwipe:event];
 }
 
-static void CheckFingersRestingOnVideo() {
-  NSWindow *window = [[NSClassFromString(@"NativeWidgetMacFramelessNSWindow") alloc] initWithContentRect:NSMakeRect(40, 40, 320, 180)
+static NSWindow *VideoWindow(NSRect frame) {
+  NSWindow *window = [[NSClassFromString(@"NativeWidgetMacFramelessNSWindow") alloc] initWithContentRect:frame
                                                                                               styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskResizable
                                                                                                 backing:NSBackingStoreBuffered
                                                                                                   defer:NO];
@@ -352,6 +355,11 @@ static void CheckFingersRestingOnVideo() {
   window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces;
   gChromeWindow = window;
   [window orderFront:nil];
+  return window;
+}
+
+static void CheckFingersRestingOnVideo() {
+  NSWindow *window = VideoWindow(NSMakeRect(40, 40, 320, 180));
   ArdiaCoreTab *tab = (ArdiaCoreTab *)[ACFakeTab new];
   ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @YES, @"kind" : @"video"});
   Expect([ArdiaPiPZoom zooms:window], "a video window that nobody has moved can be pinched");
@@ -359,6 +367,83 @@ static void CheckFingersRestingOnVideo() {
   Expect(!SendScroll(window, kCGScrollPhaseMayBegin), "fingers resting on the video are not a move");
   Expect(ardia_pip::gActivations == before + 1, "fingers resting on the video bring it forward, so the pinch that follows reaches it");
   SendScroll(window, kCGScrollPhaseCancelled);
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @NO, @"kind" : @"video", @"closedBy" : @"user"});
+  [window close];
+}
+
+static void SwipeUpBy(int points) {
+  CGEventRef scroll = CGEventCreateScrollWheelEvent2(nullptr, kCGScrollEventUnitPixel, 2, 0, 0, 0);
+  CGEventSetIntegerValueField(scroll, kCGScrollWheelEventIsContinuous, 1);
+  CGEventSetIntegerValueField(scroll, kCGScrollWheelEventScrollPhase, kCGScrollPhaseChanged);
+  const int delta = [NSEvent eventWithCGEvent:scroll].isDirectionInvertedFromDevice ? -points : points;
+  CGEventSetIntegerValueField(scroll, kCGScrollWheelEventPointDeltaAxis1, delta);
+  CGEventSetDoubleValueField(scroll, kCGScrollWheelEventFixedPtDeltaAxis1, delta);
+  [ArdiaPiPController handleSwipe:[NSEvent eventWithCGEvent:scroll]];
+  CFRelease(scroll);
+}
+
+static void CheckMovingAsksForTheScreensOnce() {
+  NSScreen *lowest = NSScreen.screens.firstObject;
+  for (NSScreen *screen in NSScreen.screens)
+    if (NSMinY(screen.visibleFrame) < NSMinY(lowest.visibleFrame)) lowest = screen;
+  const NSRect visible = lowest.visibleFrame;
+  const int screens = (int)NSScreen.screens.count, stride = (int)ceil(NSHeight(visible) / 40);
+  NSWindow *window = VideoWindow(NSMakeRect(floor(NSMidX(visible)) - 160, floor(NSMidY(visible)) - 90, 320, 180));
+  ArdiaCoreTab *tab = (ArdiaCoreTab *)[ACFakeTab new];
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @YES, @"kind" : @"video"});
+
+  Method method = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
+  const IMP original = method_getImplementation(method);
+  __block int reads = 0, moves = 0, readsInMoves = 0;
+  __block CGFloat dock = 0;
+  const IMP counting = imp_implementationWithBlock(^NSRect(NSScreen *screen) {
+    if (NSThread.isMainThread) reads++;
+    NSRect answer = ((NSRect (*)(id, SEL))original)(screen, @selector(visibleFrame));
+    answer.origin.y += dock;
+    answer.size.height -= dock;
+    return answer;
+  });
+  method_setImplementation(method, counting);
+  __weak NSWindow *moved = window;
+  void (^askLikeChrome)(void) = ^{
+    [moved constrainFrameRect:moved.frame toScreen:moved.screen];
+    (void)moved.isZoomed;
+  };
+  id asking = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidMoveNotification object:window queue:nil usingBlock:^(NSNotification *) {
+    moves++;
+    const int before = reads;
+    askLikeChrome();
+    readsInMoves += reads - before;
+  }];
+
+  Expect(SendScroll(window, kCGScrollPhaseBegan), "a swipe on the video moves it");
+  reads = moves = 0;
+  for (int step = 0; step < 4; step++) SwipeUpBy(-5);
+  Expect(moves >= 4 && reads == screens, "a swipe reads each screen once, however many steps it takes");
+
+  dock = 60;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+  reads = 0;
+  SwipeUpBy(-5);
+  Expect(reads == screens, "the step after a Dock change reads each screen again");
+  for (int step = 0; step < 40; step++) SwipeUpBy(-stride);
+  Expect(reads == screens && fabs(NSMinY(window.frame) - NSMinY(visible) - dock) <= 1, "the swipe stops above the Dock that came back under it");
+
+  SendScroll(window, kCGScrollPhaseCancelled);
+  reads = 0;
+  askLikeChrome();
+  Expect(reads == screens + 1, "a PiP at rest still asks macOS where it may be and whether it is zoomed");
+
+  moves = readsInMoves = 0;
+  const NSRect target = NSOffsetRect(window.frame, 0, 100);
+  [[ArdiaPiPController forWindow:window] animateTo:target];
+  const CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 5;
+  while (!NSEqualRects(window.frame, target) && CFAbsoluteTimeGetCurrent() < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+  Expect(NSEqualRects(window.frame, target) && moves > 0 && readsInMoves <= screens, "a slide never asks macOS again for each frame it moves");
+
+  [NSNotificationCenter.defaultCenter removeObserver:asking];
+  method_setImplementation(method, original);
+  imp_removeBlock(counting);
   ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @NO, @"kind" : @"video", @"closedBy" : @"user"});
   [window close];
 }
@@ -577,6 +662,7 @@ int main() {
 
     [window close];
     CheckFingersRestingOnVideo();
+    CheckMovingAsksForTheScreensOnce();
     CheckResizingKeepsWindowEdge();
     CheckTuckedWindowKeepsItsPlace();
     CheckScreenChangeSkipsVisibleFrame();

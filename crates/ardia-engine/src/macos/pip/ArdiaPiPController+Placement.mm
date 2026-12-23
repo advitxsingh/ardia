@@ -5,7 +5,7 @@
 namespace {
 
 BOOL WhereTheThrowMathsMayPutIt(ArdiaPiPController *controller, NSRect rect) {
-  const auto screens = ardia_pip::ThrowScreens();
+  const auto screens = [controller screens];
   if (screens.empty()) return NO;
   const auto placed = ardia_pip::ThrowRect(rect);
   if (ardia_pip_throw::Shortfall(placed, screens.data(), (int)screens.size()) <= 1e-9) return YES;
@@ -18,8 +18,14 @@ BOOL WhereTheThrowMathsMayPutIt(ArdiaPiPController *controller, NSRect rect) {
 @implementation ArdiaPiPController (Placement)
 
 + (void)installPlacementHooks {
-  SEL constrain = @selector(constrainFrameRect:toScreen:);
-  ardia_runtime::ReplaceMethod(NSClassFromString(@"NativeWidgetMacFramelessNSWindow"), constrain, ^id(IMP original) {
+  Class frameless = NSClassFromString(@"NativeWidgetMacFramelessNSWindow");
+  SEL constrain = @selector(constrainFrameRect:toScreen:), zoomed = @selector(isZoomed);
+  ardia_runtime::ReplaceMethod(frameless, zoomed, ^id(IMP original) {
+    return ^BOOL(NSWindow *window) {
+      return ![[ArdiaPiPController forWindow:window] moving] && ((BOOL (*)(id, SEL))original)(window, zoomed);
+    };
+  });
+  ardia_runtime::ReplaceMethod(frameless, constrain, ^id(IMP original) {
     return ^NSRect(NSWindow *window, NSRect rect, NSScreen *screen) {
       ArdiaPiPController *controller = [ArdiaPiPController forWindow:window];
       if (controller && WhereTheThrowMathsMayPutIt(controller, rect)) return rect;

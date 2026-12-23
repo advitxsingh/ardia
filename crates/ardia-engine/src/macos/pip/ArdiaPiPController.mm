@@ -172,6 +172,16 @@ std::vector<ardia_pip_throw::Screen> ThrowScreens() {
 
 namespace {
 
+BOOL StillConnected(const std::vector<ardia_pip_throw::Screen> &kept) {
+  NSArray<NSScreen *> *live = NSScreen.screens;
+  if (kept.size() != live.count) return NO;
+  for (NSUInteger i = 0; i < live.count; i++) {
+    const auto &frame = kept[i].frame;
+    if (!NSEqualRects(NSMakeRect(frame.x, frame.y, frame.w, frame.h), live[i].frame)) return NO;
+  }
+  return YES;
+}
+
 NSString *CornerName(int corner) {
   switch (corner) {
     case ardia_pip_throw::kTopLeft: return @"topLeft";
@@ -218,7 +228,7 @@ NSString *CornerName(int corner) {
     [_observers addObject:[center addObserverForName:NSApplicationDidChangeScreenParametersNotification
                                               object:NSApp
                                                queue:nil
-                                          usingBlock:^(NSNotification *) { [weakSelf screenChanged]; }]];
+                                          usingBlock:^(NSNotification *) { [weakSelf forgetScreens]; [weakSelf screenChanged]; }]];
     [_observers addObject:[center addObserverForName:NSWindowWillStartLiveResizeNotification
                                               object:window
                                                queue:nil
@@ -234,7 +244,7 @@ NSString *CornerName(int corner) {
     _spaceObserver = [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification
                                                                                  object:nil
                                                                                   queue:nil
-                                                                             usingBlock:^(NSNotification *) { [weakSelf activeSpaceChanged]; }];
+                                                                             usingBlock:^(NSNotification *) { [weakSelf forgetScreens]; [weakSelf activeSpaceChanged]; }];
     _contrastObserver = [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
                                                                                     object:nil
                                                                                      queue:nil
@@ -435,6 +445,19 @@ NSString *CornerName(int corner) {
   return screen ?: _lastScreen ?: NSScreen.mainScreen;
 }
 
+- (BOOL)moving {
+  return _swiping || _dragging || _animating;
+}
+
+- (std::vector<ardia_pip_throw::Screen>)screens {
+  if (![self moving] || !StillConnected(_keptScreens)) _keptScreens = ThrowScreens();
+  return _keptScreens;
+}
+
+- (void)forgetScreens {
+  _keptScreens.clear();
+}
+
 - (ArdiaPiPEdge)edgeBeyond {
   return [self edgeBeyondFor:_window.frame];
 }
@@ -526,6 +549,7 @@ NSString *CornerName(int corner) {
 }
 
 - (void)animateTo:(NSRect)target {
+  [self forgetScreens];
   [_slide invalidate];
   NSRect from = _window.frame;
   if (NSEqualRects(from, target)) return;
@@ -550,6 +574,7 @@ NSString *CornerName(int corner) {
 
 - (void)stopMotion {
   [self endMomentumWait];
+  [self forgetScreens];
   [_slide invalidate];
   _slide = nil;
   _animating = NO;
@@ -669,7 +694,7 @@ NSString *CornerName(int corner) {
 
 - (void)moveBy:(ardia_pip_throw::Point)delta {
   if (delta.x == 0 && delta.y == 0) return;
-  const auto screens = ThrowScreens();
+  const auto screens = [self screens];
   const auto next =
       ardia_pip_throw::SwipeStep(ThrowRect(_window.frame), delta, screens.data(), (int)screens.size(), ScreenIndex(_swipeHome));
   const NSPoint origin = NSMakePoint(next.x, next.y);

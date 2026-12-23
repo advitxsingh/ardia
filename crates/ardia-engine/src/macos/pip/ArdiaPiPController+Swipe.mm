@@ -284,7 +284,7 @@ static NSPoint gSwipeTravel;
   if (_dragSamples.size() >= 64) _dragSamples.erase(_dragSamples.begin(), _dragSamples.begin() + 32);
   _dragSamples.push_back({event.timestamp, pointer.x, pointer.y});
   const NSRect frame = _window.frame;
-  const auto screens = ThrowScreens();
+  const auto screens = [self screens];
   const ardia_pip_throw::Point at{pointer.x, pointer.y}, grab{_dragGrab.x, _dragGrab.y};
   const auto next = ardia_pip_throw::DragTo(ThrowRect(frame), at, grab, screens.data(), (int)screens.size(), ScreenIndex(_dragHome));
   const NSPoint origin = NSMakePoint(next.x, next.y);

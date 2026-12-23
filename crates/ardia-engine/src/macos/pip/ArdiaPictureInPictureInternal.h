@@ -82,6 +82,7 @@ typedef NS_ENUM(NSInteger, ArdiaPiPEdge) { ArdiaPiPEdgeNone = 0, ArdiaPiPEdgeLef
   id _contrastObserver;
   NSTimer *_slide;
   BOOL _animating;
+  std::vector<ardia_pip_throw::Screen> _keptScreens;
   BOOL _sawDrag;
   BOOL _swiping;
   NSPoint _swipeGrab;
@@ -126,6 +127,9 @@ typedef NS_ENUM(NSInteger, ArdiaPiPEdge) { ArdiaPiPEdgeNone = 0, ArdiaPiPEdgeLef
 - (void)bendCornersTo:(CGFloat)radius animated:(BOOL)animated;
 - (void)screenChanged;
 - (NSScreen *)homeScreen;
+- (BOOL)moving;
+- (std::vector<ardia_pip_throw::Screen>)screens;
+- (void)forgetScreens;
 - (ArdiaPiPEdge)edgeBeyond;
 - (BOOL)throwFrom:(NSPoint)grab velocity:(NSPoint)velocity;
 - (void)throwTo:(NSRect)target velocity:(NSPoint)velocity corner:(int)corner;
