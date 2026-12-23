@@ -1,7 +1,12 @@
 use crate::{MacDisplay, main_thread_marker};
 use core_graphics::display::{CGDirectDisplayID, CGDisplay};
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier, MainThreadBound};
-use objc2::{Message, rc::Retained, runtime::AnyObject, sel};
+use objc2::{
+    Message,
+    rc::{Retained, autoreleasepool},
+    runtime::AnyObject,
+    sel,
+};
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSObjectProtocol, NSProcessInfo};
 use std::{cell::RefCell, sync::LazyLock, time::Duration};
@@ -175,11 +180,14 @@ pub(crate) fn ask_again(delegate: &AnyObject) {
         DispatchQoS::UserInitiated,
     ))
     .exec_async(move || {
-        let answers = questions
-            .iter()
-            .map(|question| (question.id, ask(&question.screen)))
-            .collect::<Vec<_>>();
+        let answers = autoreleasepool(|_| {
+            questions
+                .iter()
+                .map(|question| (question.id, ask(&question.screen)))
+                .collect::<Vec<_>>()
+        });
         DispatchQueue::main().exec_async(move || {
+            drop(questions);
             let main_thread = main_thread_marker().expect("the main queue runs on the main thread");
             let delegate = delegate.into_inner(main_thread);
             match RATES.with_borrow_mut(|rates| rates.finish(&answers)) {
