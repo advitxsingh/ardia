@@ -4,6 +4,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -93,6 +94,33 @@ class PageFormsTest {
     }
 
     @Test
+    fun anAddressTwoFramesPostedToGetsNoForm() {
+        for (origin in listOf("https://shop.example", "null")) {
+            forms.requested(target, "POST")
+            say("posts $target")
+            say("posts $target", frame = "ad", origin = origin)
+            forms.formFor(target, null) { answers += it }
+            assertNull(answers.last())
+            assertTrue(told.isEmpty())
+        }
+        say("bye", frame = "ad")
+        ask()
+        assertEquals(1, told.size)
+    }
+
+    @Test
+    fun equalMultipartFormsCompareEqualAndEachAddressHasItsOwnBoundary() {
+        repeat(2) { say("form ${ask()} multipart/form-data same") }
+        assertEquals(answers[0], answers[1])
+        val boundary = told.last().split(' ')[3]
+        assertEquals("multipart/form-data; boundary=$boundary", answers[0]!!.contentType)
+        forms.requested("$target/2", "POST")
+        say("posts $target/2")
+        forms.formFor("$target/2", null) { answers += it }
+        assertNotEquals(boundary, told.last().split(' ')[3])
+    }
+
+    @Test
     fun theScriptSendsWhatTheBrowserPosted() {
         val folder = kotlin.io.path.createTempDirectory("page-forms-script").toFile()
         try {
@@ -112,7 +140,13 @@ class PageFormsTest {
             assertEquals("", seen.getString("withFile"))
             assertEquals("", seen.getString("afterLeaving"))
             assertEquals("", seen.getString("askedTwice"))
-            val edge = "------ArdiaFormtok"
+            for (name in listOf("editedThenBuilt", "otherBuilt", "otherBuiltAfterSubmit", "builtInHandler", "keptAndEdited", "editedByLastListener")) {
+                val edit = if (name == "editedByLastListener") "&x=9" else ""
+                assertEquals(name, "$urlencoded month=1$edit", seen.getString(name))
+            }
+            for (name in listOf("onlyBuilt", "editedBeforeTheCopy", "twoTargets")) assertEquals(name, "", seen.getString(name))
+            assertEquals("[true,\"TypeError\",[1,2]]", seen.getJSONArray("wrapper").toString())
+            val edge = "--edge"
             assertEquals(
                 "multipart/form-data $edge\r\nContent-Disposition: form-data; name=\"a%22%0D%0Ab\"\r\n\r\n1\r\n2\r\n" +
                     "$edge\r\nContent-Disposition: form-data; name=\"none\"; filename=\"\"\r\nContent-Type: application/octet-stream\r\n\r\n\r\n$edge--\r\n",
@@ -128,69 +162,122 @@ const vm = require("vm");
 const fs = require("fs");
 const posted = [];
 const heard = [];
-const on = {};
-const shown = {};
-let clock = 1000;
-class HTMLFormElement {}
-for (const name of ["method", "action", "enctype", "acceptCharset"]) Object.defineProperty(HTMLFormElement.prototype, name, { get() { return shown.fields.get(this)[name]; } });
-shown.fields = new WeakMap();
+let listeners = [];
+let timers = [];
+let received = null;
+const fields = new WeakMap();
+class HTMLFormElement {
+  submit(...given) {
+    if (!fields.has(this)) throw new TypeError("Illegal invocation");
+    received = given;
+    build(this);
+    return received;
+  }
+}
+for (const name of ["method", "action", "enctype", "acceptCharset", "target"]) Object.defineProperty(HTMLFormElement.prototype, name, { get() { return fields.get(this)[name]; } });
+const listen = (type, run, options) => listeners.push({ type, run, capture: options === true, once: Boolean(options && options.once) });
 const context = {
   ardiaPage: { postMessage: (text) => posted.push(text), addEventListener: (type, listener) => heard.push(listener) },
   document: { characterSet: "UTF-8" },
-  addEventListener: (type, listener) => { on[type] = listener; },
+  addEventListener: listen,
+  setTimeout: (run) => timers.push(run),
   HTMLFormElement, URLSearchParams,
 };
 context.window = context;
 vm.createContext(context);
 vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), context);
 const url = "https://a.example/export";
-const form = (fields) => {
+const form = (given) => {
   const made = new HTMLFormElement();
-  shown.fields.set(made, { method: "post", action: url + "#top", enctype: "application/x-www-form-urlencoded", acceptCharset: "", ...fields });
+  fields.set(made, { method: "post", action: url + "#top", enctype: "application/x-www-form-urlencoded", acceptCharset: "", target: "", entries: [["month", "1"]], ...given });
   return made;
 };
-const send = (target, entries, submitter, clicked) => {
-  const data = new FormData();
-  for (const [name, value] of entries) data.append(name, value);
-  if (clicked) {
-    const event = { isTrusted: true, target, submitter, defaultPrevented: false, eventPhase: 1, timeStamp: clock };
-    on.submit(event);
-    on.formdata({ target, formData: data, timeStamp: clock });
-    event.eventPhase = 0;
+const fire = (event) => {
+  for (const capture of [true, false]) {
+    event.eventPhase = capture ? 1 : 3;
+    for (const listener of listeners.filter((one) => one.type === event.type && one.capture === capture)) {
+      if (listener.once) listeners = listeners.filter((one) => one !== listener);
+      listener.run(event);
+    }
   }
-  on.formdata({ target, formData: data, timeStamp: clock });
-  on.formdata({ target, formData: data, timeStamp: clock + 20 });
-  clock += 2000;
+  event.eventPhase = 0;
+};
+const build = (target) => {
+  const formData = new FormData();
+  for (const [name, value] of fields.get(target).entries) formData.append(name, value);
+  fire({ type: "formdata", isTrusted: true, target, formData });
+  return formData;
+};
+const tasks = () => { for (const run of timers.splice(0)) run(); };
+const click = (target, submitter = null, handler = () => {}) => {
+  const event = { type: "submit", isTrusted: true, target, submitter, defaultPrevented: false };
+  listen("submit", handler, { once: true });
+  fire(event);
+  return build(target);
 };
 const ask = () => {
+  tasks();
   posted.length = 0;
-  heard.forEach((listener) => listener({ data: "ardiaForm:ask tok " + url }));
+  heard.forEach((listener) => listener({ data: "ardiaForm:ask tok " + url + " edge" }));
   return posted[0].slice("ardiaForm:form tok".length).slice(1);
 };
-const button = (fields) => ({ formMethod: "", formEnctype: "", formAction: "https://a.example/page", hasAttribute: (name) => name in fields, ...fields });
+const button = (given) => ({ formMethod: "", formEnctype: "", formAction: "https://a.example/page", hasAttribute: (name) => name in given, ...given });
+const a = [["a", "1"]];
 const seen = {};
-send(form({}), [["a", "1\n2"], ["caf\u00e9", "x & y"], ["go", "1"]], button({}), true);
+click(form({ entries: [["a", "1\n2"], ["caf\u00e9", "x & y"], ["go", "1"]] }), button({}));
 seen.clicked = ask();
 seen.askedTwice = ask();
-send(form({}), [["a", "1"]]);
+form({ entries: a }).submit();
 seen.scripted = ask();
-const other = form({ method: "get", action: "https://a.example/other", enctype: "multipart/form-data" });
-send(other, [["a", "1"]], button({ formaction: "", formAction: url, formMethod: "post", formEnctype: "application/x-www-form-urlencoded" }), true);
+click(form({ method: "get", action: "https://a.example/other", enctype: "multipart/form-data", entries: a }), button({ formaction: "", formAction: url, formMethod: "post", formEnctype: "application/x-www-form-urlencoded" }));
 seen.overridden = ask();
-send(form({ enctype: "text/plain" }), [["a", "1"]]);
+form({ enctype: "text/plain" }).submit();
 seen.plainText = ask();
-send(form({}), [["a", "1"]], button({ formMethod: "get" }), true);
+click(form({}), button({ formMethod: "get" }));
 seen.overriddenToGet = ask();
-send(form({ method: "get" }), [["a", "1"]]);
+form({ method: "get" }).submit();
 seen.plainGet = ask();
-const multipart = form({ enctype: "multipart/form-data" });
-send(multipart, [["a\"\nb", "1\r2"], ["none", new File([], "")]]);
+form({ enctype: "multipart/form-data", entries: [["a\"\nb", "1\r2"], ["none", new File([], "")]] }).submit();
 seen.multipart = ask();
-send(multipart, [["file", new File(["x"], "x.txt")]]);
+form({ enctype: "multipart/form-data", entries: [["file", new File(["x"], "x.txt")]] }).submit();
 seen.withFile = ask();
-send(form({}), [["a", "1"]]);
-on.pagehide();
+form({}).submit();
+fire({ type: "pagehide" });
 seen.afterLeaving = ask();
+const other = form({ entries: [["action", "delete-all"]] });
+const edited = form({});
+const edit = (value) => { fields.get(edited).entries = [["month", value]]; };
+click(edited);
+tasks();
+edit("UNSENT");
+build(edited);
+seen.editedThenBuilt = ask();
+click(form({}));
+build(other);
+seen.otherBuilt = ask();
+form({}).submit();
+build(other);
+seen.otherBuiltAfterSubmit = ask();
+click(edited, null, () => { build(edited); edit("1"); });
+seen.builtInHandler = ask();
+const kept = click(form({}));
+tasks();
+kept.append("late", "1");
+seen.keptAndEdited = ask();
+click(form({})).append("late", "1");
+seen.editedBeforeTheCopy = ask();
+listen("formdata", (event) => event.formData.append("x", "9"), { once: true });
+form({}).submit();
+seen.editedByLastListener = ask();
+build(edited);
+seen.onlyBuilt = ask();
+click(form({ target: "one" }));
+click(form({ target: "two" }));
+seen.twoTargets = ask();
+let refused = "";
+try { HTMLFormElement.prototype.submit.call({}); } catch (error) { refused = error.name; }
+const answer = form({}).submit(1, 2);
+seen.wrapper = [answer === received, refused, answer];
 console.log(JSON.stringify(seen));
 """.trimIndent()
 }

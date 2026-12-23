@@ -88,7 +88,9 @@ isn't heard (#13833).
 
 ## Downloads from forms
 
-A GET that a form's POST redirects to carries the same cookies as any other download, even from another site: WebView already made that GET, and it carries no form. A POST never does (`DownloadRules.isSameSite`, #15314).
+A GET that a form's POST redirects to carries the same cookies as any other download, even when the form came from
+another site. Any site can already start that download with a link, and the GET does not repeat the form. A POST
+never carries cookies across sites (`DownloadRules.isSameSite`, #15314).
 
 ## System entry points
 
