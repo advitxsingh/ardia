@@ -277,6 +277,7 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     normal_bounds: Bounds<Pixels>,
+    bounds_at_mode_change: Option<Bounds<Pixels>>,
     pub(crate) scale_factor: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
@@ -308,7 +309,15 @@ pub struct X11WindowState {
 }
 
 impl X11WindowState {
+    fn mode_property_changed(&mut self, was_managed: bool) {
+        if was_managed != self.managed_geometry() {
+            self.confirm_normal_bounds();
+            self.bounds_at_mode_change = Some(self.bounds);
+        }
+    }
+
     fn confirm_normal_bounds(&mut self) {
+        self.bounds_at_mode_change = None;
         if !self.hidden && !self.managed_geometry() {
             self.normal_bounds = self.bounds;
         }
@@ -877,6 +886,7 @@ impl X11WindowState {
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
                 normal_bounds: bounds.to_pixels(scale_factor),
+                bounds_at_mode_change: None,
                 scale_factor,
                 renderer: Some(renderer),
                 render_xcb: Rc::clone(render_xcb),
@@ -1185,9 +1195,7 @@ impl X11WindowStatePtr {
             let was_fullscreen = state.fullscreen;
             let was_managed = state.managed_geometry();
             let maximized_changed = self.read_wm_properties(&mut state)?;
-            if was_managed {
-                state.confirm_normal_bounds();
-            }
+            state.mode_property_changed(was_managed);
             let fullscreen_changed = state.fullscreen != was_fullscreen;
             drop(state);
             if maximized_changed {
@@ -1221,9 +1229,7 @@ impl X11WindowStatePtr {
         let atom = reply.value32().and_then(|mut values| values.next());
         let was_managed = state.managed_geometry();
         if EdgeConstraints::update(&mut state.edge_constraints, atom) {
-            if was_managed {
-                state.confirm_normal_bounds();
-            }
+            state.mode_property_changed(was_managed);
             drop(state);
             self.notify_resize();
         }
@@ -1487,7 +1493,7 @@ impl X11WindowStatePtr {
             let origin = origin.map(|f| px(f as f32 / scale_factor));
             let moved = state.bounds.origin != origin;
             state.bounds.origin = origin;
-            if moved {
+            if moved && !state.managed_geometry() {
                 state.confirm_normal_bounds();
             }
             moved
@@ -1538,8 +1544,16 @@ impl X11WindowStatePtr {
             None => state.bounds = bounds,
         }
 
-        if was_managed && wm_state.is_some() {
-            state.confirm_normal_bounds();
+        if wm_state.is_some() {
+            let previous = state.bounds_at_mode_change.take();
+            if !state.managed_geometry() && (was_managed || previous.is_some()) {
+                state.confirm_normal_bounds();
+            } else if was_managed
+                && let Some(previous) = previous
+                && previous != state.bounds
+            {
+                state.normal_bounds = previous;
+            }
         }
 
         let gpu_size = gpu_size?;

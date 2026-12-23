@@ -140,7 +140,7 @@ pub fn watch(
 ) {
     let mut timer: Option<Task<()>> = None;
     let mut last = placement(window.window_bounds());
-    let x11 = cx.compositor_name() == "X11";
+    let x11 = cx.compositor_name() == super::X11_COMPOSITOR;
     cx.observe_window_bounds(window, move |_, window, cx| {
         if window.is_visible()
             && let Some(placed) = observed_placement(window.window_bounds(), last, x11)
