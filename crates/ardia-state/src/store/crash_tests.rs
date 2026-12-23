@@ -32,7 +32,11 @@ fn launch(root: &Path) -> Opened {
     let in_backups = backups
         .iter()
         .flat_map(|backup| backup.pins.values())
-        .flat_map(|pins| pins.tabs.iter().map(|tab| format!("t:{}", tab.id)));
+        .flat_map(|pins| {
+            let tabs = pins.tabs.iter().map(|tab| format!("t:{}", tab.id));
+            let groups = pins.groups.iter().map(|group| format!("g:{}", group.id));
+            tabs.chain(groups)
+        });
     Opened {
         pins: in_session.chain(in_backups).collect(),
         json: loaded.value.session_json(),
@@ -65,10 +69,55 @@ fn with_pin(state: &BrowserState, tab: &TabId, pin: Option<TabPin>) -> BrowserSt
         .0
 }
 
-fn saved_session(name: &str) -> String {
+fn with_a_named_window(name: &str) -> (BrowserState, TabId) {
     let fresh = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), NOW);
-    let (state, tab) = with_window(&fresh, &format!("https://{name}.example/"), name);
+    with_window(&fresh, &format!("https://{name}.example/"), name)
+}
+
+fn saved_session(name: &str) -> String {
+    let (state, tab) = with_a_named_window(name);
     with_pin(&state, &tab, Some(TabPin::TILE)).session_json()
+}
+
+fn saved_session_with_a_pinned_group(name: &str) -> String {
+    let (state, tab) = with_a_named_window(name);
+    let action = Action::GroupTabs {
+        tabs: vec![tab],
+        name: name.into(),
+        pinned: true,
+    };
+    let ids = IdGen::with_launch("group");
+    state.reduce(action, NOW, &ids).unwrap().0.session_json()
+}
+
+fn without_a_pin(state: &BrowserState) -> BrowserState {
+    if let Some(tab) = state.tabs.values().find(|tab| tab.is_pinned()) {
+        return with_pin(state, &tab.id, None);
+    }
+    let Some(group) = state.groups.values().find(|group| group.pinned) else {
+        return state.clone();
+    };
+    let action = Action::UpdateGroup {
+        group: group.id.clone(),
+        patch: crate::GroupPatch {
+            pinned: Some(false),
+            ..Default::default()
+        },
+    };
+    let ids = IdGen::with_launch("unpin");
+    state.reduce(action, NOW, &ids).unwrap().0
+}
+
+fn pin_backup(session: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(SESSION), session).unwrap();
+    let before = launch(dir.path());
+    assert!(!before.pins.is_empty());
+    let after = Arc::new(without_a_pin(&before.state));
+    PinGuard::new(Arc::clone(&before.state))
+        .prepare(&DataDir::new(dir.path()), &after, NOW - DAY)
+        .unwrap();
+    std::fs::read_to_string(dir.path().join(documents::PINS_BACKUP)).unwrap()
 }
 
 fn edited(session: &str, edit: impl FnOnce(&mut Value)) -> String {
@@ -85,12 +134,14 @@ fn backup(days_old: i64, session: &str) -> String {
 struct Start {
     name: &'static str,
     files: Folder,
-    kept: Vec<&'static str>,
+    kept: Vec<String>,
 }
 
 fn starts() -> Vec<Start> {
     let whole = saved_session("old");
-    let damaged = whole[..whole.len() / 2].to_owned();
+    let cut = |mark: &str| format!("{}{mark}", &whole[..whole.len() / 2]);
+    let damaged = cut("cut in session.json");
+    let damaged_older = cut("cut in the older build's document");
     let dropped = edited(&whole, |doc| {
         doc["tabs"].as_array_mut().unwrap().push(json!({"id": 5}));
     });
@@ -104,27 +155,16 @@ fn starts() -> Vec<Start> {
     let older_document = older_build_document();
     let older_document = older_document.as_str();
     let first_backup = "session-backup-1.json";
-    let earlier_pins = {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(SESSION), saved_session("earlier")).unwrap();
-        let before = launch(dir.path()).state;
-        let tab = before.tabs.keys().next().unwrap().clone();
-        PinGuard::new(Arc::clone(&before))
-            .prepare(
-                &DataDir::new(dir.path()),
-                &Arc::new(with_pin(&before, &tab, None)),
-                NOW - DAY,
-            )
-            .unwrap();
-        std::fs::read_to_string(dir.path().join(documents::PINS_BACKUP)).unwrap()
-    };
-    let start = |name, files: &[(&str, &str)], kept: &[&'static str]| Start {
+    let earlier_pins = pin_backup(&saved_session("earlier"));
+    let earlier_group = pin_backup(&saved_session_with_a_pinned_group("earlier"));
+    let grouped = saved_session_with_a_pinned_group("old");
+    let start = |name, files: &[(&str, &str)], kept: &[&str]| Start {
         name,
         files: files
             .iter()
             .map(|(name, text)| ((*name).to_owned(), text.as_bytes().to_vec()))
             .collect(),
-        kept: kept.to_vec(),
+        kept: kept.iter().map(|name| (*name).to_owned()).collect(),
     };
     let week: Vec<(String, String)> = (1..=7)
         .map(|n| (format!("session-backup-{n}.json"), backup(9 - n, &whole)))
@@ -183,12 +223,18 @@ fn starts() -> Vec<Start> {
         ),
         start(
             "newer build, damaged older document",
-            &[(SESSION, &newer), (older_document, &damaged)],
-            &[SESSION],
+            &[(SESSION, &newer), (older_document, &damaged_older)],
+            &[SESSION, older_document],
         ),
         start(
             "whole, with a pin backup",
             &[(SESSION, &whole), (documents::PINS_BACKUP, &earlier_pins)],
+            &[],
+        ),
+        start("whole, with a pinned group", &[(SESSION, &grouped)], &[]),
+        start(
+            "whole, with a group in the pin backup",
+            &[(SESSION, &whole), (documents::PINS_BACKUP, &earlier_group)],
             &[],
         ),
         start(
@@ -206,25 +252,30 @@ fn issue_13575_loses(start: &Start, name: &str, refused: Refused) -> bool {
     name == RECOVERY && (session_is_whole || nothing_can_be_kept_aside)
 }
 
+fn files_holding<'a>(folder: &'a Folder, original: &[u8]) -> Vec<&'a String> {
+    let files = folder.iter().filter(|(name, _)| !name.starts_with('.'));
+    files
+        .filter(|(_, bytes)| memchr::memmem::find(bytes, original).is_some())
+        .map(|(name, _)| name)
+        .collect()
+}
+
 fn holds(folder: &Folder, original: &[u8]) -> bool {
-    folder
-        .iter()
-        .filter(|(name, _)| !name.starts_with('.'))
-        .any(|(_, bytes)| memchr::memmem::find(bytes, original).is_some())
+    !files_holding(folder, original).is_empty()
 }
 
 fn every_crash_opens_a_whole_session(refused: Refused) {
     let mut checked = 0;
     let mut broken = Vec::new();
     for start in starts() {
+        for name in &start.kept {
+            let found = files_holding(&start.files, &start.files[name]);
+            assert_eq!(found, [name], "{}: {name} is told apart", start.name);
+        }
         let dir = tempfile::tempdir().unwrap();
         show(dir.path(), &mut Folder::new(), &start.files);
         let old = launch(dir.path());
-        let pinned = old.state.tabs.values().find(|tab| tab.is_pinned());
-        let unpinned = match pinned {
-            Some(tab) => with_pin(&old.state, &tab.id, None),
-            None => (*old.state).clone(),
-        };
+        let unpinned = without_a_pin(&old.state);
         let next = Arc::new(with_window(&unpinned, "https://new.example/", "new").0);
         let mut files = old.files.clone();
         let mut guard = PinGuard::new(Arc::clone(&old.state));
@@ -239,7 +290,7 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
         let mut shown = read_folder(dir.path());
         for name in &start.kept {
             assert_eq!(
-                holds(&shown, &start.files[*name]),
+                holds(&shown, &start.files[name]),
                 !issue_13575_loses(&start, name, refused),
                 "{}: {name} after the save, {refused:?}",
                 start.name
@@ -277,7 +328,7 @@ fn every_crash_opens_a_whole_session(refused: Refused) {
                     .kept
                     .iter()
                     .filter(|name| !issue_13575_loses(&start, name, refused))
-                    .all(|name| holds(&folder, &start.files[*name]));
+                    .all(|name| holds(&folder, &start.files[name]));
                 checked += 1;
                 if !(whole && in_place && pins && kept) {
                     broken.push(format!(
