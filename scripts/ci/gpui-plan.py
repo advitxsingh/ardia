@@ -1104,7 +1104,11 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
 
 def package_rules(platform, *, push=True):
     if platform == "linux":
-        release = ("scripts/linux/*", ".github/workflows/linux.yml")
+        release = (
+            "scripts/linux/*",
+            ".github/workflows/linux.yml",
+            "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png",
+        )
     else:
         release = (
             ".github/workflows/windows.yml",

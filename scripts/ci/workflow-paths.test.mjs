@@ -2839,6 +2839,7 @@ test("Linux and Windows package triggers drop unused actions and scripts and Win
   const linuxTriggers = triggerPaths(workflow("linux.yml"), "pull_request");
   assert.ok(!matched(linuxTriggers, ".github/actions/rust-env/action.yml"));
   assert.ok(!matched(linuxTriggers, ".github/actions/rust-cache-save/action.yml"));
+  assert.ok(matched(linuxTriggers, "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png"));
   const linuxDepth = YAML.parse(workflow("linux.yml")).jobs.identity.steps.find((step) => step.id === "depth").with.script;
   assert.ok(linuxDepth.includes('"--package", "linux", "--base", base, "--push"'));
   const windowsTriggers = triggerPaths(workflow("windows.yml"), "pull_request");

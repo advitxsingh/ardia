@@ -25,6 +25,7 @@ on:
       - "packages/core/src/tlds.ts"
       - "packages/core/src/bangList.json"
       - "engine/chromium/src/chrome/browser/ardia/**"
+      - "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png"
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "apps/cli/install.sh"

@@ -201,6 +201,9 @@ class MacosLintTest(unittest.TestCase):
         ):
             self.assertTrue(planner.package_depth("windows", [path], push=False)["build"], path)
         self.assertTrue(planner.package_depth("linux", ["engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"], push=False)["build"])
+        linux_icon = planner.package_depth("linux", ["engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png"], push=False)
+        self.assertTrue(linux_icon["full"] and linux_icon["build"])
+        self.assertFalse(planner.package_depth("windows", ["engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png"], push=False)["build"])
         for path in (
             "scripts/windows/engine/prebuilt.json",
             "scripts/windows/engine/inputs/Ardia.ico",
