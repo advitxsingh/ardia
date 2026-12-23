@@ -16,6 +16,7 @@ const NEED_PATTERN = /^(?:op:[a-z]+\.[A-Za-z]+|stub:[a-z0-9_.-]+#[A-Za-z0-9_:]+)
 const DESKTOP_OSES = ["macos", "windows", "linux"];
 const MOBILE_PLATFORMS = ["iphone", "android"];
 const PLATFORMS = [...DESKTOP_OSES, ...MOBILE_PLATFORMS];
+const GENERAL_MOBILE_ACTIONS = new Set(["Open", "Update"]);
 const WORKSPACE_CRATE_DIRS = ["crates", "packages/core-rs/crates"];
 
 export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
@@ -697,10 +698,16 @@ export function validateParity({
     }
     const hasMobileAction = entry?.mobileAction !== undefined;
     const hasMobileBasis = entry?.mobileBasis !== undefined;
+    const mobileClaimed =
+      VALID_SIMPLE_STATUSES.has(entry?.iphone) || VALID_SIMPLE_STATUSES.has(entry?.android);
     if (hasMobileAction) {
       if (typeof entry.mobileAction !== "string" || !mobileActionSet.has(entry.mobileAction)) {
         errors.push(
           `Command "${id}" references unknown mobileAction "${entry.mobileAction}" (not in crates/ardia-mobile-store/src/lib.rs TabAction)`,
+        );
+      } else if (mobileClaimed && !hasMobileBasis && GENERAL_MOBILE_ACTIONS.has(entry.mobileAction)) {
+        errors.push(
+          `Command "${id}" claims mobile parity with only mobileAction "${entry.mobileAction}", which is too general to prove it; name the feature's own action or add a mobileBasis`,
         );
       }
     }

@@ -312,6 +312,22 @@ test("validateParity verifies shared mobile command actions and bases", () => {
           android: "shared",
           mobileBasis: "Invalid Basis!",
         },
+        generalActionCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "tracked:#1",
+          android: "implemented",
+          mobileAction: "Open",
+        },
+        generalPatchCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "shared",
+          android: "shared",
+          mobileAction: "Update",
+        },
         missingProofCmd: {
           macos: "shared",
           windows: "shared",
@@ -335,6 +351,23 @@ test("validateParity verifies shared mobile command actions and bases", () => {
           android: "shared",
           mobileBasis: "mobile-store-bookmarks",
         },
+        okGeneralActionWithBasisCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "shared",
+          android: "shared",
+          mobileAction: "Open",
+          mobileBasis: "mobile-store-bookmarks",
+        },
+        okTrackedGeneralActionCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "tracked:#1",
+          android: "desktop-only:desktop-windowing",
+          mobileAction: "Open",
+        },
         unknownActionCmd: {
           macos: "shared",
           windows: "shared",
@@ -346,15 +379,27 @@ test("validateParity verifies shared mobile command actions and bases", () => {
       },
     },
     desktopSettings: [],
-    desktopCommands: ["badBasisCmd", "missingProofCmd", "okActionCmd", "okBasisCmd", "unknownActionCmd"],
+    desktopCommands: [
+      "badBasisCmd",
+      "generalActionCmd",
+      "generalPatchCmd",
+      "missingProofCmd",
+      "okActionCmd",
+      "okBasisCmd",
+      "okGeneralActionWithBasisCmd",
+      "okTrackedGeneralActionCmd",
+      "unknownActionCmd",
+    ],
     mobileSettings: [],
-    mobileActions: ["Close", "Open"],
+    mobileActions: ["Close", "Open", "Update"],
   });
 
-  assert.equal(errors.length, 3);
+  assert.equal(errors.length, 5);
   assert.ok(errors.some((e) => e.includes('Command "missingProofCmd" claims shared mobile parity without')));
   assert.ok(errors.some((e) => e.includes('Command "unknownActionCmd" references unknown mobileAction "DoesNotExist"')));
   assert.ok(errors.some((e) => e.includes('Command "badBasisCmd" has invalid mobileBasis')));
+  assert.ok(errors.some((e) => e.includes('Command "generalActionCmd" claims mobile parity with only mobileAction "Open", which is too general')));
+  assert.ok(errors.some((e) => e.includes('Command "generalPatchCmd" claims mobile parity with only mobileAction "Update", which is too general')));
 });
 
 test("validateParity validates feature core crates and Cargo.toml dependencies", () => {
