@@ -45,7 +45,12 @@ async fn listen(bus: Option<&str>, told: impl Fn(Session)) -> zbus::Result<()> {
         .await?
         .get_name_owner(MANAGER.try_into()?)
         .await?;
-    let mut heard = zbus::MessageStream::from(&bus);
+    let from_the_manager = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(manager.as_str())?
+        .interface(CLIENT)?
+        .build();
+    let mut heard = zbus::MessageStream::for_match_rule(from_the_manager, &bus, None).await?;
     let registered = bus
         .call_method(
             Some(manager.as_str()),
@@ -60,10 +65,7 @@ async fn listen(bus: Option<&str>, told: impl Fn(Session)) -> zbus::Result<()> {
     while let Some(message) = heard.next().await {
         let message = message?;
         let header = message.header();
-        let meant_for_us = header.sender().map(|sender| sender.as_str()) == Some(manager.as_str())
-            && header.path().map(|path| path.as_str()) == Some(client.as_str())
-            && header.interface().map(|interface| interface.as_str()) == Some(CLIENT);
-        if !meant_for_us {
+        if header.path().map(|path| path.as_str()) != Some(client.as_str()) {
             continue;
         }
         match header.member().map(|member| member.as_str()) {
@@ -110,7 +112,7 @@ mod tests {
 
     #[derive(Debug, PartialEq)]
     enum Seen {
-        Registered(String),
+        Registered,
         Told(Session),
         Answered(bool),
     }
@@ -128,7 +130,6 @@ mod tests {
     struct Desktop {
         bus: PrivateBus,
         manager: zbus::Connection,
-        ardia: String,
         seen: Receiver<Seen>,
     }
 
@@ -144,20 +145,14 @@ mod tests {
                 let told = |session| see.send(Seen::Told(session)).unwrap();
                 let _ = async_io::block_on(listen(Some(&address), told));
             });
-            let Seen::Registered(ardia) = seen.recv_timeout(GIVE_UP).unwrap() else {
-                panic!("Ardia registers first");
-            };
-            Desktop {
-                bus,
-                manager,
-                ardia,
-                seen,
-            }
+            assert_eq!(seen.recv_timeout(GIVE_UP), Ok(Seen::Registered));
+            Desktop { bus, manager, seen }
         }
 
         fn says(&self, from: &zbus::Connection, path: &str, what: &str) {
-            let to = Some(self.ardia.as_str());
-            async_io::block_on(from.emit_signal(to, path, CLIENT, what, &(0_u32,))).unwrap();
+            let to_everybody = None::<&str>;
+            let sent = from.emit_signal(to_everybody, path, CLIENT, what, &(0_u32,));
+            async_io::block_on(sent).unwrap();
         }
 
         fn sees(&self) -> Seen {
@@ -175,8 +170,7 @@ mod tests {
                         Some("RegisterClient") => {
                             let path = zbus::zvariant::ObjectPath::try_from(OUR_CLIENT).unwrap();
                             manager.reply(&header, &path).await.unwrap();
-                            let ardia = header.sender().unwrap().to_string();
-                            see.send(Seen::Registered(ardia)).unwrap();
+                            see.send(Seen::Registered).unwrap();
                         }
                         Some("EndSessionResponse") => {
                             assert_eq!(header.path().unwrap().as_str(), OUR_CLIENT);

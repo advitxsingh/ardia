@@ -22,12 +22,15 @@ static WAKE: AtomicI32 = AtomicI32::new(-1);
 static OWNER: AtomicI32 = AtomicI32::new(0);
 
 type Job = Box<dyn FnOnce() + Send>;
+type Mark = fn(&AppCoordinator, Instant);
 
 pub(crate) fn save_first(app: &Arc<AppCoordinator>) -> Option<Box<dyn Any>> {
     let app = app.weak();
-    match Watch::start(spawn, LIMIT, move |deadline| {
+    let save = move |deadline| {
+        pages_end_from_now_on(&app);
         save(&app, deadline, mark_ended)
-    }) {
+    };
+    match Watch::start(spawn, LIMIT, save) {
         Ok(watch) => Some(Box::new(watch)),
         Err(problem) => {
             log::warn!("a logout won't wait for the last changes to be saved: {problem}");
@@ -40,18 +43,17 @@ fn spawn(job: Job) -> io::Result<()> {
     crate::counted::thread_under("ardia-session-end", crate::counted::token(), job)
 }
 
-fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) -> bool {
+fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark: Mark) -> bool {
     let Some(app) = app.upgrade() else {
         return true;
     };
-    app.session_ending.store(true, Ordering::Release);
     let quitting = app.is_shutting_down();
     let saved = app.store().is_shut_down() || save_everything_by(&app, deadline);
     if quitting || app.is_shutting_down() {
         return false;
     }
     if saved {
-        mark_ended(deadline);
+        mark(&app, deadline);
     } else {
         log::warn!("not everything was saved before the session ended");
     }
@@ -60,18 +62,33 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) 
 }
 
 pub(crate) fn save_for_an_announced_end(app: &Weak<AppCoordinator>) {
-    save_within(LIMIT, app, |deadline| {
-        ardia_telemetry::expect_session_end(true, deadline);
-    });
+    save_within(LIMIT, app, note_the_end);
     let app = app.clone();
     crate::counted::schedule_under("ardia-session-end-late", STILL_HERE, move || {
         pages_count_again(&app);
     });
 }
 
+fn note_the_end(app: &AppCoordinator, deadline: Instant) {
+    let _one_at_a_time = app.session_note.lock();
+    if app.session_ending.load(Ordering::Acquire) {
+        ardia_telemetry::expect_session_end(true, deadline);
+    }
+}
+
 pub(crate) fn session_goes_on(app: &Weak<AppCoordinator>) {
-    pages_count_again(app);
+    let Some(app) = app.upgrade() else {
+        return;
+    };
+    let _one_at_a_time = app.session_note.lock();
+    app.session_ending.store(false, Ordering::Release);
     ardia_telemetry::expect_session_end(false, Instant::now() + LIMIT);
+}
+
+fn pages_end_from_now_on(app: &Weak<AppCoordinator>) {
+    if let Some(app) = app.upgrade() {
+        app.session_ending.store(true, Ordering::Release);
+    }
 }
 
 fn pages_count_again(app: &Weak<AppCoordinator>) {
@@ -80,13 +97,14 @@ fn pages_count_again(app: &Weak<AppCoordinator>) {
     }
 }
 
-fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark_ended: fn(Instant)) {
+fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark: Mark) {
+    pages_end_from_now_on(app);
     let deadline = Instant::now() + limit;
     let (done, saved) = sync_channel(1);
     let app = app.clone();
     let tell = done.clone();
     let saving = spawn(Box::new(move || {
-        if save(&app, deadline, mark_ended) {
+        if save(&app, deadline, mark) {
             let _ = tell.send(());
         }
     }));
@@ -96,7 +114,7 @@ fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark_ended: fn(Insta
     drop(done);
 }
 
-fn mark_ended(deadline: Instant) {
+fn mark_ended(_: &AppCoordinator, deadline: Instant) {
     crate::telemetry::session_ending_captures();
     let snapshot_by = (Instant::now() + TELEMETRY_SNAPSHOT_WAIT).min(deadline);
     let ending =
@@ -347,7 +365,7 @@ mod tests {
             _ => NEVER,
         };
         let watch = Watch::start(spawn, limit, move |deadline| {
-            save(&weak, deadline, |_| say("marked as ended"))
+            save(&weak, deadline, |_, _| say("marked as ended"))
         });
         if ["too early", "no thread"].contains(&scenario) {
             assert!(watch.is_err());
@@ -407,7 +425,7 @@ mod tests {
             }
             _ => open_tab(&app),
         }
-        let marked: fn(Instant) = |_| say("expected to end");
+        let marked: Mark = |_, _| say("expected to end");
         match scenario {
             "announced first" => save_within(NEVER, &app.weak(), marked),
             "announced and stuck" => {
@@ -511,7 +529,7 @@ mod tests {
         let (store, _) = BrowserStore::open(data, LoadOptions::default()).unwrap();
         let engine = Arc::new(MockBrowserEngine::started());
         let app = AppCoordinator::new(Arc::new(store), engine, crate::CoordinatorConfig::default());
-        save_within(NEVER, &app.weak(), |_| {});
+        save_within(NEVER, &app.weak(), |_, _| {});
         assert!(app.pages_end_with_the_app());
         session_goes_on(&app.weak());
         assert!(!app.pages_end_with_the_app());
