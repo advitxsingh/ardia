@@ -76,6 +76,7 @@ struct FolderUse {
     others: Vec<(String, Option<EngineProfileId>)>,
     has_containers: bool,
     said_to_stay: bool,
+    session_is_from_a_newer_build: bool,
 }
 
 impl FolderUse {
@@ -96,12 +97,16 @@ impl FolderUse {
                     .is_some_and(|(owned, id)| *engine == Some(*id) || same(folder, owned))
         });
         ProfileFolder {
-            deletes: DeletedData::decide(
-                Platform::current(),
-                self.name == "Default",
-                shared || self.said_to_stay,
-                self.has_containers,
-            ),
+            deletes: if self.session_is_from_a_newer_build {
+                DeletedData::Nothing
+            } else {
+                DeletedData::decide(
+                    Platform::current(),
+                    self.name == "Default",
+                    shared || self.said_to_stay,
+                    self.has_containers,
+                )
+            },
             current_engine: owner.map(|(_, id)| id),
             name: self.name,
             shared,
@@ -122,6 +127,7 @@ impl AppCoordinator {
             name,
             has_containers,
             said_to_stay: false,
+            session_is_from_a_newer_build: self.store().session_is_from_a_newer_build(),
             data: self
                 .engine()
                 .and_then(|engine| data_folder(engine.as_ref())),

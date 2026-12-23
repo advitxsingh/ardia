@@ -7,7 +7,8 @@ use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine as _, EngineError, MockBrowserEngine};
 use ardia_state::actions::Action;
 use ardia_state::persistence::DataDir;
-use ardia_state::persistence::session::{LoadOptions, SESSION};
+use ardia_state::persistence::migrations::SESSION_VERSION;
+use ardia_state::persistence::session::{LoadOptions, SESSION, older_build_document};
 use ardia_state::profiles::Profile;
 use ardia_state::{BrowserState, BrowserStore, ContainerId, ProfileId};
 use ardia_theme::ProfileColor;
@@ -718,6 +719,66 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
                 std::fs::write(&session, before).unwrap();
                 assert!(check_after_a_kill(&computer, "the save never worked"));
             }
+        }
+    }
+}
+
+#[test]
+fn a_profile_that_a_newer_builds_session_still_lists_keeps_its_data() {
+    let _scope = ControlScope::isolated();
+    for shared in shared_or_not() {
+        for already_noted in [false, true] {
+            let computer = Computer::new(shared);
+            let session = computer.path("Ardia").join(SESSION);
+            let older = computer.path("Ardia").join(older_build_document());
+            let readable = std::fs::read(&session).unwrap();
+            if already_noted {
+                let store = computer.open();
+                store
+                    .dispatch(Action::DeleteProfile { profile: side() })
+                    .unwrap();
+                assert!(store.flush(WAIT));
+                assert_eq!(store.snapshot().persisted.data_to_delete.len(), 1);
+            }
+            std::fs::copy(&session, &older).unwrap();
+            let mut newer: serde_json::Value = serde_json::from_slice(&readable).unwrap();
+            newer["version"] = json!(SESSION_VERSION + 1);
+            let newer = serde_json::to_vec(&newer).unwrap();
+            std::fs::write(&session, &newer).unwrap();
+
+            for launch in [1, 2] {
+                let case = format!("shared {shared}, noted {already_noted}, launch {launch}");
+                let life = Life::of(FOREVER);
+                let run = computer.launch(&life);
+                let listed = run.app.store().snapshot().profiles.contains_key(&side());
+                assert_eq!(listed, launch == 1 && !already_noted, "{case}");
+                let said = listed.then(|| {
+                    let said = run.app.data_deleted_with(&side());
+                    run.delete();
+                    futures::executor::block_on(said).unwrap()
+                });
+                run.live(&computer, &life);
+                assert_eq!(run.toasts(), Vec::<String>::new(), "{case}");
+                run.die();
+                assert!(computer.is_whole(), "{case}: the data was deleted");
+                assert!(!computer.path("listed").exists(), "{case}");
+                assert!(
+                    said.is_none_or(|said| said == DeletedData::Nothing),
+                    "{case}"
+                );
+                assert_eq!(std::fs::read(&session).unwrap(), newer, "{case}");
+                let saved = computer.saved();
+                assert!(!saved.profiles.contains_key(&side()), "{case}");
+                assert!(saved.persisted.data_to_delete.is_empty(), "{case}");
+            }
+
+            std::fs::write(&session, &readable).unwrap();
+            let life = Life::of(FOREVER);
+            let run = computer.launch(&life);
+            run.live(&computer, &life);
+            run.die();
+            assert!(computer.saved().profiles.contains_key(&side()));
+            assert!(computer.is_whole());
         }
     }
 }

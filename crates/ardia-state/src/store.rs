@@ -147,6 +147,7 @@ struct Shared {
     saved: Condvar,
     last_error: Mutex<Option<String>>,
     persists: bool,
+    session_is_from_a_newer_build: bool,
     fence: Option<Arc<crate::persistence::WriteFence>>,
 }
 
@@ -252,6 +253,7 @@ impl BrowserStore {
         state: BrowserState,
         ids: IdGen,
         persists: bool,
+        session_is_from_a_newer_build: bool,
         fence: Option<Arc<crate::persistence::WriteFence>>,
     ) -> Arc<Shared> {
         Arc::new(Shared {
@@ -268,6 +270,7 @@ impl BrowserStore {
             saved: Condvar::new(),
             last_error: Mutex::new(None),
             persists,
+            session_is_from_a_newer_build,
             fence,
         })
     }
@@ -282,7 +285,7 @@ impl BrowserStore {
         clock: impl Fn() -> Millis + Send + Sync + 'static,
     ) -> Self {
         BrowserStore {
-            shared: Self::with_shared(state, ids, false, None),
+            shared: Self::with_shared(state, ids, false, false, None),
             persister: None,
             clock: Box::new(clock),
         }
@@ -295,6 +298,7 @@ impl BrowserStore {
             state,
             IdGen::new(now),
             true,
+            report.newer_build,
             Some(Arc::clone(files.dir().fence())),
         );
         let pin_guard = PinGuard::new(Arc::clone(&shared.published.latest().state));
@@ -312,6 +316,10 @@ impl BrowserStore {
             },
             report,
         ))
+    }
+
+    pub fn session_is_from_a_newer_build(&self) -> bool {
+        self.shared.session_is_from_a_newer_build
     }
 
     pub fn ids(&self) -> &IdGen {
