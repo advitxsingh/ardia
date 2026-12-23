@@ -876,6 +876,50 @@ mod tests {
     }
 
     #[test]
+    fn every_rule_holds_only_characters_webkit_reads() {
+        let shapes = [
+            "||ads.exam{}ple^",
+            "@@||cdn.example/a{}b",
+            "|https://a{}b|",
+            "a{}b$image",
+            "||ads.example^$domain=a{}b.example",
+            "@@||ads.example^$domain=~a{}b.example",
+            "||ads.example^$domain=ok.example|a{}b.example",
+            "@@||a{}b.example^$document",
+            "0.0.0.0 a{}b.example",
+        ];
+        let odd = (0..0x250u32).chain([0x131, 0x212a, 0x3002, 0xfeff, 0xff21, 0x1f600]);
+        for c in odd.filter_map(char::from_u32) {
+            for shape in shapes {
+                let line = shape.replace("{}", &c.to_string());
+                for rule in parse(&line).network {
+                    let rule: Value = serde_json::from_str(&rule.json).unwrap();
+                    let trigger = &rule["trigger"];
+                    let pattern = trigger["url-filter"].as_str().unwrap();
+                    assert!(
+                        pattern.bytes().all(|b| (b' '..=b'~').contains(&b)),
+                        "{line:?}"
+                    );
+                    for key in ["if-domain", "unless-domain"] {
+                        for name in trigger[key].as_array().into_iter().flatten() {
+                            let name = name.as_str().unwrap().strip_prefix('*').unwrap();
+                            assert!(
+                                name.bytes().all(|b| b.is_ascii_lowercase()
+                                    || b.is_ascii_digit()
+                                    || b == b'.'
+                                    || b == b'-'),
+                                "{line:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(parse("@@||cdn.example/a\u{0}b\n||ads.example^").rejected, 1);
+        assert_eq!(parse("||ads.example^$domain=Shop.EXAMPLE").accepted, 1);
+    }
+
+    #[test]
     fn digests_keys_and_bisects_follow_the_old_scheme() {
         assert_eq!(digest_of("x").len(), 16);
         let filters = parse("||a.com^\n||b.com^");
