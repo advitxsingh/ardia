@@ -1522,13 +1522,18 @@ impl BrowserEngine for MockBrowserEngine {
 
     fn delete_container(&self, profile: EngineProfileId, container: &str) -> Reply<()> {
         let mut state = self.state.lock();
-        if let Err(error) = state.profile(profile) {
-            return Reply::err(error);
-        }
+        let path = match state.profile(profile) {
+            Ok(profile) => profile.info.path.clone(),
+            Err(error) => return Reply::err(error),
+        };
         state
             .calls
             .push(MockCall::ContainerDelete(profile, container.to_owned()));
-        Reply::ok(())
+        drop(state);
+        let handler = self.services.read().get("container_delete").cloned();
+        Reply::ready(handler.map_or(Ok(()), |handler| {
+            handler(&path, &json!({ "container": container })).map(drop)
+        }))
     }
 
     fn app_window_closed(&self, native: u64) {

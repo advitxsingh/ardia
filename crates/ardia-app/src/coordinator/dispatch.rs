@@ -5,7 +5,7 @@ use ardia_state::actions::{Action, ActionError, Outcome};
 use ardia_state::{ProfileId, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
 
-use super::{AppCoordinator, ContainerData, ShellEffect};
+use super::{AppCoordinator, ShellEffect};
 use crate::idle_profiles::DeletedProfile;
 
 impl AppCoordinator {
@@ -268,7 +268,12 @@ impl AppCoordinator {
                 self.forget_profile_binding(profile);
                 self.delete_profile_once_saved(deleted);
             }
-            Intent::DeleteContainer(container) => drop(self.delete_container_data(container)),
+            Intent::DeleteContainer(mut deleted) => {
+                for container in &mut deleted.containers {
+                    self.retire_container_tabs(std::mem::take(&mut container.tabs));
+                }
+                self.delete_profile_once_saved(deleted);
+            }
             Intent::ShareProfileData {
                 profile,
                 previous_key,
@@ -435,7 +440,7 @@ enum Intent {
         webkit_store: String,
         deleted: DeletedProfile,
     },
-    DeleteContainer(ContainerData),
+    DeleteContainer(DeletedProfile),
     ShareProfileData {
         profile: ProfileId,
         previous_key: String,
@@ -482,7 +487,14 @@ impl Intent {
             }
             Action::DeleteContainer { profile, container } => {
                 let state = coordinator.store.snapshot();
-                Intent::DeleteContainer(coordinator.container_data(&state, profile, container))
+                let Some(note) = state.container_to_delete(profile, container) else {
+                    return Intent::None;
+                };
+                Intent::DeleteContainer(DeletedProfile {
+                    note,
+                    engine: None,
+                    containers: vec![coordinator.container_data(&state, profile, container)],
+                })
             }
             Action::ShareProfileData { profile, .. } => {
                 let state = coordinator.store.snapshot();
