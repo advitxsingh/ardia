@@ -1782,3 +1782,23 @@ fn site_moves_a_tab_closed_during_its_move_leaves_no_pages_behind() {
     settle_a_while(&lab);
     assert_eq!(lab.app.engine_back_of(&tab), None);
 }
+
+#[test]
+fn site_moves_a_link_to_a_webkit_site_keeps_the_pages_an_earlier_move_left() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = after_two_pages(&lab);
+    open_in_webkit(&lab, &tab);
+    assert!(back(&lab, &tab));
+    let read = format!("{}/", lab.origin("read"));
+    lab.app.set_website_engine(&read, Some(PageEngine::Webkit));
+    visit(&lab, &tab, &read);
+    settle_a_while(&lab);
+    assert_eq!(engine_of(&lab, &tab), PageEngine::Webkit);
+    for (url, shows_back) in [(LIST, true), (FIRST, false)] {
+        assert!(back(&lab, &tab));
+        assert_eq!(
+            heading_for(&lab, &tab),
+            (url.to_owned(), PageEngine::Chromium, shows_back)
+        );
+    }
+}

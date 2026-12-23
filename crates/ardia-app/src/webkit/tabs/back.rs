@@ -25,15 +25,13 @@ impl AppCoordinator {
             .engine_tab(tab)
             .and_then(|page| self.engine()?.navigation_entries(page).ok())
             .unwrap_or_default();
-        let Some(current) = entries.iter().position(|entry| entry.current) else {
+        let Some(shown) = entries.iter().position(|entry| entry.last_committed) else {
             return Vec::new();
         };
         entries
             .into_iter()
-            .take(current)
-            .filter(|entry| {
-                entry.committed && (can_switch_engine(&entry.url) || needs_chromium(&entry.url))
-            })
+            .take(shown)
+            .filter(|entry| can_switch_engine(&entry.url) || needs_chromium(&entry.url))
             .map(|entry| (PageEngine::Chromium, entry.url))
             .collect()
     }
