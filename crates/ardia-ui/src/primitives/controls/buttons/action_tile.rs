@@ -461,6 +461,7 @@ impl ActionTile {
         );
         let lifted = card
             .lift
+            .filter(|_| enabled)
             .map(|lift| lift_scale(&self.id, lift, shown, window, cx));
         let (scale, opacity) = match card.leaving {
             Some(leaving) => leaving,
