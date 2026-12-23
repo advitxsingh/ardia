@@ -210,10 +210,10 @@ function whyNoPower(run, video) {
   return null;
 }
 
-export function unmeasuredPower(rounds) {
+export function unmeasuredPower(rounds, runs = 1) {
   const why = (video) => [...new Set(rounds.flatMap((r) => [r.control, r.candidate]).flatMap((side) => {
-    const runs = side?.energy?.length ? side.energy : [null];
-    return runs.map((run) => whyNoPower(run, video)).filter(Boolean);
+    const energy = side?.energy ?? [];
+    return Array.from({ length: Math.max(runs, energy.length) }, (_, k) => whyNoPower(energy[k], video)).filter(Boolean);
   }))].join("; ");
   return { [ENERGY_ROW_NAMES.idlePower]: why(false), [ENERGY_ROW_NAMES.videoPower]: why(true) };
 }
@@ -248,6 +248,7 @@ export function gateVerdict(rounds, { notApplicable = [], rows: judged = GATE_RO
       return { control: c ?? { values: [] }, candidate: k ?? { values: [] } };
     });
     if (perRound.some((r) => !r.control.values.length || !r.candidate.values.length)) return { label, name, missing: true, optional: !!limit?.optional, unmeasured: unmeasured[name] || limit?.unmeasured, fail: false };
+    if (unmeasured[name] && !limit?.optional) problems.push(`"${name}" lacks a sample (${unmeasured[name]})`);
     return { label, name, ...(limit ? limitVerdict(perRound, limit) : rowVerdict(perRound)) };
   });
   rounds.forEach((round, i) => {
@@ -337,7 +338,7 @@ function main() {
     console.log("gate: INVALID");
     process.exit(2);
   }
-  const unmeasured = unmeasuredPower(raw);
+  const unmeasured = unmeasuredPower(raw, +opt.runs);
   const gpui = raw.some((r) => isGpui(r.control) || isGpui(r.candidate));
   const v = gateVerdict(summarised, opt.quick ? { rows: QUICK_GATE_ROWS, reported: false, unmeasured } : { unmeasured, notApplicable: gpui ? GPUI_NOT_APPLICABLE : [] });
   console.log(verdictTable(v, [opt.control, opt.candidate], opt.quick ? "limit" : `${opt.control} round spread`));

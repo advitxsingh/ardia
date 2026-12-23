@@ -134,6 +134,20 @@ test("a power row that wasn't measured says why, never shows a number and is nam
   }
 });
 
+test("a stable's gate is invalid when only one of a round's two power runs was measured", () => {
+  const watts = (milliwatts) => ({ total: { cpu: 1, wakeups: 10, milliwatts }, kinds: {}, framesPerSec: 0 });
+  const full = { display: { asleep: false, locked: false }, videoPlaying: true, idle: watts(0.1), video: watts(6.2) };
+  const judge = (last) => {
+    const side = (energy) => ({ ...results(), energy });
+    const raw = [{ control: side([full, full]), candidate: side([full, full]) }, { control: side([full, full]), candidate: side(last ? [full, last] : [full]) }];
+    return gateVerdict(raw.map((r) => ({ control: summary(r.control), candidate: summary(r.candidate) })), { rows: GATE_ROWS.filter(([label]) => /power/.test(label)), unmeasured: unmeasuredPower(raw, 2) }).problems.join("; ");
+  };
+  assert.equal(judge(full), "");
+  assert.match(judge({ ...full, display: { asleep: false, locked: true } }), /power.*lacks a sample \(the screen was locked\)/);
+  assert.match(judge({ ...full, videoPlaying: false }), /video.*lacks a sample \(the video didn't play\)/);
+  assert.match(judge(null), /power.*lacks a sample \(the energy phase didn't run\)/);
+});
+
 test("the energy count is the process's own, which Apple silicon fills in, and a zero count is no measurement", () => {
   const probe = readFileSync(new URL("./acperf.swift", import.meta.url), "utf8");
   assert.match(probe, /"energyNj": info\.ri_energy_nj/);
