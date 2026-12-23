@@ -1500,6 +1500,12 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(unsaved(`${saved}val core = core()\ncore.close()\n`), ["core"], "another core's shutdown() doesn't count");
     assert.deepEqual(users.flatMap(({ path, text }) => unsaved(text).map((name) => `${path}: call ${name}.shutdown() before ${name}.close()`)), []);
   });
+  test("Android buttons that forget the recovery phrase are off while sync connects, because pairing still reads it (#15333)", () => {
+    const files = git(["ls-files", "-z", "--", "apps/android/app/src/main/*.kt"]).toString().split("\0").filter(Boolean);
+    const buttons = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/\b\w*Button\((?:(?!Button\()[^])*?\.forgetPhrase\(\)[^]*?\)\s*\{/g)].map(([call]) => ({ path, call })));
+    assert.ok(buttons.length > 0);
+    assert.deepEqual(buttons.filter(({ call }) => !/\benabled = !state\.connecting\b/.test(call)).map(({ path }) => `${path}: add enabled = !state.connecting`), []);
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
