@@ -68,7 +68,7 @@ impl StepTarget for OpeningPage {
     }
 }
 
-fn item_url(item: &objc2_web_kit::WKBackForwardListItem) -> String {
+pub(super) fn item_url(item: &objc2_web_kit::WKBackForwardListItem) -> String {
     unsafe { item.URL() }
         .absoluteString()
         .map(|url| url.to_string())
@@ -141,7 +141,26 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
             .own_navigations
             .borrow_mut()
             .sent(navigation);
+        if delegate.track_stop(StoppedLoad::replaced) {
+            delegate.queue_navigation();
+        }
     }
+}
+
+pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
+    delegate.track_stop(StoppedLoad::stop_pressed);
+    unsafe { web.stopLoading() };
+    let loading = still_loading(web);
+    if !delegate.track_stop(|load| load.stop_sent(loading)) {
+        return;
+    }
+    ardia_telemetry::counts::count("webkit_stopped_redirects_ended_by_ardia");
+    if delegate.ivars().site_data_navigation.take().is_some() {
+        delegate.emit(WebKitEvent::PendingLoadEnded);
+    }
+    reveal_initial_page(web);
+    emit_security(delegate);
+    delegate.queue_navigation();
 }
 
 pub(super) fn note_restoring(delegate: &PageDelegate) {
@@ -152,21 +171,17 @@ const PROGRESS_BEFORE_START: f64 = 0.1;
 
 pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
     let start_pending =
-        unsafe { web.isLoading() && web.estimatedProgress() <= PROGRESS_BEFORE_START };
+        still_loading(web) && unsafe { web.estimatedProgress() } <= PROGRESS_BEFORE_START;
     delegate.ivars().early_stop.borrow_mut().hold(start_pending)
 }
 
 pub(super) fn refuse_stopped_load(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
-    if !action.respondsToSelector(sel!(_mainFrameNavigation)) {
-        return false;
-    }
-    let asked: Option<Retained<WKNavigation>> = unsafe { msg_send![action, _mainFrameNavigation] };
-    asked.is_some_and(|asked| {
+    main_frame_navigation(action).is_some_and(|asked| {
         delegate
             .ivars()
             .early_stop
             .borrow_mut()
-            .refuse(|sent| Retained::as_ptr(sent) == Retained::as_ptr(&asked))
+            .refuse(|sent| Retained::as_ptr(sent) == asked)
     })
 }
 
@@ -184,7 +199,7 @@ pub(super) fn pass_on_held_stop(
             navigation.is_some_and(|started| std::ptr::eq(&**sent, started))
         });
     if stopped {
-        unsafe { web.stopLoading() };
+        stop_load(delegate, web);
     }
 }
 

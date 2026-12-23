@@ -122,7 +122,9 @@ mod macos {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        let other_site = format!("Location: http://localhost:{}/pending\r\n", server.port);
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
+            "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
                 ("200 OK", "text/html", "", INDEX.as_bytes().to_vec())
             }
@@ -257,6 +259,7 @@ mod macos {
             hidden_until_painted: true,
             backdrop: None,
             generation: page::next_generation(),
+            history: page::OpeningHistory::Saved,
             sink: Arc::new(move |tab: TabId, event: WebKitEvent| {
                 if let Ok(mut events) = sink.lock() {
                     events.push((tab, event));
@@ -907,6 +910,75 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn one_run_loop_turn(_: Duration) {
+        unsafe {
+            let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+            let past: *mut AnyObject = msg_send![class!(NSDate), distantPast];
+            let mode = NSString::from_str("kCFRunLoopDefaultMode");
+            let _: bool = msg_send![run_loop, runMode: &*mode, beforeDate: past];
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    fn a_redirect_is_changing_process(tab: &TabId, base: &str, server: &Server) -> bool {
+        (0..5).any(|round| {
+            page::load(tab, &format!("{base}/to-other-site"));
+            let changing =
+                crate::common::wait_until(Duration::from_secs(3), one_run_loop_turn, || {
+                    services::page_loading(tab)
+                        && page::web_of(tab)
+                            .is_some_and(|web| unsafe { web.estimatedProgress() } >= 1.0)
+                });
+            if !changing {
+                eprintln!("redirect round {round} missed the change of process");
+                page::stop(tab);
+                drop(server.pending.lock().expect("pending request").take());
+                wait(5, || !services::page_loading(tab));
+            }
+            changing
+        })
+    }
+
+    fn a_stop_while_a_redirect_changes_process_ends_the_load(
+        run: &mut Run,
+        tab: &TabId,
+        base: &str,
+        seen: &Seen,
+        server: &Server,
+    ) {
+        let home = services::page_url(tab).unwrap_or_default();
+        let changing = a_redirect_is_changing_process(tab, base, server);
+        run.check(
+            "a redirect to another site leaves its old process before the new one reports a start",
+            changing,
+        );
+        let before = seen.lock().map_or(0, |events| events.len());
+        page::stop(tab);
+        run.check(
+            "Stop ends a load whose redirect is changing process",
+            wait(5, || !services::page_loading(tab)),
+        );
+        run.check(
+            "a stopped redirect puts back the address of the page still showing",
+            wait(5, || {
+                seen.lock().is_ok_and(|events| {
+                    events.iter().skip(before).any(|(_, e)| {
+                        matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.url == home && n.committed_url == home)
+                    })
+                })
+            }) && services::page_url(tab).as_deref() == Some(home.as_str()),
+        );
+        drop(server.pending.lock().expect("pending request").take());
+        let documents = page::document_count(tab);
+        page::load(tab, &format!("{base}/theme"));
+        run.check(
+            "the next load after a stopped redirect finishes",
+            wait(10, || {
+                page::document_count(tab) > documents && !services::page_loading(tab)
+            }),
+        );
+    }
+
     fn an_early_stop_ends_only_the_load_it_was_pressed_for(
         run: &mut Run,
         base: &str,
@@ -974,6 +1046,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             commits_after_early_stop("/strict", &|| page::go_back(&tab)),
         );
         a_refused_load_leaves_the_tab_as_it_was(run, base, server, &tab, &seen);
+        a_refused_load_leaves_no_older_load_running(run, base, server, &tab);
         page::close(&tab);
 
         let fresh = TabId::new("native-early-stop-new");
@@ -1024,20 +1097,86 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
-    fn the_site_is_asked_before_ardia_hears_of_the_start(server: &Server) -> bool {
-        for _ in 0..400 {
-            if server.pending.lock().is_ok_and(|request| request.is_some()) {
-                return true;
-            }
-            unsafe {
-                let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
-                let past: *mut AnyObject = msg_send![class!(NSDate), distantPast];
-                let mode = NSString::from_str("kCFRunLoopDefaultMode");
-                let _: bool = msg_send![run_loop, runMode: &*mode, beforeDate: past];
-            }
+    fn the_site_is_asked_before_ardia_hears_of_the_start(asked: impl FnMut() -> bool) -> bool {
+        let slow_turn = |slice| {
+            one_run_loop_turn(slice);
             std::thread::sleep(Duration::from_millis(50));
-        }
-        false
+        };
+        crate::common::wait_until(Duration::from_secs(20), slow_turn, asked)
+    }
+
+    fn a_refused_load_leaves_no_older_load_running(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+        tab: &TabId,
+    ) {
+        let start = format!("{base}/strict");
+        let theme = format!("{base}/theme");
+        let settled_on = |address: &str| {
+            !services::page_loading(tab)
+                && page::web_of(tab).is_some_and(|web| page::current_url(&web) == address)
+        };
+        let stays_on_start = |case: &str| {
+            let stopped = wait(5, || settled_on(&start));
+            pump(Duration::from_millis(300));
+            let stayed = stopped && settled_on(&start);
+            if !stayed {
+                eprintln!("{case}: {}", load_state(tab));
+            }
+            stayed
+        };
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        page::load(tab, &start);
+        let ready = wait(10, || settled_on(&start));
+
+        page::load(tab, &format!("http://localhost:{}/pending", server.port));
+        let running = wait(10, || server.pending.lock().is_ok_and(|p| p.is_some()));
+        pump(Duration::from_millis(300));
+        page::load(tab, &theme);
+        page::stop(tab);
+        run.check(
+            "Stop right after a newer address ends the older load that was running too",
+            ready && running && stays_on_start("an older load"),
+        );
+        forget_request();
+
+        let changing = a_redirect_is_changing_process(tab, base, server);
+        page::stop(tab);
+        let dropped = stays_on_start("a redirect");
+        page::load(tab, &theme);
+        page::stop(tab);
+        run.check(
+            "a stopped redirect doesn't show again after a newer address is stopped at once",
+            changing && dropped && stays_on_start("a newer address after a redirect"),
+        );
+        forget_request();
+        let documents = page::document_count(tab);
+        page::load(tab, &start);
+        run.check(
+            "the next load after that finishes",
+            wait(10, || {
+                page::document_count(tab) > documents && settled_on(&start)
+            }),
+        );
+
+        let ended_in_time = (0..3).all(|_| {
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove("/to-other-site");
+            }
+            page::load(tab, &format!("{base}/to-other-site"));
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                requested(server, "/to-other-site")
+            });
+            page::stop(tab);
+            let ended = stays_on_start("a redirect stopped before its start");
+            forget_request();
+            sent && ended
+        });
+        run.check(
+            "a Stop kept until a redirected load starts ends it",
+            ended_in_time,
+        );
     }
 
     fn a_refused_load_leaves_the_tab_as_it_was(
@@ -1126,7 +1265,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         wait(10, || settled_on(&start));
         let ended_in_time = (0..3).all(|_| {
             page::load(tab, &pending);
-            let sent = the_site_is_asked_before_ardia_hears_of_the_start(server);
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                server.pending.lock().is_ok_and(|request| request.is_some())
+            });
             page::stop(tab);
             let ended = wait(5, || settled_on(&start));
             if !sent || !ended {
@@ -2229,6 +2370,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::load(&tab, &format!("{base}/upload"));
         if wait(10, titled(&seen, "upload")) {
             uploads_reach_the_page(&mut run, &tab, &scratch, &base, &seen, &server);
+            a_stop_while_a_redirect_changes_process_ends_the_load(
+                &mut run, &tab, &base, &seen, &server,
+            );
         } else {
             run.check("the upload page loads", false);
         }
