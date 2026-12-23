@@ -429,8 +429,8 @@ public struct BrowsingRoot: View {
     BarActions(
       openDeck: { openDeck(core: core, geometry: geometry) },
       newTab: {
-        model.isIncognito = tab.isPrivate
-        model.send(.openSearch(SearchSession(anchor: .barPlus, incognito: tab.isPrivate)))
+        model.isIncognito = false
+        model.send(.openSearch(SearchSession(anchor: .barPlus, incognito: false)))
       },
       newIncognitoTab: {
         model.isIncognito = true
