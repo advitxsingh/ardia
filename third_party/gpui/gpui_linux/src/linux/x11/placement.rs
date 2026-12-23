@@ -129,16 +129,36 @@ mod tests {
     }
 
     #[test]
-    fn confirmation_settles_a_restore_without_another_configure() {
-        let mut placement = Placement::new(frame(0));
-        placement.mode_change(frame(0), Mode::Normal, Mode::Constrained);
-        placement.configure(frame(1));
-        placement.mode_change(frame(1), Mode::Constrained, Mode::Fullscreen);
-        placement.configure(frame(2));
-        placement.mode_change(frame(2), Mode::Fullscreen, Mode::Normal);
-        assert_eq!(placement.report(frame(2), false), frame(0));
-        placement.confirm(frame(2), false);
-        assert_eq!(placement.report(frame(2), false), frame(2));
+    fn a_state_first_exit_after_switching_modes_keeps_the_normal_frame_until_confirmation() {
+        for (first, second) in [
+            (Mode::Constrained, Mode::Fullscreen),
+            (Mode::Fullscreen, Mode::Constrained),
+        ] {
+            let mut placement = Placement::new(frame(0));
+            placement.mode_change(frame(0), Mode::Normal, first);
+            placement.configure(frame(1));
+            placement.mode_change(frame(1), first, second);
+            placement.configure(frame(2));
+            placement.mode_change(frame(2), second, Mode::Normal);
+            assert_eq!(placement.report(frame(2), false), frame(0));
+            placement.confirm(frame(2), false);
+            assert_eq!(placement.report(frame(2), false), frame(2));
+        }
+    }
+
+    #[test]
+    fn a_restore_before_fullscreen_and_maximize_clear_survives_immediate_maximize() {
+        let (normal, fullscreen, restored) = (frame(0), frame(2), frame(1));
+        let mut placement = Placement::new(normal);
+        placement.mode_change(normal, Mode::Normal, Mode::Fullscreen);
+        placement.configure(fullscreen);
+        placement.configure(restored);
+        placement.mode_change(restored, Mode::Fullscreen, Mode::Constrained);
+        placement.mode_change(restored, Mode::Constrained, Mode::Normal);
+        assert_eq!(placement.report(restored, false), restored);
+        placement.configure(fullscreen);
+        placement.mode_change(fullscreen, Mode::Normal, Mode::Constrained);
+        assert_eq!(placement.report(fullscreen, true), restored);
     }
 
     #[test]
