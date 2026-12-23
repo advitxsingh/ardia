@@ -148,6 +148,20 @@ struct SyncStoppingTests {
     #expect(SyncStopping.load(directory: sync)?.deviceIds == ghosts)
   }
 
+  @Test("A stop that lands while the other file can't be read doesn't come back with it")
+  func landedStopStaysLandedPastAnUnreadFile() throws {
+    defer { scratch.remove() }
+    try SyncStopping.record(pairing("only"), directory: sync)
+    try setReadable(false)
+    try SyncStopping.record(pairing("only"), directory: sync)
+    try SyncStopping.landed("only", directory: sync)
+    #expect(SyncStopping.load(directory: sync) == nil)
+    try setReadable(true)
+    #expect(SyncStopping.load(directory: sync) == nil)
+    try SyncStopping.record(pairing("next"), directory: sync)
+    #expect(SyncStopping.load(directory: sync)?.deviceIds == ["next"])
+  }
+
   @Test("Connecting while the list can't be read works, and the next connect passes its devices on")
   func connectKeepsUnreadList() async throws {
     defer { scratch.remove() }

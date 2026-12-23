@@ -37,12 +37,12 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
       next.savedAt = max(Int64(Date.now.timeIntervalSince1970 * 1_000_000), (self.list?.savedAt ?? 0) + 1)
       next.landed = next.landed ?? self.list?.landed
       let finished = next.pending == nil && next.ghosts.isEmpty
-      if finished, stored < 2 { return clear() }
+      if finished, stored < 2, problem == nil { return clear() }
       if let problem, writable.isEmpty { throw problem }
       try FileManager.default.createDirectory(at: writable[0].deletingLastPathComponent(), withIntermediateDirectories: true)
       try JSONEncoder().encode(next).write(to: writable[0], options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
       let removed = writable.dropFirst().map(Self.remove)
-      if finished, removed.allSatisfy({ $0 }) { _ = Self.remove(writable[0]) }
+      if finished, problem == nil, removed.allSatisfy({ $0 }) { _ = Self.remove(writable[0]) }
     }
 
     func clear() {
@@ -96,7 +96,9 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
     return list
   }
 
-  public static func load(directory: URL) -> SyncStopping? { read(directory: directory).list }
+  public static func load(directory: URL) -> SyncStopping? {
+    read(directory: directory).list.flatMap { $0.deviceIds.isEmpty ? nil : $0 }
+  }
 
   public static func record(_ pairing: SyncPairing, directory: URL) throws {
     let slots = read(directory: directory)
