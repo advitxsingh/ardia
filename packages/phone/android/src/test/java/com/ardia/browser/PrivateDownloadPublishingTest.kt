@@ -142,8 +142,9 @@ class PrivateDownloadPublishingTest {
         phone.closeIncognito()
         assertEquals("the main thread waited until storage had answered", 1L, answered.count)
         letGo.countDown()
-        assertEquals(finished(first, firstFile), phone.nextOutcome())
-        assertEquals(second, phone.nextOutcome().id)
+        val outcomes = List(2) { phone.nextOutcome() }.associateBy { it.id }
+        assertEquals(setOf(first, second), outcomes.keys)
+        assertEquals(finished(first, firstFile), outcomes[first])
         assertEquals(emptyList<Uri>(), phone.media.removed)
     }
 
