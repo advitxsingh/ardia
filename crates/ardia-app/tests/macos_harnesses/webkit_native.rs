@@ -13,7 +13,8 @@ mod macos {
     use ardia_app::webkit::page::{self, PageSpec};
     use ardia_app::webkit::page_events::PageEvent;
     use ardia_app::webkit::{
-        WebKitEvent, WebKitNavigation, content_rules, downloads, file_panel, services, site_settings,
+        WebKitEvent, WebKitNavigation, content_rules, downloads, file_panel, services,
+        site_settings,
     };
     use ardia_engine::{ArmedPanel, Rgba};
     use ardia_state::TabId;
@@ -1072,7 +1073,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
 
         let evaluate = |script: &str| page::evaluate(tab, script, Box::new(|_| {}));
-        evaluate("const frame = document.createElement('iframe'); frame.src = '/framed'; document.body.append(frame);");
+        evaluate(
+            "const frame = document.createElement('iframe'); frame.src = '/framed'; document.body.append(frame);",
+        );
         page::load(tab, &pending);
         page::stop(tab);
         run.check(

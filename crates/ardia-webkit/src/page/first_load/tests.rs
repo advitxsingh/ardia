@@ -1339,12 +1339,15 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
                 .rposition(|past| *past == Send)
                 .map(|sent| &log[sent + 1..]);
             let waiting = since_send.is_some_and(|since| {
+                !since.iter().any(|past| {
+                    matches!(past, NewestStarts | PageStarts | Refused | StopAfterItEnded)
+                })
+            });
+            let is_newest = since_send.is_some_and(|since| {
                 !since
                     .iter()
-                    .any(|past| matches!(past, NewestStarts | PageStarts | Refused | StopAfterItEnded))
+                    .any(|past| matches!(past, NewestStarts | Refused))
             });
-            let is_newest = since_send
-                .is_some_and(|since| !since.iter().any(|past| matches!(past, NewestStarts | Refused)));
             let stopped = waiting && since_send.is_some_and(|since| since.contains(&Stop));
             match moment {
                 Send => {

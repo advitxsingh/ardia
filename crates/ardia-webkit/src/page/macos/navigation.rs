@@ -172,10 +172,7 @@ pub(super) fn decide_navigation(
         if let Some(url) = main_frame_url(action) {
             sent_by_browser(delegate, &url);
         }
-        handler.call((
-            WKNavigationActionPolicy::Cancel,
-            NonNull::from(preferences),
-        ));
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
         return;
     }
     let bound = delegate.ivars().tab.borrow().is_some();
