@@ -102,7 +102,7 @@ struct PageBar: View {
         .frame(width: nav.width, height: nav.height, alignment: geometry.strip == nil ? .center : .bottom)
         .overlay(alignment: geometry.strip == nil ? .leading : .bottom) {
           PullGhost(fold: fold) { bar in
-            PullLeadingGhost(spaces: bar.spaces)
+            PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
               .frame(width: geometry.control, height: geometry.control)
               .offset(y: geometry.pullGhostDrop)
           }
