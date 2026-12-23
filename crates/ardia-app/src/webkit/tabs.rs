@@ -183,6 +183,7 @@ pub struct WebKitBook {
     stores: HashMap<TabId, (String, bool)>,
     finding: HashMap<TabId, String>,
     pub engine_back: HashMap<TabId, Vec<(PageEngine, String)>>,
+    webkit_back: HashMap<TabId, back::WebKitBack>,
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
     pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
@@ -335,6 +336,7 @@ impl AppCoordinator {
                 self.system_dark(),
             )),
             generation,
+            history: self.opening_history(tab),
             sink: self.webkit_sink(generation),
         })
     }
@@ -812,10 +814,12 @@ impl AppCoordinator {
                     self.dispatch_quietly(Action::UpdatePage { tab, update });
                 }
             }
+            WebKitEvent::HistoryRestored => self.webkit_restored_its_pages(&tab),
             WebKitEvent::Committed {
                 url,
                 finished_pending,
             } => {
+                self.bridge.lock().webkit.webkit_back.remove(&tab);
                 self.apply_webkit_commit(&listed, &url);
                 if !listed.is_incognito() {
                     self.note_webkit_commit(&tab, &state.engine_profile(&listed.profile_id), &url);
@@ -1947,13 +1951,9 @@ impl AppCoordinator {
             self.drop_swap(tab, held);
             return true;
         }
-        let before = if stays_on_page && from == PageEngine::Chromium {
-            self.chromium_pages_before(tab)
-        } else {
-            Vec::new()
-        };
+        let before = stays_on_page.then(|| self.pages_before(tab, from));
         self.switch_tab_engine(tab, engine, url);
-        self.keep_pages_before(tab, before);
+        self.keep_pages_before(tab, before.unwrap_or_default());
         if held.is_some() {
             self.watch_first_paint(tab);
         }
@@ -2335,7 +2335,7 @@ impl AppCoordinator {
             patch: SettingsPatch::new().set("engineMode", mode),
             from_sync: false,
         });
-        self.bridge.lock().webkit.engine_back.clear();
+        self.forget_all_pages_before();
         let mut moved = 0;
         for (tab, from, to, pinned) in plan {
             if from == to {
@@ -2813,7 +2813,7 @@ pub(super) fn retain_open_webkit_tabs(book: &mut WebKitBook, state: &BrowserStat
     book.applied_muted.retain(|tab, _| open(tab));
     book.stores.retain(|tab, _| open(tab));
     book.finding.retain(|tab, _| open(tab));
-    book.engine_back.retain(|tab, _| open(tab));
+    book.retain_pages_before(open);
     book.real_can_go_back.retain(|tab, _| open(tab));
     book.webkit_sites.retain(|tab, _| open(tab));
     book.cooling.retain(open);
