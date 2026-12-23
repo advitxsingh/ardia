@@ -11,6 +11,6 @@ extension AppModel {
   }
 
   public func hidesPrivateContent(in phase: ScenePhase) -> Bool {
-    phase != .active && isShowingPrivate
+    phase != .active && (isShowingPrivate || isClosingPrivateCover)
   }
 }

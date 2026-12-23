@@ -32,6 +32,7 @@ public final class AppModel {
   public var spaceLook: SpaceLook { chosenLook ?? macLook ?? syncedLook }
   public var isIncognito = false
   public private(set) var isSearchClosing = false
+  public private(set) var isClosingPrivateCover = false
   public private(set) var searchEpoch = 0
   public var onboardingStep: Int?
   public private(set) var outboxWaiting: UInt32 = 0
@@ -145,18 +146,22 @@ public final class AppModel {
     isIncognito = incognito
   }
 
-  private func settleMode(after event: ShellEvent) {
+  private func settleMode(after event: ShellEvent, from surface: Surface) {
     if shell.isDetour {
       modeBeforeDetour = modeBeforeDetour ?? isIncognito
     } else if let mode = modeBeforeDetour {
       modeBeforeDetour = nil
       if event.cancelsDetour, shell.surface != .start { isIncognito = mode }
     }
-    if event == .showSelectedTab(hasPage: true), let selected = tabs.selected { isIncognito = selected.isPrivate }
+    if event == .showSelectedTab(hasPage: true) || (surface != .browsing && shell.surface == .browsing) { followSelectedPage() }
   }
 
   private func followSelection(from previous: String?) {
-    guard shell.surface == .browsing, tabs.selectedId != previous, let selected = tabs.selected, selected.hasPage else { return }
+    if shell.surface == .browsing, tabs.selectedId != previous { followSelectedPage() }
+  }
+
+  private func followSelectedPage() {
+    guard let selected = tabs.selected, selected.hasPage else { return }
     if modeBeforeDetour == nil {
       isIncognito = selected.isPrivate
     } else {
@@ -166,10 +171,18 @@ public final class AppModel {
 
   public func send(_ event: ShellEvent) {
     let wasOnboarding = shell.isOnboarding
+    let surface = shell.surface
+    let hadCover = shell.cover != nil
+    let wasPrivate = isShowingPrivate
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
-    settleMode(after: event)
+    settleMode(after: event, from: surface)
+    if hadCover, shell.cover == nil {
+      isClosingPrivateCover = wasPrivate
+    } else if event == .coverDismissed || shell.cover != nil {
+      isClosingPrivateCover = false
+    }
     if isSearchClosing, shell.search == nil || event.opensSearch {
       isSearchClosing = false
       searchEpoch += 1

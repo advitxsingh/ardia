@@ -53,6 +53,9 @@ struct BrowsingModeTests {
     handOverToBrowseForMe(model, incognito: true)
     #expect(model.hidesPrivateContent(in: .inactive))
     model.send(.dismissCover)
+    #expect(!model.isIncognito)
+    #expect(model.hidesPrivateContent(in: .inactive))
+    model.send(.coverDismissed)
     #expect(!model.hidesPrivateContent(in: .inactive))
   }
 
@@ -69,6 +72,33 @@ struct BrowsingModeTests {
     #expect(!model.isIncognito)
     model.send(.dismissCover)
     #expect(model.isIncognito)
+  }
+
+  @Test func `a sheet that replaces Voice Search gives the mode back`() throws {
+    let model = model(on: "private")
+    model.receive(url: try #require(URL(string: "ardiarust://voice?sig=secret")))
+    #expect(!model.isIncognito)
+    model.receive(url: try #require(URL(string: "ardiarust://downloads")))
+    model.send(.coverDismissed)
+    #expect(model.shell.sheet == .library(.downloads))
+    #expect(model.isIncognito)
+  }
+
+  @Test(arguments: [("regular", false), ("private", true)])
+  func `leaving the deck without picking a tab follows the page`(tab: String, incognito: Bool) {
+    let model = model(on: tab)
+    model.send(.openDeck)
+    model.isIncognito = !incognito
+    model.send(.closeDeck(selectedHasPage: true))
+    #expect(model.shell.surface == .browsing)
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test func `picking the page you're on from an Incognito search leaves Incognito`() {
+    let model = model(on: "regular")
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    model.selectTab(id: "regular")
+    #expect(!model.isIncognito)
   }
 
   @Test func `a search that finishes closing under Voice Search leaves its mode alone`() throws {
