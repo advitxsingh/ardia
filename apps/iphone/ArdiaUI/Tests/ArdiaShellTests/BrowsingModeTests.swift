@@ -47,15 +47,25 @@ struct BrowsingModeTests {
     #expect(model.isIncognito == !incognito)
   }
 
-  @Test func `an Incognito Browse for Me from the deck's regular side stays hidden in the app switcher`() {
+  @Test(arguments: [Surface.browsing, .deck])
+  func `an Incognito Browse for Me over a regular page or deck stays hidden in the app switcher`(surface: Surface) {
     let model = model(on: "regular")
-    model.send(.openDeck)
+    if surface == .deck { model.send(.openDeck) }
+    #expect(model.shell.surface == surface)
     handOverToBrowseForMe(model, incognito: true)
     #expect(model.hidesPrivateContent(in: .inactive))
     model.send(.dismissCover)
     #expect(!model.isIncognito)
     #expect(model.hidesPrivateContent(in: .inactive))
     model.send(.coverDismissed)
+    #expect(!model.hidesPrivateContent(in: .inactive))
+  }
+
+  @Test func `a regular Browse for Me stays visible in the app switcher`() {
+    let model = model(on: "regular")
+    handOverToBrowseForMe(model, incognito: false)
+    #expect(!model.hidesPrivateContent(in: .inactive))
+    model.send(.dismissCover)
     #expect(!model.hidesPrivateContent(in: .inactive))
   }
 

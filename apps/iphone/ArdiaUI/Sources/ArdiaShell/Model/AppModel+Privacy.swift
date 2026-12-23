@@ -3,6 +3,7 @@ import SwiftUI
 extension AppModel {
   public var isShowingPrivate: Bool {
     if shell.search?.incognito == true { return true }
+    if shell.cover == .browseForMe, isIncognito { return true }
     switch shell.surface {
     case .browsing: return selectedTab?.isPrivate == true
     case .deck: return isIncognito || selectedTab?.isPrivate == true
