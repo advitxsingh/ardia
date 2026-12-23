@@ -88,6 +88,27 @@ impl AppCoordinator {
         })
     }
 
+    pub(crate) fn sidebar_page_focused(&self, native: &objc2_app_kit::NSWindow) -> Option<bool> {
+        use objc2_app_kit::NSView;
+
+        let window = self.window_of_native(std::ptr::from_ref(native) as usize)?;
+        let state = self.store().snapshot();
+        if !state.window(window.as_str())?.kind.shows_sidebar()
+            || state.fullscreen_tab(window.as_str()).is_some()
+        {
+            return None;
+        }
+        let page = state.shown_page(window.as_str())?;
+        let side = self.side.get()?.try_borrow().ok()?;
+        let view = crate::webkit::page::view(&page.id).or_else(|| {
+            let view = side.views.get(&self.engine_tabs.left(&page.id)?)?;
+            view.is_owned().then(|| view.handle())
+        })?;
+        let responder = native.firstResponder()?;
+        let focused = responder.downcast_ref::<NSView>()?;
+        Some(focused.isDescendantOf(unsafe { &*view.as_ptr().cast::<NSView>() }))
+    }
+
     pub fn settings_is_key(&self) -> bool {
         if self.backend() == EngineBackend::Mac {
             use objc2::runtime::AnyObject;

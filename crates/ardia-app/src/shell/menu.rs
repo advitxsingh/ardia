@@ -119,6 +119,7 @@ pub(super) fn install_hosted(
         let (forward, reverse) =
             crate::policy::window_cycle_claimed(&map, crate::global_hotkey::window_cycle_key());
         crate::hosted_input::set_window_cycle_claimed(forward, reverse);
+        crate::hosted_input::set_sidebar_keys(coordinator.weak(), map);
         if let Some(engine) = coordinator.engine() {
             engine.set_policy(std::sync::Arc::new(crate::policy::AppPolicy::new(
                 coordinator.weak(),

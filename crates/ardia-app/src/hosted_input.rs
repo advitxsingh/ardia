@@ -1,9 +1,12 @@
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Weak};
 
-use ardia_engine::Modifiers;
 use ardia_engine::macos::{HostedWindowRoutes, SuperCall};
+use ardia_engine::{KeyEvent, Modifiers};
+use ardia_state::shortcuts::ShortcutMap;
 use gpui_platform::macos_hosted_window;
 use objc2::{MainThreadOnly, msg_send, rc::Retained};
 use objc2_app_kit::{
@@ -12,6 +15,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSArray;
 
+use crate::coordinator::AppCoordinator;
+use crate::mac_switcher_keys::{mac_key_event_shortcut, option_character_command};
+
+const TOGGLE_SIDEBAR: &str = "toggleSidebar";
 const WINDOW_CYCLE_KEY_CODE: u16 = 50;
 const CLAIMED_FORWARD: u8 = 1 << 0;
 const CLAIMED_REVERSE: u8 = 1 << 1;
@@ -75,6 +82,70 @@ fn cycle_window(current: &NSWindow, reverse: bool) -> bool {
     true
 }
 
+#[derive(Default)]
+struct SidebarPresses {
+    first: Option<(isize, f64)>,
+    newest: f64,
+}
+
+impl SidebarPresses {
+    fn completes_pair(&mut self, window: isize, at: f64, is_repeat: bool, interval: f64) -> bool {
+        if is_repeat || at <= self.newest {
+            return false;
+        }
+        self.newest = at;
+        let second = self
+            .first
+            .take()
+            .is_some_and(|(pressed_in, first)| pressed_in == window && at - first <= interval);
+        if !second {
+            self.first = Some((window, at));
+        }
+        second
+    }
+}
+
+thread_local! {
+    static SIDEBAR_KEYS: RefCell<Option<(Weak<AppCoordinator>, ShortcutMap)>> =
+        const { RefCell::new(None) };
+    static SIDEBAR_PRESSES: RefCell<SidebarPresses> =
+        const { RefCell::new(SidebarPresses { first: None, newest: 0.0 }) };
+}
+
+pub(crate) fn set_sidebar_keys(coordinator: Weak<AppCoordinator>, map: ShortcutMap) {
+    SIDEBAR_KEYS.set(Some((coordinator, map)));
+}
+
+fn sidebar_key_owner(event: &NSEvent) -> Option<Arc<AppCoordinator>> {
+    let pressed = mac_key_event_shortcut(&KeyEvent {
+        characters_ignoring_modifiers: event.charactersIgnoringModifiers()?.to_string(),
+        modifiers: Modifiers(event.modifierFlags().bits() as u32),
+        ..KeyEvent::default()
+    })?;
+    if option_character_command(TOGGLE_SIDEBAR, &pressed) {
+        return None;
+    }
+    SIDEBAR_KEYS.with_borrow(|keys| {
+        let (coordinator, map) = keys.as_ref()?;
+        (map.command_for(&pressed) == Some(TOGGLE_SIDEBAR)).then(|| coordinator.upgrade())?
+    })
+}
+
+fn runs_second_sidebar_press(window: &NSWindow, event: &NSEvent) -> bool {
+    sidebar_key_owner(event).and_then(|owner| owner.sidebar_page_focused(window)) == Some(true)
+        && SIDEBAR_PRESSES.with_borrow_mut(|presses| {
+            presses.completes_pair(
+                event.windowNumber(),
+                event.timestamp(),
+                event.isARepeat(),
+                NSEvent::doubleClickInterval(),
+            )
+        })
+        && NSApplication::sharedApplication(window.mtm())
+            .mainMenu()
+            .is_some_and(|menu| menu.performKeyEquivalent(event))
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GpuiInputRoutes;
 
@@ -115,12 +186,17 @@ impl HostedWindowRoutes for GpuiInputRoutes {
         call_super: SuperCall<'_, bool>,
     ) -> bool {
         let native_event = unsafe { event.cast::<NSEvent>().as_ref() };
+        let current = unsafe { window.cast::<NSWindow>().as_ref() };
+        if native_event.r#type() == NSEventType::KeyDown
+            && runs_second_sidebar_press(current, native_event)
+        {
+            return true;
+        }
         let modifiers = Modifiers(native_event.modifierFlags().bits() as u32);
         if native_event.r#type() == NSEventType::KeyDown
             && is_window_cycle_shortcut(native_event.keyCode(), modifiers)
             && !is_window_cycle_claimed(modifiers.contains(Modifiers::SHIFT))
         {
-            let current = unsafe { window.cast::<NSWindow>().as_ref() };
             if call_super.call() || cycle_window(current, modifiers.contains(Modifiers::SHIFT)) {
                 return true;
             }
@@ -153,7 +229,8 @@ pub fn key_and_main_windows() -> [Option<usize>; 2] {
 #[cfg(test)]
 mod tests {
     use super::{
-        Modifiers, is_window_cycle_claimed, is_window_cycle_shortcut, set_window_cycle_claimed,
+        Modifiers, SidebarPresses, is_window_cycle_claimed, is_window_cycle_shortcut,
+        set_window_cycle_claimed,
     };
 
     #[test]
@@ -170,6 +247,28 @@ mod tests {
                 50,
                 cmd | Modifiers::SHIFT | extra
             ));
+        }
+    }
+
+    #[test]
+    fn only_a_quick_second_press_in_the_same_window_completes_a_sidebar_pair() {
+        let mut presses = SidebarPresses::default();
+        for (window, at, is_repeat, second, why) in [
+            (1, 10.0, false, false, "a first press goes to the page"),
+            (1, 10.0, false, false, "the first press delivered again"),
+            (1, 10.1, true, false, "a key repeat"),
+            (1, 10.5, false, true, "a second press at the interval"),
+            (1, 10.0, false, false, "the first press back late"),
+            (1, 10.6, false, false, "a third press starts over"),
+            (2, 10.7, false, false, "a press in another window"),
+            (2, 11.3, false, false, "a press after the interval"),
+            (2, 11.4, false, true, "a quick press after a slow one"),
+        ] {
+            assert_eq!(
+                presses.completes_pair(window, at, is_repeat, 0.5),
+                second,
+                "{why}"
+            );
         }
     }
 
