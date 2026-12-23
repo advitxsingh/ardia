@@ -13,7 +13,7 @@ mod macos {
     use ardia_app::webkit::page::{self, PageSpec};
     use ardia_app::webkit::page_events::PageEvent;
     use ardia_app::webkit::{
-        WebKitEvent, content_rules, downloads, file_panel, services, site_settings,
+        WebKitEvent, WebKitNavigation, content_rules, downloads, file_panel, services, site_settings,
     };
     use ardia_engine::{ArmedPanel, Rgba};
     use ardia_state::TabId;
@@ -972,12 +972,21 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             "Back right after an early Stop goes back",
             commits_after_early_stop("/strict", &|| page::go_back(&tab)),
         );
+        a_refused_load_leaves_the_tab_as_it_was(run, base, server, &tab, &seen);
         page::close(&tab);
 
         let fresh = TabId::new("native-early-stop-new");
+        let before_fresh = event_count(&seen);
         let opened = page::open(spec(&fresh, cross_site.clone(), &seen)).is_some();
         let loading = services::page_loading(&fresh);
         page::stop(&fresh);
+        run.check(
+            "a new tab stopped before its first page reports no address to replace its own",
+            wait(5, || {
+                last_navigation(&seen, before_fresh)
+                    .is_some_and(|told| !told.loading && told.url.is_empty())
+            }),
+        );
         page::go_back(&fresh);
         run.check(
             "Back with no page to go to leaves the early Stop to the new tab's first load",
@@ -988,6 +997,122 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         if let Some(window) = window {
             let _: () = unsafe { msg_send![&*window, close] };
         }
+    }
+
+    fn last_navigation(seen: &Seen, from: usize) -> Option<WebKitNavigation> {
+        seen.lock().ok().and_then(|events| {
+            events
+                .iter()
+                .skip(from)
+                .rev()
+                .find_map(|(_, event)| match event {
+                    WebKitEvent::Navigation(told) => Some(told.clone()),
+                    _ => None,
+                })
+        })
+    }
+
+    fn history_address(web: &WKWebView) -> String {
+        unsafe {
+            let list: Retained<AnyObject> = msg_send![web, backForwardList];
+            let item: Option<Retained<AnyObject>> = msg_send![&*list, currentItem];
+            let url: Option<Retained<AnyObject>> = item.and_then(|item| msg_send![&*item, URL]);
+            let text: Option<Retained<NSString>> =
+                url.and_then(|url| msg_send![&*url, absoluteString]);
+            text.map_or_else(String::new, |text| text.to_string())
+        }
+    }
+
+    fn a_refused_load_leaves_the_tab_as_it_was(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+        tab: &TabId,
+        seen: &Seen,
+    ) {
+        let other_site = format!("http://localhost:{}", server.port);
+        let settled_on = |address: &str| {
+            !services::page_loading(tab)
+                && page::web_of(tab).is_some_and(|web| page::current_url(&web) == address)
+        };
+        let commits = |address: &str, act: &dyn Fn()| {
+            let before = page::document_count(tab);
+            act();
+            wait(10, || {
+                page::document_count(tab) > before && settled_on(address)
+            })
+        };
+        let start = format!("{base}/strict");
+        let theme = format!("{base}/theme");
+        let pending = format!("{other_site}/pending");
+        let ready = commits(&start, &|| page::load(tab, &start));
+
+        let (asked, told_before) = (pending_requests(server), event_count(seen));
+        page::load(tab, &pending);
+        page::stop(tab);
+        let ended = wait(5, || settled_on(&start));
+        run.check(
+            "a tab stopped before WebKit asked tells Ardia it is idle on the page still there",
+            ready
+                && ended
+                && wait(5, || {
+                    last_navigation(seen, told_before).is_some_and(|told| {
+                        !told.loading && told.url == start && told.title == "strict"
+                    })
+                }),
+        );
+        pump(Duration::from_millis(500));
+        run.check(
+            "a load stopped before WebKit asked never reaches the site or comes back",
+            ended && pending_requests(server) == asked && settled_on(&start),
+        );
+        run.check(
+            "Reload works after such a Stop",
+            ended && commits(&start, &|| page::reload(tab, false)),
+        );
+
+        let evaluate = |script: &str| page::evaluate(tab, script, Box::new(|_| {}));
+        evaluate("const frame = document.createElement('iframe'); frame.src = '/framed'; document.body.append(frame);");
+        page::load(tab, &pending);
+        page::stop(tab);
+        run.check(
+            "a frame that loads while a Stop is kept loads, and the Stop still ends its own load",
+            wait(5, || requested(server, "/framed")) && wait(5, || settled_on(&start)),
+        );
+        page::load(tab, &pending);
+        page::stop(tab);
+        run.check(
+            "a page's own link followed right after the Stop loads",
+            commits(&theme, &|| evaluate("location.href = '/theme';")),
+        );
+
+        let elsewhere = format!("{other_site}/strict");
+        let prepared = commits(&elsewhere, &|| page::load(tab, &elsewhere))
+            && commits(&theme, &|| page::load(tab, &theme));
+        page::go_back(tab);
+        page::stop(tab);
+        let stayed = wait(5, || settled_on(&theme));
+        run.check(
+            "a stopped Back leaves the history on the page still there",
+            prepared
+                && stayed
+                && page::web_of(tab).is_some_and(|web| history_address(&web) == theme),
+        );
+        run.check(
+            "Back after a stopped Back goes to the page before",
+            prepared && commits(&elsewhere, &|| page::go_back(tab)),
+        );
+
+        page::load(tab, &start);
+        wait(10, || settled_on(&start));
+        page::load(tab, &pending);
+        pump(Duration::from_millis(15));
+        page::stop(tab);
+        run.check(
+            "a Stop a moment later still ends the load",
+            wait(5, || settled_on(&start)),
+        );
+        drop(server.pending.lock().expect("pending request").take());
     }
 
     struct Backdrop {

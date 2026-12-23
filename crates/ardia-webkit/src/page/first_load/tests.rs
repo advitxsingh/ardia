@@ -1192,6 +1192,46 @@ impl Loads {
         let by_page = self.own.started_by_page(|sent| *sent == id);
         self.early.started(by_page, |sent| *sent == id)
     }
+
+    fn refused(&mut self, id: usize) -> bool {
+        self.early.refuse(|sent| *sent == id)
+    }
+}
+
+#[test]
+fn a_held_stop_refuses_its_load_when_webkit_asks_and_is_used_up() {
+    let mut loads = Loads::with(&[1]);
+    assert!(loads.early.hold(true));
+    assert!(loads.refused(1));
+    assert!(!loads.refused(1));
+    assert!(!loads.start(1));
+    assert!(!loads.early.hold(true));
+}
+
+#[test]
+fn a_load_nobody_stopped_is_never_refused() {
+    let mut loads = Loads::with(&[1]);
+    assert!(!loads.refused(1));
+    assert!(loads.early.hold(true));
+    assert!(loads.start(1));
+}
+
+#[test]
+fn a_question_about_another_load_is_allowed_and_keeps_the_stop() {
+    let mut loads = Loads::with(&[1, 2]);
+    assert!(loads.early.hold(true));
+    assert!(!loads.refused(1));
+    assert!(!loads.refused(PAGE));
+    assert!(loads.refused(2));
+}
+
+#[test]
+fn an_address_opened_after_the_stop_is_never_refused() {
+    let mut loads = Loads::with(&[1]);
+    assert!(loads.early.hold(true));
+    loads.send(2);
+    assert!(!loads.refused(1));
+    assert!(!loads.refused(2));
 }
 
 #[test]
@@ -1262,6 +1302,10 @@ enum Moment {
     OldestStarts,
     NewestStarts,
     PageStarts,
+    OldestAsked,
+    NewestAsked,
+    PageAsked,
+    Refused,
     Stop,
     StopAfterItEnded,
 }
@@ -1275,6 +1319,9 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
         OldestStarts,
         NewestStarts,
         PageStarts,
+        OldestAsked,
+        NewestAsked,
+        PageAsked,
         Stop,
         StopAfterItEnded,
     ];
@@ -1285,7 +1332,7 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
         let mut unstarted: Vec<usize> = Vec::new();
         let mut rest = order;
         for id in 0..LENGTH as usize {
-            let moment = moments[rest % moments.len()];
+            let mut moment = moments[rest % moments.len()];
             rest /= moments.len();
             let since_send = log
                 .iter()
@@ -1294,8 +1341,10 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
             let waiting = since_send.is_some_and(|since| {
                 !since
                     .iter()
-                    .any(|past| matches!(past, NewestStarts | PageStarts | StopAfterItEnded))
+                    .any(|past| matches!(past, NewestStarts | PageStarts | Refused | StopAfterItEnded))
             });
+            let is_newest = since_send
+                .is_some_and(|since| !since.iter().any(|past| matches!(past, NewestStarts | Refused)));
             let stopped = waiting && since_send.is_some_and(|since| since.contains(&Stop));
             match moment {
                 Send => {
@@ -1307,10 +1356,21 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
                 }
                 NewestStarts if !unstarted.is_empty() => {
                     let newest = unstarted.pop().expect("an unstarted load");
-                    let was_newest = since_send.is_some_and(|since| !since.contains(&NewestStarts));
                     let passed = loads.start(newest);
-                    assert_eq!(passed, stopped && was_newest, "{log:?} {moment:?}");
+                    assert_eq!(passed, stopped && is_newest, "{log:?} {moment:?}");
                 }
+                OldestAsked if unstarted.len() > 1 => {
+                    assert!(!loads.refused(unstarted[0]), "{log:?} {moment:?}");
+                }
+                NewestAsked if !unstarted.is_empty() => {
+                    let refused = loads.refused(unstarted[unstarted.len() - 1]);
+                    assert_eq!(refused, stopped && is_newest, "{log:?} {moment:?}");
+                    if refused {
+                        unstarted.pop();
+                        moment = Refused;
+                    }
+                }
+                PageAsked => assert!(!loads.refused(PAGE), "{log:?} {moment:?}"),
                 PageStarts => assert!(!loads.start(PAGE), "{log:?} {moment:?}"),
                 Stop => assert_eq!(loads.early.hold(true), waiting, "{log:?} {moment:?}"),
                 StopAfterItEnded => assert!(!loads.early.hold(false), "{log:?} {moment:?}"),
@@ -1320,5 +1380,5 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
         }
         explored += 1;
     }
-    assert_eq!(explored, 8_420);
+    assert_eq!(explored, 44_241);
 }
