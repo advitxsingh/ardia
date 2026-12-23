@@ -113,9 +113,66 @@ struct AdapterTests {
     let archived = try #require(source.snapshot.tabs.first { $0.url == "https://archived.example/" })
     #expect(source.perform(.close(ids: [archived.id])))
     #expect(!source.snapshot.tabs.contains { $0.id == archived.id })
-    #expect(source.restoreClosed(id: archived.id))
+    #expect(!source.restoreClosed(id: archived.id, selecting: true))
+    #expect(await source.fetchClosed(id: archived.id.lowercased()) == archived.id)
+    #expect(source.restoreClosed(id: archived.id, selecting: true))
     #expect(model.tabs.selectedId == archived.id)
     #expect(source.snapshot.tabs.count == 2)
+    await runtime.close()
+  }
+
+  nonisolated struct EveryLinkSigned: LinkSigning {
+    func isSigned(_ components: URLComponents) -> Bool { true }
+  }
+
+  @Test("The same archived link twice shows the tab whichever read ends first", arguments: [[0, 1], [1, 0]])
+  func openTheSameArchivedLinkTwice(order: [Int]) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let held = ClearOnLeavingTests.HeldWork()
+    let model = AppModel(core: runtime, signer: EveryLinkSigned(), background: held)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    model.fetchArchivedTab = { id in await source.fetchClosed(id: id) }
+    model.restoreArchivedTab = { id, selecting in source.restoreClosed(id: id, selecting: selecting) }
+    let archived = try #require(try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2)
+    model.refreshTabs()
+    #expect(source.perform(.close(ids: [archived])))
+    let link = try #require(URL(string: "ardiarust://tab/\(archived)?sig=signed"))
+    model.receive(url: link)
+    model.receive(url: link)
+    for read in order { await held.work[read]() }
+    #expect(model.tabs.selectedId == archived)
+    #expect(model.shell.surface == .browsing)
+    #expect(model.tabs.tabs.count == 2)
+    await runtime.close()
+  }
+
+  @Test("An archived tab comes back behind when the person chose another Space while it was read")
+  func chooseAnotherSpaceWhileAnArchivedTabIsRead() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let held = ClearOnLeavingTests.HeldWork()
+    let model = AppModel(core: runtime, signer: EveryLinkSigned(), background: held)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    model.fetchArchivedTab = { id in await source.fetchClosed(id: id) }
+    model.restoreArchivedTab = { id, selecting in source.restoreClosed(id: id, selecting: selecting) }
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let archived = try #require(try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    let shown = try #require(try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2).selectedId)
+    model.refreshTabs()
+    #expect(source.perform(.close(ids: [archived])))
+    model.receive(url: try #require(URL(string: "ardiarust://tab/\(archived)?sig=signed")))
+    #expect(source.perform(.selectSpace(id: "work")))
+    let shell = model.shell
+    await held.finish()
+    #expect(source.snapshot.currentSpaceId == "work")
+    #expect(model.tabs.selectedId == shown)
+    #expect(model.shell == shell)
+    #expect(model.tabs.tabs.contains { $0.id == archived })
     await runtime.close()
   }
 
@@ -289,6 +346,53 @@ struct AdapterTests {
     #expect(filtered.map(\.url) == ["https://b.example/"])
     try await library.deleteVisits(ids: filtered.map(\.id))
     #expect(try await library.history(query: "").map(\.url).sorted() == ["https://a.example/", "https://c.example/"])
+    await runtime.close()
+  }
+
+  @Test("Talk to Me choices saved by an older version carry over, and the old copy stays until a later launch")
+  func talkToMeCarryOver() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let settings = try #require(runtime.client?.settings)
+    let suite = "ardia-talk-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let (on, voice, speed) = ("ArdiaTalkToMeOn", "ArdiaTalkToMeVoice", "ArdiaTalkToMeSpeed")
+    let explicit = { Set(settings.all().filter(\.isExplicit).map(\.name)).intersection(["talkToMe.enabled", "talkToMe.voice", "talkToMe.speed"]) }
+
+    SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+    SettingsBridge.updateOldTalkToMe(.talkToMe, to: .bool(true), defaults: defaults)
+    #expect(settings.get(key: .talkToMe) == .bool(false))
+    #expect(explicit().isEmpty)
+    #expect(defaults.object(forKey: on) == nil)
+
+    for (oldOn, oldVoice, oldSpeed) in [("loud", "Nobody", 1.3), ("loud", 7, "fast")] as [(Any, Any, Any)] {
+      defaults.set(oldOn, forKey: on)
+      defaults.set(oldVoice, forKey: voice)
+      defaults.set(oldSpeed, forKey: speed)
+      SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+      #expect(explicit().isEmpty)
+    }
+
+    defaults.set(true, forKey: on)
+    defaults.set("Maeve", forKey: voice)
+    defaults.set(1.1, forKey: speed)
+    try settings.set(key: .talkToMeVoice, value: .text("Miles"))
+    SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+    #expect(settings.get(key: .talkToMe) == .bool(true))
+    #expect(settings.get(key: .talkToMeVoice) == .text("Miles"))
+    #expect(settings.get(key: .talkToMeSpeed) == .number(1.1))
+    #expect(defaults.object(forKey: on) as? Bool == true)
+    #expect(defaults.object(forKey: voice) == nil)
+    #expect(defaults.object(forKey: speed) as? Double == 1.1)
+
+    SettingsBridge.updateOldTalkToMe(.talkToMe, to: .bool(false), defaults: defaults)
+    #expect(defaults.object(forKey: on) as? Bool == false)
+    SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+    #expect(settings.get(key: .talkToMe) == .bool(true))
+    #expect(defaults.object(forKey: on) == nil)
+    #expect(defaults.object(forKey: speed) == nil)
     await runtime.close()
   }
 
