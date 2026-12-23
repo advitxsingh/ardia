@@ -596,22 +596,40 @@ fn only_rows_the_phone_still_shows_list_an_icon() {
 
 #[test]
 fn a_tab_read_after_switching_spaces_stays_open_and_current_after_a_relaunch() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, _) = watched_store(dir.path());
-    two_spaces(&store, "home", 0);
-    let work = open_in(&store, "https://work.example/", Some("work"), 9 * HOUR);
-    open_in(&store, "https://home.example/", Some("home"), 10 * HOUR);
-    two_spaces(&store, "work", 11 * HOUR);
-    assert_eq!(store.snapshot().selected_id, Some(work.clone()));
-    drop(store);
+    for incognito in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = watched_store(dir.path());
+        two_spaces(&store, "home", 0);
+        let work = open_in(&store, "https://work.example/", Some("work"), 9 * HOUR);
+        open_in(&store, "https://home.example/", Some("home"), 10 * HOUR);
+        if incognito {
+            let request = OpenRequest {
+                is_private: true,
+                ..OpenRequest::new("https://incognito.example/", TabOrigin::Typed)
+            };
+            store
+                .apply(TabAction::Open { request }, 10 * HOUR + HOUR / 2)
+                .unwrap();
+        }
+        two_spaces(&store, "work", 11 * HOUR);
+        if incognito {
+            store.apply(TabAction::CloseAllPrivate, 11 * HOUR).unwrap();
+        }
+        assert_eq!(store.snapshot().selected_id, Some(work.clone()));
+        drop(store);
 
-    let (relaunched, _) = watched_store(dir.path());
-    let selected = relaunched.snapshot().selected_id;
-    let archive = TabAction::RunAutoArchive {
-        interval: AutoArchiveInterval::OneHour,
-        in_use: Vec::new(),
-    };
-    relaunched.apply(archive, 11 * HOUR + HOUR / 12).unwrap();
-    let still_open = relaunched.snapshot().open.iter().any(|tab| tab.id == work);
-    assert_eq!((selected, still_open), (Some(work), true));
+        let (relaunched, _) = watched_store(dir.path());
+        let selected = relaunched.snapshot().selected_id;
+        let archive = TabAction::RunAutoArchive {
+            interval: AutoArchiveInterval::OneHour,
+            in_use: Vec::new(),
+        };
+        relaunched.apply(archive, 11 * HOUR + HOUR / 12).unwrap();
+        let still_open = relaunched.snapshot().open.iter().any(|tab| tab.id == work);
+        assert_eq!(
+            (selected, still_open),
+            (Some(work), true),
+            "incognito: {incognito}"
+        );
+    }
 }
