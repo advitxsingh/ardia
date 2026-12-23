@@ -83,12 +83,12 @@ impl<P: Copy + Eq> Launch<P> {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct Switches {
+pub(crate) struct Writes {
     started: u64,
     finished: u64,
 }
 
-impl Switches {
+impl Writes {
     pub(crate) fn start(&mut self) {
         self.started += 1;
     }
@@ -97,9 +97,13 @@ impl Switches {
         self.finished += 1;
     }
 
-    pub(crate) fn idle(&self) -> Option<u64> {
+    pub(crate) fn settled(&self) -> Option<u64> {
         (self.started == self.finished).then_some(self.started)
     }
+}
+
+pub(crate) fn ends_early(asked: [Option<u64>; 2], now: [Option<u64>; 2], off: [bool; 2]) -> bool {
+    asked.iter().all(Option::is_some) && asked == now && off == [true, true]
 }
 
 #[derive(Debug)]
@@ -213,10 +217,17 @@ struct Model {
     ended: [bool; 2],
     cut_short: [bool; 2],
     ready: [bool; 2],
-    switches: Switches,
-    switching: usize,
-    switched_since_asked: bool,
-    asked: Option<([Option<u64>; 2], u64)>,
+    stored_off: [bool; 2],
+    writes: [Writes; 2],
+    writing: [usize; 2],
+    asked: Option<Asked>,
+}
+
+#[cfg(any(test, kani))]
+struct Asked {
+    slots: [Option<u64>; 2],
+    writes: [[Option<u64>; 2]; 2],
+    off: [bool; 2],
 }
 
 #[cfg(any(test, kani))]
@@ -269,7 +280,7 @@ impl Model {
                 self.warms.start(self.slots[DEFAULT]);
             }
             Next::Settle => self.settle(),
-            Next::Inherit => self.inherits.start(self.slots[1]),
+            Next::Inherit => self.inherit(),
             Next::Wait | Next::Skip => {}
         }
     }
@@ -279,7 +290,7 @@ impl Model {
             return;
         }
         if std::mem::take(&mut self.waiting[1]) && self.loaded[1] {
-            self.inherits.start(self.slots[1]);
+            self.inherit();
         }
     }
 
@@ -298,6 +309,9 @@ impl Model {
         };
         let current = generation.is_some() && generation == self.slots[1];
         self.ready[1] |= ok && current;
+        if ok {
+            self.finish_write(1, self.stored_off[DEFAULT]);
+        }
         self.finish(1, generation, ok);
     }
 
@@ -310,35 +324,50 @@ impl Model {
         self.take(profile, Some(generation), false);
     }
 
-    fn ask_stored(&mut self) {
-        if let Some(switches) = self.switches.idle() {
-            self.asked = Some((self.slots, switches));
-            self.switched_since_asked = false;
-        }
+    fn settled_writes(&self, profile: usize) -> [Option<u64>; 2] {
+        [
+            self.writes[DEFAULT].settled(),
+            self.writes[profile].settled(),
+        ]
     }
 
-    fn stored_off(&mut self) {
-        let Some((slots, switches)) = self.asked.take() else {
+    fn ask_stored(&mut self) {
+        self.asked = Some(Asked {
+            slots: self.slots,
+            writes: [self.settled_writes(DEFAULT), self.settled_writes(1)],
+            off: self.stored_off,
+        });
+    }
+
+    fn stored_answer(&mut self) {
+        let Some(asked) = self.asked.take() else {
             return;
         };
-        if self.switches.idle() != Some(switches) {
-            return;
-        }
-        assert!(self.switching == 0 && !self.switched_since_asked);
-        for (profile, generation) in slots.into_iter().enumerate() {
-            self.finish(profile, generation, false);
+        for profile in 0..2 {
+            let now = self.settled_writes(profile);
+            let off = [asked.off[DEFAULT], asked.off[profile]];
+            if ends_early(asked.writes[profile], now, off) {
+                assert!(self.stored_off[DEFAULT] && self.stored_off[profile]);
+                assert!(self.writing[DEFAULT] == 0 && self.writing[profile] == 0);
+                self.finish(profile, asked.slots[profile], false);
+            }
         }
     }
 
-    fn switch(&mut self, starts: bool) {
-        if starts {
-            self.switches.start();
-            self.switching += 1;
-            self.switched_since_asked = true;
-        } else if self.switching > 0 {
-            self.switches.finish();
-            self.switching -= 1;
-        }
+    fn start_write(&mut self, profile: usize) {
+        self.writes[profile].start();
+        self.writing[profile] += 1;
+    }
+
+    fn finish_write(&mut self, profile: usize, off: bool) {
+        self.writes[profile].finish();
+        self.writing[profile] -= 1;
+        self.stored_off[profile] = off;
+    }
+
+    fn inherit(&mut self) {
+        self.inherits.start(self.slots[1]);
+        self.start_write(1);
     }
 
     fn close(&mut self) {
@@ -360,9 +389,10 @@ impl Model {
             8 => self.expire(),
             9 => self.close(),
             10 => self.ask_stored(),
-            11 => self.stored_off(),
-            12 => self.switch(true),
-            _ => self.switch(false),
+            11 => self.stored_answer(),
+            12 => self.start_write(DEFAULT),
+            _ if self.writing[DEFAULT] > 0 => self.finish_write(DEFAULT, false),
+            _ => {}
         }
         for profile in 0..2 {
             assert!(!self.loads[profile] || self.slots[profile].is_some() || self.ended[profile]);
@@ -381,8 +411,11 @@ impl Model {
 }
 
 #[cfg(any(test, kani))]
-fn check(events: &[u8]) {
-    let mut model = Model::default();
+fn check(events: &[u8], own_off: bool) {
+    let mut model = Model {
+        stored_off: [true, own_off],
+        ..Model::default()
+    };
     for event in events {
         model.step(*event);
     }
@@ -405,7 +438,7 @@ fn check(events: &[u8]) {
 fn every_hold_ends_and_the_launch_settles() {
     let events: [u8; 3] = kani::any();
     kani::assume(events.iter().all(|event| *event < EVENTS));
-    check(&events);
+    check(&events, kani::any());
 }
 
 #[cfg(test)]
@@ -421,7 +454,8 @@ mod tests {
                 code /= kinds;
                 event
             });
-            check(&events);
+            check(&events, true);
+            check(&events, false);
         }
     }
 
