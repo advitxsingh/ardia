@@ -285,10 +285,10 @@ ardia browse wait --text "Payment received"
 ardia browse wait --url "**/dashboard"
 ardia browse wait --load networkidle
 ardia browse wait --fn "document.querySelectorAll('.row').length > 10"
-ardia browse wait 1500                                # milliseconds
+ardia browse wait 1500ms                              # a fixed time
 ```
 
-Waits time out after 25 seconds unless you pass `--timeout ms`.
+Waits time out after 25 seconds unless you pass another time, such as `--timeout 60s`.
 
 ## Screenshots, PDFs and recordings
 
@@ -382,6 +382,8 @@ The script runs outside the page (there's no `document`), and every `page.*` cal
 | `browse('tab', 'list')` | Any other `ardia browse` command |
 | `log(...)`, `sleep(ms)`, `state` | Log, pause, keep data between scripts |
 
+Times in a script are milliseconds, or text with a unit, such as `sleep('500ms')`.
+
 Code that touches the DOM goes in `page.evaluate`, and gets the script's values as arguments:
 
 ```bash
@@ -393,7 +395,7 @@ return await page.evaluate((min) => [...document.querySelectorAll('tr')]
 EOF
 ```
 
-A script stops after `--timeout` (90 seconds by default, at most `10m`). A failed command throws; uncaught, the script stops and names the line. `--out <file>` saves the whole return value.
+A script stops after `--timeout` (`90s` by default, at most `10m`). A failed command throws; uncaught, the script stops and names the line. `--out <file>` saves the whole return value.
 
 ## Flows: repeat a task in one call
 

@@ -33,7 +33,7 @@ Shared options go before or after the command, for the commands that take them. 
 | `--port N` | A plain DevTools server on `127.0.0.1:N`, for testing (`$ARDIA_PORT`) |
 | `--ws URL` | A browser WebSocket URL (`$ARDIA_WS`) |
 | `--data-dir DIR` | The Ardia data folder (`$ARDIA_DATA_DIR`, else the installed app's) |
-| `--timeout S` | How long to wait, in seconds. For pages, see the [options for every ardia browse command](#options-for-every-ardia-browse-command) |
+| `--timeout S` | How long to wait, such as `500ms`, `30s` or `2m`. See [Times](#times) for what a plain number means |
 | `--json` | Print JSON |
 
 ## ardia browse
@@ -73,9 +73,23 @@ ardia browse <command> [args] [options]
 
 `--humanize`, `--no-humanize` and `--no-changes` in the usage lines below are the [options for every ardia browse command](#options-for-every-ardia-browse-command).
 
-Give `--timeout` a unit, such as `1500ms`, `30s` or `2m`. Without one, a number up to 600 is seconds, and a larger one is still read as milliseconds, with a note on stderr. `wait` and `read` take plain milliseconds, and `read-urls` takes plain seconds from 1 to 60. These three take no unit.
-
 Aliases: `goto`, `navigate` and `visit` are `open`; `refresh` is `reload`; `evaluate` and `js` are `eval`; `snap` is `snapshot`; `shot` is `screenshot`; `key` is `press`; `quit` and `exit` are `close`. A mistyped command or flag names the closest one.
+
+#### Times
+
+Give a time with its unit: `500ms`, `30s` or `2m`.
+
+**A plain number up to 600 after `--timeout` now means seconds, not milliseconds.** This applies to `script`, `repl`, `eval`, `cdp`, `cdp wait`, `tool` and `flow run`. Above 600, a plain number is still milliseconds there. The command says on stderr how it read the number, such as `read as 60s; write 60s or 60ms`. With `--json` there is no note.
+
+Everywhere else, a plain number means what it did before:
+
+| A plain number is | Where |
+| --- | --- |
+| Milliseconds | `wait`, `read`, `perf --duration`, `record --timeout`, `record --idle`, `--idle-timeout` and `ardia mcp --timeout` |
+| Seconds | `read-urls`, `ardia call --timeout`, `ardia on --timeout` and `ardia scripts test --wait` |
+| Refused | `ardia on --idle` and `ardia events --idle`, which need a unit such as `30m`, at least `1m` |
+
+In a script, times are milliseconds, or text with a unit: `{ timeout: '5s' }` or `sleep('500ms')`. The `timeout` of `readUrls` is in seconds.
 
 ### ardia browse here
 
@@ -117,8 +131,8 @@ Reads the current tab or a list of URLs. For same-origin URLs, it tries an in-pa
 
 ```text
 ardia browse read [url] --fast [--outline] [--filter <pattern>]
-ardia browse read [url...] [--tabs | --js | --fetch] [--links <pattern>] [-s <selector>] [--max-chars n] [--stdin] [--limit n] [--timeout ms] [--http] [--auto] [--lean] [--list] [--out <file>] [--nav]
-ardia browse read [-s <list>] --scroll [--limit rows] [--match <text>] [--timeout ms]
+ardia browse read [url...] [--tabs | --js | --fetch] [--links <pattern>] [-s <selector>] [--max-chars n] [--stdin] [--limit n] [--timeout 30s] [--http] [--auto] [--lean] [--list] [--out <file>] [--nav]
+ardia browse read [-s <list>] --scroll [--limit rows] [--match <text>] [--timeout 30s]
 ardia browse read --data [--block n|id] [--fields a,b.c] [--where field=value] [--limit n]
 ```
 
@@ -134,7 +148,7 @@ ardia browse read --data [--block n|id] [--fields a,b.c] [--where field=value] [
 | `--list` | With `--links`, only print the links |
 | `--stdin` | Take URLs one per line from stdin (also `-`) |
 | `--limit n` | How many links, rows or items |
-| `--timeout ms` | How long to wait |
+| `--timeout 30s` | How long to wait. A plain number is milliseconds |
 | `--http` | Fetch outside the browser: no logins, no page scripts |
 | `--out <file>` | Save every page (JSON for `.json`) and print one line per page |
 | `--nav` | Print site menus and link footers in full |
@@ -157,14 +171,14 @@ ardia browse read --data [--block n|id] [--fields a,b.c] [--where field=value] [
 Fetches up to 50 addresses in parallel from inside the session's tab, with its cookies and logins, without navigating it, and prints each one's text. Only what the tab's page may read works; for other sites use `read`.
 
 ```text
-ardia browse read-urls <url> [url...] [-s <selector>] [--concurrency n] [--timeout s] [--max-chars n]
+ardia browse read-urls <url> [url...] [-s <selector>] [--concurrency n] [--timeout 15s] [--max-chars n]
 ```
 
 | Argument or option | Description |
 | --- | --- |
 | `-s <selector>` | Extract matching elements from each page (also `--selector`) |
 | `--concurrency n` | Parallel fetches (default 6, at most 10) |
-| `--timeout s` | Per address (default 15, at most 60) |
+| `--timeout 15s` | Per address, from `1s` to `60s` (default `15s`). A plain number is seconds |
 | `--max-chars n` | The output cap |
 
 ### ardia browse links
@@ -483,11 +497,11 @@ ardia browse mouse click <x> <y> [left|right|middle] [--count 1..3] | dblclick <
 
 ### ardia browse wait
 
-Waits for an element, a time in milliseconds, text, a URL, a load state or a JavaScript condition. Times out after 25 seconds by default.
+Waits for an element, a time such as `500ms`, text, a URL, a load state or a JavaScript condition. Times out after 25 seconds by default.
 
 ```text
 ardia browse wait <sel|ms> [--state visible|hidden|attached|detached] | [sel] --text <t> [--exact] | [sel] --regex <re> [--flags <f>] | --url <glob> |
-  --load [load|domcontentloaded|networkidle] | --fn <js> [--timeout ms]
+  --load [load|domcontentloaded|networkidle] | --fn <js> [--timeout 30s]
 ```
 
 | Argument or option | Description |
@@ -498,7 +512,7 @@ ardia browse wait <sel|ms> [--state visible|hidden|attached|detached] | [sel] --
 | `--url <glob>` | The URL |
 | `--load load\|domcontentloaded\|networkidle` | A load state |
 | `--fn <js>` | A JavaScript condition, in the page |
-| `--timeout ms` | How long to wait |
+| `--timeout 30s` | How long to wait. A plain number is milliseconds |
 | `--download [path]` | Blocked by Ardia. See [download](#ardia-browse-download) |
 
 ### ardia browse back
@@ -577,8 +591,8 @@ ardia browse record start <path.webm> [url] | stop | restart <path.webm> [url]
 | Argument or option | Description |
 | --- | --- |
 | `--save <flow-name>` | Keep the recording as a flow |
-| `--timeout 2m` | Stop after this long (up to 10m) |
-| `--idle 20s` | Stop after this much quiet |
+| `--timeout 2m` | Stop after this long (up to `10m`). A plain number is milliseconds |
+| `--idle 20s` | Stop after this much quiet. A plain number is milliseconds |
 | `--here` | Watch the session's tab |
 | `--description text` | Describe the flow |
 
@@ -745,8 +759,7 @@ Lists tabs, opens a new one, switches the session to a tab, picks the tab you're
 `tab focus` brings the session's tab, or the one you name, and its window to the front.
 
 ```text
-ardia browse tab [list] | new [--label name] [--profile name] [--background] [--lean] [--instant-motion] [url] | clone [--tab <tab>] [--foreground] [--fresh] | <t1|tab-…|label|targetId> | active | close [tab] [--show]
-ardia browse tab focus [<t1|tab-…|label|targetId>]
+ardia browse tab [list] | new [--label name] [--profile name] [--background] [--lean] [--instant-motion] [url] | clone [--tab <tab>] [--foreground] [--fresh] | <t1|tab-…|label|targetId> | active | focus [tab] | close [tab] [--show]
 ```
 
 | Argument or option | Description |
@@ -977,7 +990,7 @@ ardia browse perf insight --trace <file.json>
 
 | Argument or option | Description |
 | --- | --- |
-| `--duration 5s` | How long to record |
+| `--duration 5s` | How long to record. A plain number is milliseconds |
 | `--reload` | Record from a reload (tabs the session opened) |
 | `--out <file.json>` | Save the trace |
 | `--trace <file.json>` | Analyze a saved trace |
@@ -1151,7 +1164,7 @@ Print the bundled agent guide or a specific reference such as `ardia guide scrip
 Run the Model Context Protocol server over stdin and stdout. It offers `browser_profiles`, `browser_repl` and `browser_act`. Use `status` to check client configuration and `--dry-run` to preview changes.
 
 ```text
-ardia mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--idle-timeout MS] [--socket PATH]
+ardia mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--timeout T] [--idle-timeout T] [--socket PATH]
 ardia mcp install|uninstall [--client claude|codex|cursor|all] [--command PATH] [--dry-run] [--json]
 ardia mcp status [--client CLIENT] [--json]
 ```
@@ -1160,7 +1173,8 @@ ardia mcp status [--client CLIENT] [--json]
 | --- | --- |
 | `--read-only` | Offer only `browser_profiles` and `browser_read`, which change nothing |
 | `--agent NAME`, `--title TEXT` | The agent's name and the task's title, sent to Ardia |
-| `--idle-timeout MS` | Clear `browser_repl`'s variables after this long without a call, in milliseconds (off by default) |
+| `--timeout T` | How long its commands wait by default, such as `30s`. A plain number is milliseconds |
+| `--idle-timeout T` | Forget `browser_repl`'s variables after this long without a call, such as `30m`. A plain number is milliseconds. Without it, they have no time limit |
 | `--socket PATH` | Use a daemon that's already running |
 
 ## ardia notes
@@ -1596,7 +1610,7 @@ ardia call [--params JSON] [-p KEY=VALUE] [--timeout S] [--json] [--data-dir DIR
 | `METHOD` | a method name (see ardia methods) |
 | `--params JSON` | the params, a JSON object (- reads it from stdin) |
 | `-p, --param KEY=VALUE` | one param: key=value for a string, key:=json for any JSON value; repeatable |
-| `--timeout S` | how long to wait for the answer, in seconds (default 30, at most 600) |
+| `--timeout S` | how long to wait for the answer, such as `30s` (the default), at most `600s`. A plain number is seconds |
 | `--json` | print the result as JSON |
 | `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
 
@@ -1673,7 +1687,7 @@ ardia on [--data-dir DIR] [--match PATTERN] [--timeout S] [--idle DURATION] [--f
 | `EVENT[,EVENT...]` | event names, comma-separated |
 | `--data-dir DIR` | the Ardia data dir (default: $ARDIA_DATA_DIR, else the installed app's) |
 | `--match PATTERN` | a match pattern for the event's URL; repeat for several |
-| `--timeout S` | stop a run after this many seconds (default 60) |
+| `--timeout S` | stop a run after this long, such as `60s` (the default). A plain number is seconds |
 | `--idle DURATION` | the threshold for tab.idle, tab.resumed, user.idle and user.active, like 30m |
 | `--full-urls` | keep each URL's query and fragment |
 
@@ -1988,7 +2002,7 @@ ardia scripts test [--url URL] [--expect JS] [--wait SECONDS] [--screenshot PATH
 | `FILE` | the .ts or .js userscript |
 | `--url URL` | the page to open (default: the first @match without wildcards in its host) |
 | `--expect JS` | a JavaScript expression that must end up truthy |
-| `--wait SECONDS` | how long to listen after the page loaded, retrying --expect until it's truthy (default 2) |
+| `--wait SECONDS` | how long to listen after the page loaded, retrying --expect until it's truthy, such as `2s` (the default). A plain number is seconds |
 | `--screenshot PATH` | save a PNG of the tab at the end |
 | `--keep` | leave the tab open |
 | `--json` | print the report as JSON |
@@ -2179,7 +2193,7 @@ ardia skills <command> ...
 
 ### ardia skills install
 
-Installs the files for one or more tools, at user level or, with `--project`, in the current folder. Run `ardia skills install --help` for the folders it installs into.
+Installs the files for one or more tools, at user level or, with `--project`, in the current folder. Run `ardia skills install --help` for each target and the folder it installs into.
 
 ```text
 ardia skills install [--target TARGET] [--project] [--no-cua] [--replace] [--auto]
