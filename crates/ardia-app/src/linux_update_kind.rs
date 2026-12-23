@@ -500,7 +500,7 @@ pub fn present_notice(
     cx: &mut gpui::App,
     notice: UpdateNotice,
     carried: crate::counted::Carried,
-    palette: impl FnOnce(gpui::WindowAppearance) -> ardia_ui::look::Palette + 'static,
+    palette: impl Fn(gpui::WindowAppearance) -> ardia_ui::look::Palette + 'static,
     open_page: impl Fn(&str) -> Result<(), String> + 'static,
 ) -> bool {
     present_with(notice, carried, open_page, |alert, mut answer| {

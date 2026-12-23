@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use gpui::{
     App, AppContext as _, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions, div, point, prelude::*, size,
+    Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, size,
 };
 
 use crate::look::{Look, Palette};
@@ -80,6 +80,7 @@ pub struct AlertView {
     content_height: Rc<RefCell<Option<Pixels>>>,
     most_height: Option<Pixels>,
     detail_cap: Rc<Cell<Option<Pixels>>>,
+    palette: Box<dyn Fn(WindowAppearance) -> Palette>,
     p: Palette,
     _released: Subscription,
 }
@@ -87,7 +88,7 @@ pub struct AlertView {
 impl AlertView {
     pub fn new(
         spec: AlertSpec,
-        p: Palette,
+        palette: impl Fn(WindowAppearance) -> Palette + 'static,
         on_choice: ChoiceHandler,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -96,6 +97,11 @@ impl AlertView {
         window.focus(&focus, cx);
         let focused = spec.default.min(spec.buttons.len().saturating_sub(1));
         let released = cx.on_release(|view, cx| view.cancel(cx));
+        crate::look::follow_system(window, cx, |view, window, cx| {
+            view.p = (view.palette)(window.appearance());
+            cx.notify();
+        })
+        .detach();
         AlertView {
             spec,
             focus,
@@ -107,7 +113,8 @@ impl AlertView {
             content_height: Rc::default(),
             most_height: None,
             detail_cap: Rc::default(),
-            p,
+            p: palette(window.appearance()),
+            palette: Box::new(palette),
             _released: released,
         }
     }
@@ -342,7 +349,7 @@ pub fn window_palette(window: &Window, cx: &App) -> Palette {
     }
 }
 
-pub fn default_palette(appearance: gpui::WindowAppearance) -> Palette {
+pub fn default_palette(appearance: WindowAppearance) -> Palette {
     Look::new(&ardia_state::BrowserState::default(), "", appearance).p
 }
 
@@ -390,21 +397,13 @@ pub fn open_alert(
     on_choice: impl FnMut(usize, &mut App) -> AfterChoice + 'static,
     on_closed: impl FnOnce(&mut App) + 'static,
 ) -> anyhow::Result<WindowHandle<AlertView>> {
-    let alert = open_alert_with(cx, spec, default_palette, on_choice, on_closed)?;
-    alert.update(cx, |_, window, cx| {
-        crate::look::follow_system(window, cx, |view, window, cx| {
-            view.p = default_palette(window.appearance());
-            cx.notify();
-        })
-        .detach();
-    })?;
-    Ok(alert)
+    open_alert_with(cx, spec, default_palette, on_choice, on_closed)
 }
 
 pub fn open_alert_with(
     cx: &mut App,
     spec: AlertSpec,
-    palette: impl FnOnce(gpui::WindowAppearance) -> Palette + 'static,
+    palette: impl Fn(WindowAppearance) -> Palette + 'static,
     on_choice: impl FnMut(usize, &mut App) -> AfterChoice + 'static,
     on_closed: impl FnOnce(&mut App) + 'static,
 ) -> anyhow::Result<WindowHandle<AlertView>> {
@@ -419,9 +418,8 @@ pub fn open_alert_with(
     let (bounds, most) = placement(cx);
     let on_choice: ChoiceHandler = Box::new(on_choice);
     let handle = cx.open_window(window_options(bounds), move |window, cx| {
-        let p = palette(window.appearance());
         let view = cx.new(|cx| {
-            let view = AlertView::new(spec, p, on_choice, window, cx).most_height(most);
+            let view = AlertView::new(spec, palette, on_choice, window, cx).most_height(most);
             cx.on_release(move |_, cx| cx.defer(on_closed)).detach();
             view
         });
@@ -486,7 +484,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(move |window, cx| {
             let view = AlertView::new(
                 spec,
-                default_palette(gpui::WindowAppearance::Light),
+                default_palette,
                 Box::new(move |index, _| {
                     recorded.borrow_mut().push(index);
                     if index == 2 {
@@ -583,7 +581,7 @@ mod tests {
         let window = cx.add_window(move |window, cx| {
             AlertView::new(
                 spec(),
-                default_palette(gpui::WindowAppearance::Light),
+                default_palette,
                 Box::new(move |index, _| {
                     recorded.borrow_mut().push(index);
                     AfterChoice::Close
@@ -601,18 +599,38 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_alert_paints_with_the_palette_it_is_given(cx: &mut TestAppContext) {
-        let dark = default_palette(gpui::WindowAppearance::Dark);
-        let light = default_palette(gpui::WindowAppearance::Light);
-        assert_ne!(dark.panel, light.panel);
+    fn an_alert_follows_the_system_with_the_palette_it_is_given(cx: &mut TestAppContext) {
+        let given = |appearance| Palette {
+            panel: gpui::red(),
+            ..default_palette(appearance)
+        };
         let handle = cx
-            .update(|cx| {
-                open_alert_with(cx, spec(), move |_| dark, |_, _| AfterChoice::Close, |_| {})
-            })
+            .update(|cx| open_alert_with(cx, spec(), given, |_, _| AfterChoice::Close, |_| {}))
             .expect("opened");
         cx.run_until_parked();
-        let painted = handle.read_with(cx, |view, _| view.p.panel).expect("open");
-        assert_eq!(painted, dark.panel);
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        let painted =
+            |visual: &VisualTestContext| handle.read_with(visual, |view, _| view.p).expect("open");
+        let light = given(WindowAppearance::Light);
+        assert_eq!(painted(&visual), light);
+
+        visual.simulate_appearance_change(WindowAppearance::Dark);
+        let dark = given(WindowAppearance::Dark);
+        assert_ne!(dark, light);
+        assert_eq!(painted(&visual), dark, "follows the switch to dark");
+
+        for increase_contrast in [true, false] {
+            visual.update(|_, cx| {
+                crate::look::DisplayOptions {
+                    increase_contrast,
+                    reduce_transparency: false,
+                }
+                .apply(cx)
+            });
+            let expected = given(WindowAppearance::Dark);
+            assert_eq!(expected != dark, increase_contrast);
+            assert_eq!(painted(&visual), expected, "follows Increase Contrast");
+        }
     }
 
     #[gpui::test]
