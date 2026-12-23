@@ -313,6 +313,7 @@ Security (every external input is untrusted)
   `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
   `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)
   stay as they are.
+  A shared summary's title goes through `core.cleanLinkTitle`, which cleans it only when the whole title is an address.
 
 ## Release
 

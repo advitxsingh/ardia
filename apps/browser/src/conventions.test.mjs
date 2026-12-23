@@ -1486,14 +1486,14 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
   test("the phone apps copy, share and drag a page's address only through the link cleaner (#13385, #15221)", () => {
-    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;
+    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\.sharedText\(title: |\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;
     const roots = ["apps/iphone/App", "apps/iphone/Extensions", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources", "apps/android/app/src/main"];
     const paths = git(["ls-files", "-z", "--", ...roots]).toString().split("\0").filter((path) => /\.(?:swift|kt)$/.test(path));
     assert.ok(paths.length > 300);
     const sinkOf = (path, line) => {
       const [sink] = line.match(sinks) ?? [];
       const composeGesture = sink === "draggable(" && path.endsWith(".kt");
-      return sink && !composeGesture && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
+      return sink && !composeGesture && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(|\.sharedText\(title: [\w.]*\bcleanLinkTitle\(/.test(line) ? " cleaned" : ""}`;
     };
     const sinksIn = (path, text) => text.split("\n").map((line) => sinkOf(path, line)).filter(Boolean);
     const found = paths.flatMap((path) => sinksIn(path, readFileSync(REPO + path, "utf8")));
@@ -1509,7 +1509,7 @@ if (ARGS.includes("--expired")) {
       "DownloadsList.swift .draggableLink(",
       "DownloadsList.swift ShareLink(",
       "DraggableLink.swift draggable( cleaned",
-      "DuoBrowsing.swift TextShare.present(",
+      "DuoBrowsing.swift TextShare.present( cleaned",
       "LinkPasteboard.swift .setItems(",
       "LinkPasteboard.swift asteboard.url =",
       "LinkRow.swift .draggableLink( cleaned",
@@ -1522,7 +1522,7 @@ if (ARGS.includes("--expired")) {
       "PageMenu.kt ClipData.newPlainText( cleaned",
       "PageMenu.kt putExtra(Intent.EXTRA_TEXT, cleaned",
       "PageMenuRoot.swift ShareActivityView( cleaned",
-      "PageOverlayLayers.swift TextShare.present(",
+      "PageOverlayLayers.swift TextShare.present( cleaned",
       "ResearchView.swift asteboard.general.string =",
       "SearchPinsRow.swift .draggableLink( cleaned",
       "SearchStage.swift asteboard.general.string =",

@@ -878,6 +878,16 @@ struct AdapterRuleTests {
     #expect(LiveServices.exportedTabs(tabs, core: runtime) == clean)
   }
 
+  @Test("A shared summary's title loses its trackers only when the title is an address", arguments: [
+    ("https://news.example/?utm_source=mail", "https://news.example/"),
+    ("https://news.example/?utm_source=mail - Breaking news", "https://news.example/?utm_source=mail - Breaking news"),
+  ])
+  func cleanSummaryTitle(title: String, clean: String) {
+    let summary = PageSummaryResult(text: "Bread rises.", writer: .onDevice, note: "")
+    let shared = summary.sharedText(title: CoreRuntime().cleanLinkTitle(title, url: "https://news.example/?utm_source=mail"))
+    #expect(shared.components(separatedBy: "\n").first == clean)
+  }
+
   @Test("Transient folder unavailability maps to notConnected while a missing folder stays folderUnreadable")
   func syncFolderErrorMapping() throws {
     #expect(CoreMapping.sync(.folderUnavailable) == .notConnected)
