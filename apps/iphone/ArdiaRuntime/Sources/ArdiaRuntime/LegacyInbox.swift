@@ -300,7 +300,7 @@ nonisolated enum LegacyShareInbox {
     let before = ledger
     items.removeAll { ledger.contains(InboxLedger.share($0.0)) }
     if let expoData, !items.isEmpty {
-      let settled = LegacyExpoShares.settled(in: expoData)
+      guard let settled = try? LegacyExpoShares.settled(in: expoData) else { return 0 }
       ledger.remember(items.map { $0.0 }.filter(settled.contains).map(InboxLedger.share))
     }
     let outbox = system.appending(path: "Outbox", directoryHint: .isDirectory)

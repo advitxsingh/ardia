@@ -59,9 +59,8 @@ nonisolated public enum LegacyExpoShares {
   public static let fileName = "LegacyExpo.shares.json"
   static let largestFile = 1024 * 1024
 
-  public static func settled(in data: URL) -> Set<UUID> {
-    let file = data.appending(path: fileName)
-    guard LegacyExpoLocation.kind(file) == S_IFREG, let contents = try? Data(contentsOf: file), contents.count <= largestFile,
+  public static func settled(in data: URL) throws -> Set<UUID> {
+    guard let contents = try DurableFile.read(data.appending(path: fileName), limit: largestFile),
       let ids = try? JSONDecoder().decode([String].self, from: contents)
     else { return [] }
     return Set(ids.compactMap(UUID.init(uuidString:)))
