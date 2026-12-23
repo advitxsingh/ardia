@@ -1436,7 +1436,8 @@ if (ARGS.includes("--expired")) {
     assert.ok(paths.length > 300);
     const sinkOf = (path, line) => {
       const [sink] = line.match(sinks) ?? [];
-      return sink && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
+      const composeGesture = sink === "draggable(" && path.endsWith(".kt");
+      return sink && !composeGesture && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
     };
     const sinksIn = (path, text) => text.split("\n").map((line) => sinkOf(path, line)).filter(Boolean);
     const found = paths.flatMap((path) => sinksIn(path, readFileSync(REPO + path, "utf8")));
@@ -1467,7 +1468,6 @@ if (ARGS.includes("--expired")) {
       "PageMenu.kt putExtra(Intent.EXTRA_TEXT, cleaned",
       "PageMenuRoot.swift ShareActivityView( cleaned",
       "PageOverlayLayers.swift TextShare.present(",
-      "PeekLayer.kt draggable(",
       "ResearchView.swift asteboard.general.string =",
       "SearchPinsRow.swift .draggableLink( cleaned",
       "SearchStage.swift asteboard.general.string =",
