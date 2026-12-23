@@ -95,7 +95,9 @@ impl Computer {
     fn open_locked(&self) -> (BrowserStore, Release) {
         let release = LONG_LOCK(&self.path(SESSION));
         let store = self.open();
-        assert!(store.snapshot().profiles.contains_key("idle"));
+        let state = store.snapshot();
+        assert!(state.profiles.contains_key("idle"));
+        assert!(state.persisted.deletions_wait);
         (store, release)
     }
 }

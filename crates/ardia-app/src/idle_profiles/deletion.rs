@@ -210,7 +210,7 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         if state.persisted.deletions_wait {
             log::warn!(
-                "the profiles used in a locked run can't be read, so no deletion is finished"
+                "a deleted profile may have been used again since, so no earlier deletion is finished"
             );
             return;
         }

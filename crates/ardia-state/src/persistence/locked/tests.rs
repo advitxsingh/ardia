@@ -179,6 +179,7 @@ fn backups_and_the_recovery_file_wait_out_a_lock_too() {
             assert!(
                 matches!(&loaded.report.source, SessionSource::Backup { name: opened, .. } if opened == name)
             );
+            assert_eq!(loaded.value.deletions_wait, name == BACKUP);
             assert_eq!(locked.pauses.lock().len(), 2);
         }
     }

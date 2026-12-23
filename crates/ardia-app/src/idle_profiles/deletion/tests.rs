@@ -7,7 +7,7 @@ use ardia_engine::mock::MockCall;
 use ardia_engine::{BrowserEngine as _, EngineError, MockBrowserEngine};
 use ardia_state::actions::Action;
 use ardia_state::persistence::DataDir;
-use ardia_state::persistence::session::{LoadOptions, SESSION};
+use ardia_state::persistence::session::{LoadOptions, LoadReport, SESSION, SessionSource};
 use ardia_state::profiles::Profile;
 use ardia_state::{BrowserState, BrowserStore, ContainerId, ProfileId};
 use ardia_theme::ProfileColor;
@@ -142,9 +142,13 @@ impl Computer {
     }
 
     fn open(&self) -> Arc<BrowserStore> {
+        Arc::new(self.open_reported().0)
+    }
+
+    fn open_reported(&self) -> (BrowserStore, LoadReport) {
         let dir = DataDir::new(self.path("Ardia"))
             .with_profile_folders(self.path("Chromium"), |folder| folder.to_owned());
-        Arc::new(BrowserStore::open(dir, LoadOptions::default()).unwrap().0)
+        BrowserStore::open(dir, LoadOptions::default()).unwrap()
     }
 
     fn saved(&self) -> Arc<BrowserState> {
@@ -339,6 +343,8 @@ fn a_leftover_deletion_waits_until_the_profiles_used_since_can_be_read() {
         .unwrap();
     assert!(store.flush(WAIT));
     drop(store);
+    let session = computer.path("Ardia").join(SESSION);
+    let old: serde_json::Value = serde_json::from_slice(&std::fs::read(&session).unwrap()).unwrap();
     let noted = computer.path("Ardia/unlisted-profiles.json");
     std::fs::create_dir(&noted).unwrap();
     let start = || {
@@ -357,6 +363,19 @@ fn a_leftover_deletion_waits_until_the_profiles_used_since_can_be_read() {
     std::fs::remove_dir(&noted).unwrap();
     let doc = json!({"version": 1, "profiles": {"side": used}});
     std::fs::write(&noted, doc.to_string()).unwrap();
+    let backup = json!({"backupAt": ardia_state::store::now_ms(), "session": old});
+    let name = "session-backup-1.json";
+    std::fs::write(computer.path("Ardia").join(name), backup.to_string()).unwrap();
+    std::fs::write(&session, "{ cut").unwrap();
+    let (store, report) = computer.open_reported();
+    assert!(matches!(report.source, SessionSource::Backup { name: opened, .. } if opened == name));
+    let state = store.snapshot();
+    assert!(!state.profiles.contains_key(&side()));
+    assert_eq!(state.persisted.data_to_delete.len(), 1);
+    drop(store);
+    start();
+    assert_eq!(computer.open_reported().1.source, SessionSource::Primary);
+
     let saved = start();
     assert!(saved.profiles.contains_key(&side()));
     assert!(saved.persisted.data_to_delete.is_empty());
