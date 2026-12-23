@@ -53,10 +53,12 @@ internal class CoreBlockingStore(
 
     private fun setText(key: String, mirrored: SettingKey, value: String) {
         val save = synchronized(lock) {
+            val replacing = held(key) != null
+            if (replacing) local.edit().putString(heldLocally(key), value).commit()
             store.setText(mirrored, value)
             val accepted = currentText(mirrored) == value
-            if (accepted && held(key) == null) return
-            local.edit().putString(heldLocally(key), value).apply()
+            if (accepted && !replacing) return
+            if (!replacing) local.edit().putString(heldLocally(key), value).apply()
             if (!accepted) return
             ++latestSave
         }
@@ -66,9 +68,14 @@ internal class CoreBlockingStore(
     private fun releaseSaved(save: Int) {
         synchronized(lock) {
             if (save != latestSave) return
-            val editor = local.edit()
-            for ((key, mirrored) in coreTexts) held(key)?.let { if (it == currentText(mirrored)) editor.remove(heldLocally(key)) }
-            editor.commit()
+            val saved = coreTexts.mapNotNull { (key, mirrored) -> held(key)?.takeIf { it == currentText(mirrored) }?.let { heldLocally(key) to it } }
+            if (saved.isEmpty()) return
+            val removal = local.edit()
+            for ((name) in saved) removal.remove(name)
+            if (removal.commit()) return
+            val restored = local.edit()
+            for ((name, value) in saved) restored.putString(name, value)
+            restored.apply()
         }
     }
 
