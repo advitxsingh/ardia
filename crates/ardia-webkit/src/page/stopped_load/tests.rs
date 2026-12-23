@@ -8,6 +8,7 @@ enum Event {
     Reopened,
     Stop { still_loading: bool },
     Flush { still_loading: bool },
+    Failed { still_loading: bool },
     Settled,
 }
 
@@ -35,16 +36,23 @@ fn expected(history: &[Event]) -> (bool, bool) {
     (!over && lost.is_some(), !over && owes)
 }
 
-fn reopens(history: &[Event]) -> bool {
-    let last = |wanted: Event| history.iter().rposition(|event| *event == wanted);
-    let Some(lost) = last(Event::LostByWebKit).filter(|lost| last(Event::Reopened) < Some(*lost))
-    else {
-        return false;
-    };
-    let ended = [Event::Settled, STILL, ENDED];
-    last(Event::Started).is_some_and(|start| {
-        start < lost && !history[start..].iter().any(|event| ended.contains(event))
+fn last(history: &[Event], wanted: Event) -> Option<usize> {
+    history.iter().rposition(|event| *event == wanted)
+}
+
+fn waits_to_reopen(history: &[Event]) -> bool {
+    last(history, Event::LostByWebKit).is_some_and(|lost| {
+        [Event::Started, Event::Reopened]
+            .iter()
+            .all(|event| last(history, *event) < Some(lost))
     })
+}
+
+fn reopens(history: &[Event]) -> bool {
+    let ended = [Event::Settled, STILL, ENDED];
+    waits_to_reopen(history)
+        && last(history, Event::Started)
+            .is_some_and(|start| !history[start..].iter().any(|event| ended.contains(event)))
 }
 
 fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usize) {
@@ -69,6 +77,12 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
         Event::Flush {
             still_loading: false,
         },
+        Event::Failed {
+            still_loading: true,
+        },
+        Event::Failed {
+            still_loading: false,
+        },
         Event::Settled,
     ] {
         let mut next = load;
@@ -89,6 +103,15 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
                 assert_eq!(next.settled(), load.dropped(), "{history:?}");
                 assert_eq!(next, StoppedLoad::default(), "{history:?}");
                 event
+            }
+            Event::Failed { still_loading } => {
+                next.failed(still_loading);
+                if load.dropped() || (still_loading && waits_to_reopen(history)) {
+                    assert_eq!(next, load, "{history:?}");
+                    continue;
+                }
+                assert_eq!(next, StoppedLoad::default(), "{history:?}");
+                Event::Settled
             }
             Event::Reopened => continue,
             Event::Flush { .. } if !load.owes_stop() => {

@@ -26,6 +26,12 @@ impl StoppedLoad {
         std::mem::take(self).dropped()
     }
 
+    pub fn failed(&mut self, still_loading: bool) {
+        if !self.dropped() && !(self.stage == Stage::Lost && still_loading) {
+            self.settled();
+        }
+    }
+
     pub fn progress_filled(&mut self) -> bool {
         if self.stage == Stage::Provisional {
             self.stage = Stage::HandedOver;

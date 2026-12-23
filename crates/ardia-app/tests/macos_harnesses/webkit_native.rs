@@ -889,10 +889,20 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         let other = format!("http://localhost:{}/pending", server.port);
         let source = TabId::new("native-moves-source");
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-        let mut ready =
-            page::open(spec(&source, item, &seen)).is_some() && wait(10, titled(&seen, "moves"));
+        let mut ready = page::open(spec(&source, item.clone(), &seen)).is_some()
+            && wait(10, titled(&seen, "moves"));
         page::load(&source, &showing);
         ready &= wait(10, titled(&seen, "Theme removal"));
+        let landed = |url: &str| {
+            wait(10, || {
+                services::page_url(&source).as_deref() == Some(url)
+                    && !services::page_loading(&source)
+            })
+        };
+        page::load(&source, &item);
+        ready &= landed(&item);
+        page::go_back(&source);
+        ready &= landed(&showing);
         run.check("a page that moves later is left in the history", ready);
         let restored = |name: &str| {
             let copy = TabId::new(name);
@@ -906,23 +916,28 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         PAGE_MOVED.store(true, std::sync::atomic::Ordering::SeqCst);
         drop(server.pending.lock().expect("pending request").take());
 
-        let opened = restored("native-moves-back").is_some_and(|(tab, seen)| {
-            page::go_back(&tab);
-            wait(10, || {
-                server.pending.lock().is_ok_and(|held| held.is_some())
+        for (step, go) in [
+            ("Back", page::go_back as fn(&TabId)),
+            ("Forward", page::go_forward),
+        ] {
+            let opened = restored(&format!("native-moves-{step}")).is_some_and(|(tab, seen)| {
+                go(&tab);
+                wait(10, || {
+                    server.pending.lock().is_ok_and(|held| held.is_some())
+                });
+                if let Some(mut held) = server.pending.lock().expect("pending request").take() {
+                    let _ = held.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>arrived</title>");
+                }
+                let arrived = wait(10, titled(&seen, "arrived"));
+                let ended = arrived && reached(&tab) && !services::page_loading(&tab);
+                page::close(&tab);
+                ended
             });
-            if let Some(mut held) = server.pending.lock().expect("pending request").take() {
-                let _ = held.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>arrived</title>");
-            }
-            let arrived = wait(10, titled(&seen, "arrived"));
-            let ended = arrived && reached(&tab) && !services::page_loading(&tab);
-            page::close(&tab);
-            ended
-        });
-        run.check(
-            "Back in a restored tab opens the other site its page now redirects to",
-            opened,
-        );
+            run.check(
+                &format!("{step} in a restored tab opens the other site its page now redirects to"),
+                opened,
+            );
+        }
 
         let mut stuck = Vec::new();
         let mut next_loads = true;

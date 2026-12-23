@@ -63,7 +63,8 @@ define_class!(
                 navigation: Option<&WKNavigation>,
                 error: &NSError,
             ) {
-                self.track_stop(StoppedLoad::settled);
+                let loading = still_loading(web);
+                self.track_stop(|load| load.failed(loading));
                 if self.finish_site_data_navigation(navigation) {
                     self.emit(WebKitEvent::PendingLoadEnded);
                 }
