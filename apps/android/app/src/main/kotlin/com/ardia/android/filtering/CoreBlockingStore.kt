@@ -63,11 +63,13 @@ internal class CoreBlockingStore(
         saving.launch { if (runCatching { persistWaiting() }.isSuccess) releaseSaved(save) }
     }
 
-    private fun releaseSaved(save: Int) = synchronized(lock) {
-        if (save != latestSave) return
-        val editor = local.edit()
-        for ((key, mirrored) in coreTexts) held(key)?.let { if (it == currentText(mirrored)) editor.remove(heldLocally(key)) }
-        editor.apply()
+    private fun releaseSaved(save: Int) {
+        synchronized(lock) {
+            if (save != latestSave) return
+            val editor = local.edit()
+            for ((key, mirrored) in coreTexts) held(key)?.let { if (it == currentText(mirrored)) editor.remove(heldLocally(key)) }
+            editor.commit()
+        }
     }
 
     private fun current(key: SettingKey): SettingValue? = runCatching { store.settings.get(key) }.getOrNull()
