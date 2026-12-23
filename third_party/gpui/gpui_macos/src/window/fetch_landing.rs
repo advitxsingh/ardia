@@ -103,7 +103,7 @@ pub(super) fn serve_without_link(
     window_state: &Rc<Mutex<MacWindowState>>,
 ) {
     if state.frame_source_running() {
-        state.commit_request.link_started();
+        state.commit_request.withdraw_stand_in();
         return;
     }
     if state.closed.load(Ordering::Acquire)

@@ -5615,6 +5615,7 @@ extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mu
     } else {
         lock.exit_gesture_mode();
         lock.stop_display_link();
+        lock.commit_request.withdraw_stand_in();
         lock.park_drawables();
         drop(lock);
     }

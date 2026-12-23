@@ -120,7 +120,7 @@ impl CommitRequest {
         schedule
     }
 
-    pub(super) fn link_started(&mut self) {
+    pub(super) fn withdraw_stand_in(&mut self) {
         if self.without_link {
             self.hand_off_to_next_frame();
         }
@@ -334,12 +334,12 @@ mod tests {
         let now = Instant::now();
         let mut commit = CommitRequest::default();
         assert!(commit.display_without_link(1. / 64.));
-        commit.link_started();
+        commit.withdraw_stand_in();
         assert_eq!(commit.before_waiting(false, now), BeforeWaiting::Idle);
         assert!(commit.display_without_link(1. / 64.));
         assert!(!commit.request());
         assert!(!commit.display_without_link(1. / 64.));
-        commit.link_started();
+        commit.withdraw_stand_in();
         assert_eq!(commit.before_waiting(false, now), BeforeWaiting::Commit);
         assert!(commit.take());
     }

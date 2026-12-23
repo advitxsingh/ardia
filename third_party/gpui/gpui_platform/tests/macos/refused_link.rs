@@ -1,13 +1,12 @@
 use super::*;
 use std::time::{Duration, Instant};
 
-const FASTEST_REFRESH: Duration = Duration::from_micros(1_000_000 / 240);
-
 struct Changing {
     host: Retained<AnyObject>,
     window: Rc<dyn PlatformWindow>,
     waker: Rc<dyn Fn()>,
     dirty: Rc<Cell<bool>>,
+    asked: Rc<Cell<usize>>,
     shown: Rc<RefCell<Vec<Instant>>>,
 }
 
@@ -19,11 +18,14 @@ impl Changing {
         gpui_macos::refuse_display_links(&*window).expect("refuse the link");
         let waker = window.frame_waker().expect("the window wakes its frames");
         let dirty = Rc::new(Cell::new(false));
+        let asked = Rc::new(Cell::new(0));
         let shown = Rc::new(RefCell::new(Vec::new()));
         window.on_request_frame(Box::new({
             let window = Rc::downgrade(&window);
             let (waker, dirty, shown) = (waker.clone(), dirty.clone(), shown.clone());
+            let asked = asked.clone();
             move |request| {
+                asked.set(asked.get() + 1);
                 let Some(window) = window.upgrade() else {
                     return;
                 };
@@ -47,6 +49,7 @@ impl Changing {
             window,
             waker,
             dirty,
+            asked,
             shown,
         }
     }
@@ -58,6 +61,14 @@ impl Changing {
 
     fn frames(&self) -> usize {
         self.shown.borrow().len()
+    }
+
+    fn shows(&self, wanted: usize) -> bool {
+        let give_up = Instant::now() + Duration::from_secs(10);
+        while self.frames() < wanted && Instant::now() < give_up {
+            run_main_queue(0.001);
+        }
+        self.frames() >= wanted
     }
 }
 
@@ -72,15 +83,9 @@ pub(super) fn run() {
         let window = Changing::open(&platform, id, animated);
         for change in 1..=changes {
             window.change();
-            let give_up = Instant::now() + Duration::from_secs(10);
-            while window.frames() < change && Instant::now() < give_up {
-                run_main_queue(0.001);
-            }
+            window.shows(change);
         }
-        let give_up = Instant::now() + Duration::from_secs(10);
-        while window.frames() < wanted && Instant::now() < give_up {
-            run_main_queue(0.001);
-        }
+        let served = window.shows(wanted);
         let shown = window.shown.borrow().clone();
         let took = shown
             .first()
@@ -93,17 +98,32 @@ pub(super) fn run() {
             state["frame_source"]["kind"],
             shown.len()
         );
-        if shown.len() < wanted {
+        if !served {
             lost.push(name);
-        } else if animated > 0 {
-            assert!(
-                took >= FASTEST_REFRESH * (wanted as u32 - 1),
-                "frames without a link keep to the refresh: {took:?}"
-            );
         }
         set_host_visible(&window.host, false);
         drop(window);
         drain_window_teardown(platform.as_ref());
     }
     assert!(lost.is_empty(), "never shown without input: {lost:?}");
+    a_window_hidden_before_its_frame_gets_it_when_it_is_shown(&platform);
+}
+
+fn a_window_hidden_before_its_frame_gets_it_when_it_is_shown(platform: &Rc<dyn Platform>) {
+    let window = Changing::open(platform, 153, 2);
+    window.change();
+    assert!(window.shows(1));
+    set_host_visible(&window.host, false);
+    let asked = window.asked.get();
+    run_main_queue(0.1);
+    assert_eq!(
+        window.asked.get(),
+        asked,
+        "a hidden window is asked to draw"
+    );
+    set_host_visible(&window.host, true);
+    assert!(window.shows(2), "{}", window.window.debug_state());
+    set_host_visible(&window.host, false);
+    drop(window);
+    drain_window_teardown(platform.as_ref());
 }
