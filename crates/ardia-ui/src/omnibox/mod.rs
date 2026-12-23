@@ -2198,6 +2198,8 @@ mod tests {
             Command::MergeAllWindows,
             Command::MoveTabToProfile,
             Command::MoveTabToWindow,
+            Command::TogglePinnedFold,
+            Command::ReturnToPinnedUrl,
         ];
         for &command in Command::ALL {
             let id = command.id();

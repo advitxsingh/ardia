@@ -70,7 +70,14 @@ impl Command {
                 self,
                 SwitchProfile | NextProfile | PreviousProfile | TogglePin | TogglePinnedRow
             )
-            || matches!(self, MergeAllWindows | MoveTabToProfile | MoveTabToWindow)
+            || matches!(
+                self,
+                MergeAllWindows
+                    | MoveTabToProfile
+                    | MoveTabToWindow
+                    | TogglePinnedFold
+                    | ReturnToPinnedUrl
+            )
     }
 }
 
