@@ -326,8 +326,9 @@ std::optional<std::string> EncodedWebLink(std::string_view url) {
   std::string out;
   for (size_t at = 0; at < url.size();) {
     const Utf8Character character = Utf8CharacterAt(url, at);
-    const std::string_view bytes = url.substr(at, character.length);
-    const bool unsafe = std::ranges::any_of(kUnsafeRanges, [&](const std::pair<uint32_t, uint32_t>& range) {
+    const bool invalid = character.code == kReplacement && character.length == 1;
+    const std::string_view bytes = invalid ? std::string_view("\xef\xbf\xbd") : url.substr(at, character.length);
+    const bool unsafe = invalid || std::ranges::any_of(kUnsafeRanges, [&](const std::pair<uint32_t, uint32_t>& range) {
       return character.code >= range.first && character.code <= range.second;
     });
     if (!unsafe) {
@@ -1684,7 +1685,7 @@ Outcome HandOffWebLinksOnly(const std::string& data_dir,
       return Failed("No links sent. Each link must be an HTTP or HTTPS URL with a host, at most " +
                     std::to_string(ardia::linux_open_urls::kUrlBytes) +
                     " bytes once encoded, without ASCII spaces or control characters. "
-                    "The part before its path can't have Unicode spaces or invisible characters.");
+                    "The part before its path can't have Unicode spaces, invisible characters or invalid UTF-8.");
     }
     urls.push_back(std::move(*url));
   }
