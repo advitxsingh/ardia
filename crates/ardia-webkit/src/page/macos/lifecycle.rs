@@ -477,6 +477,17 @@ pub fn has(tab: &TabId) -> bool {
     with_page(tab, |_| ()).is_some()
 }
 
+pub fn has_active_now_playing_session(tab: &TabId) -> Option<bool> {
+    with_page(tab, |page| {
+        let web = &page.web;
+        responds(web, sel!(_hasActiveNowPlayingSession)).then(|| {
+            let active: bool = unsafe { msg_send![&**web, _hasActiveNowPlayingSession] };
+            active
+        })
+    })
+    .flatten()
+}
+
 pub fn document_count(tab: &TabId) -> i32 {
     with_page(tab, |page| page.delegate.ivars().committed_document.get()).unwrap_or(0)
 }

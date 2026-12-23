@@ -118,6 +118,11 @@ pub fn has(tab: &TabId) -> bool {
     false
 }
 
+pub fn has_active_now_playing_session(tab: &TabId) -> Option<bool> {
+    let _ = tab;
+    None
+}
+
 pub fn document_count(tab: &TabId) -> i32 {
     let _ = tab;
     0

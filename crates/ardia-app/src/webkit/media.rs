@@ -10,6 +10,8 @@ use serde_json::Value;
 use super::services::{self, PageMessage};
 use crate::coordinator::AppCoordinator;
 
+mod background_play;
+
 #[derive(Default)]
 struct TabMedia {
     playing: HashSet<String>,
@@ -23,6 +25,7 @@ struct TabMedia {
     pip_return_scheduled: bool,
     not_ready_scheduled: bool,
     document_generation: u64,
+    background_play: background_play::BackgroundPlay,
 }
 
 #[derive(Default)]
@@ -392,6 +395,10 @@ impl AppCoordinator {
             .and_then(|native| sight::window_seen(native.handle()));
         let full_screen_state = sight::full_screen_state(tab);
         let held_in_full_screen = sight::held_in_full_screen(tab, full_screen_state);
+        self.webkit_watch_background_play(
+            tab,
+            shown_in_window == Some(false) && held_in_full_screen.is_none(),
+        );
         let view_seen = sight::seen(tab);
         let hosted = self.config.hosts_native_windows;
         let on_tab = sight::on_tab(tab);
@@ -541,6 +548,7 @@ impl AppCoordinator {
                 media.pip_return_scheduled = false;
                 media.document_generation = media.document_generation.wrapping_add(1);
                 media.rule.committed();
+                media.background_play.end();
             }
         });
         self.reset_page_media(tab);
