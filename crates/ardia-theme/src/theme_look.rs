@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::tokens::TypeSize;
 
@@ -51,6 +51,11 @@ pub const CHROME_PARTS: [&str; 7] = [
     "profile",
 ];
 const PLACES: [&str; 2] = ["top", "bottom"];
+const SCALE: (f32, f32) = (0.85, 1.3);
+const ROW_HEIGHTS: (f32, f32) = (24.0, 56.0);
+const ROW_GAPS: (f32, f32) = (0.0, 12.0);
+const PINNED_HEIGHTS: (f32, f32) = (28.0, 72.0);
+const SIDEBAR_WIDTHS: (f32, f32) = (160.0, 400.0);
 pub const ROW_HEIGHT: f32 = 34.0;
 pub const ROW_GAP: f32 = 3.0;
 pub const PINNED_HEIGHT: f32 = 41.0;
@@ -161,9 +166,9 @@ fn parse_type(
                     "{at} must be a font family name (1 to 64 characters, no space at either end)"
                 )),
             },
-            "scale" => match number(value, 0.85, 1.3) {
+            "scale" => match number(value, SCALE.0, SCALE.1) {
                 Some(v) => scale = v,
-                None => report(format!("{at} {}", number_rule(0.85, 1.3))),
+                None => report(format!("{at} {}", number_rule(SCALE.0, SCALE.1))),
             },
             "sizes" => {
                 let Some(given) = value.as_object() else {
@@ -240,22 +245,22 @@ fn parse_metrics(
         };
         match key.as_str() {
             "rowHeight" => {
-                if let Some(v) = set(24.0, 56.0, report) {
+                if let Some(v) = set(ROW_HEIGHTS.0, ROW_HEIGHTS.1, report) {
                     look.metrics.row_height = v;
                 }
             }
             "rowGap" => {
-                if let Some(v) = set(0.0, 12.0, report) {
+                if let Some(v) = set(ROW_GAPS.0, ROW_GAPS.1, report) {
                     look.metrics.row_gap = v;
                 }
             }
             "pinnedHeight" => {
-                if let Some(v) = set(28.0, 72.0, report) {
+                if let Some(v) = set(PINNED_HEIGHTS.0, PINNED_HEIGHTS.1, report) {
                     look.metrics.pinned_height = v;
                 }
             }
             "sidebarWidth" => {
-                if let Some(v) = set(160.0, 400.0, report) {
+                if let Some(v) = set(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1, report) {
                     look.sidebar_width = Some(v);
                 }
             }
@@ -344,6 +349,106 @@ fn parse_icons(path: &str, value: &Value, look: &mut ThemeLook, report: &mut dyn
             ));
         }
     }
+}
+
+pub(crate) fn schema_number(value: f32) -> Value {
+    let value: f64 = value.to_string().parse().unwrap_or_default();
+    if value.fract() == 0.0 {
+        Value::from(value as i64)
+    } else {
+        Value::from(value)
+    }
+}
+
+pub(crate) fn look_schema() -> Map<String, Value> {
+    let stock = ThemeLook::default();
+    let range = |(min, max): (f32, f32), default: Option<f32>| {
+        let mut spec = json!({
+            "type": "number",
+            "minimum": schema_number(min),
+            "maximum": schema_number(max),
+        });
+        if let Some(default) = default {
+            spec["default"] = schema_number(default);
+        }
+        spec
+    };
+    let block = |properties: Map<String, Value>| json!({ "type": "object", "additionalProperties": false, "properties": properties });
+    let family = json!({ "type": "string", "pattern": "^\\S(.{0,62}\\S)?$" });
+    let mut mono = family.clone();
+    mono["default"] = json!(stock.mono);
+    let sizes: Map<String, Value> = TYPE_SIZES
+        .iter()
+        .map(|(name, size)| {
+            let points = size.base_points();
+            ((*name).to_owned(), range(size_range(points), Some(points)))
+        })
+        .collect();
+    let choices: Vec<Value> = FONT_WEIGHTS
+        .iter()
+        .map(|weight| json!(weight))
+        .chain(
+            FONT_WEIGHTS
+                .iter()
+                .filter_map(|weight| weight.parse::<u16>().ok())
+                .map(|weight| json!(weight)),
+        )
+        .collect();
+    let weights: Map<String, Value> = WEIGHTS
+        .iter()
+        .map(|(name, weight)| {
+            let spec = json!({ "enum": choices, "default": weight });
+            ((*name).to_owned(), spec)
+        })
+        .collect();
+    let radii: Map<String, Value> = RADII
+        .iter()
+        .map(|(name, radius, max)| ((*name).to_owned(), range((0.0, *max), Some(*radius))))
+        .collect();
+    let symbol = json!({ "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9]+)*$" });
+    let mut out = Map::new();
+    out.insert(
+        "type".into(),
+        json!({ "type": "object", "additionalProperties": false, "properties": {
+            "family": family,
+            "mono": mono,
+            "scale": range(SCALE, Some(1.0)),
+            "sizes": block(sizes),
+            "weights": block(weights),
+        } }),
+    );
+    out.insert(
+        "metrics".into(),
+        json!({ "type": "object", "additionalProperties": false, "properties": {
+            "rowHeight": range(ROW_HEIGHTS, Some(stock.metrics.row_height)),
+            "rowGap": range(ROW_GAPS, Some(stock.metrics.row_gap)),
+            "pinnedHeight": range(PINNED_HEIGHTS, Some(stock.metrics.pinned_height)),
+            "sidebarWidth": range(SIDEBAR_WIDTHS, None),
+            "radius": block(radii),
+        } }),
+    );
+    out.insert(
+        "layout".into(),
+        json!({ "type": "object", "additionalProperties": false, "properties": {
+            "hide": {
+                "type": "array",
+                "items": { "type": "string", "enum": CHROME_PARTS },
+                "default": [],
+            },
+            "addressField": { "type": "string", "enum": PLACES, "default": PLACES[0] },
+            "newTab": { "type": "string", "enum": PLACES },
+        } }),
+    );
+    out.insert(
+        "icons".into(),
+        json!({
+            "type": "object",
+            "propertyNames": symbol,
+            "additionalProperties": symbol,
+            "default": {},
+        }),
+    );
+    out
 }
 
 pub fn parse_look(
