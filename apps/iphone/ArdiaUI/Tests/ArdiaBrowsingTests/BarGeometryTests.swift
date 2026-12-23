@@ -109,6 +109,17 @@ import Testing
     #expect(nav.minX > closed.row.maxX)
   }
 
+  @Test(arguments: [(CGFloat(1), CGFloat(0)), (3.1, 15)])
+  func `the ghost over Back sits where the deck's raised button will be at every text size`(fontScale: CGFloat, drop: CGFloat) {
+    let closed = cover(trailing: 84, fontScale: fontScale)
+    let deckRow = closed.screen.height - closed.insets.barTopFromBottom
+    let deckButton = deckRow - BarStrip.buttonGap - BarInsets.control / 2
+    #expect(closed.pullGhostDrop == drop)
+    #expect(closed.navButton(forward: false).midY + closed.pullGhostDrop == deckButton)
+    #expect(closed.navButton(forward: true).maxY - closed.control / 2 + closed.pullGhostDrop == deckButton)
+    #expect(cover(.none, trailing: 84, fontScale: fontScale).pullGhostDrop == 0)
+  }
+
   @Test(arguments: [ScreenSpace.Hinge.partiallyOpen, .fullyOpen])
   func `an open Duo keeps the single row`(hinge: ScreenSpace.Hinge) {
     let open = cover(hinge, trailing: 84)

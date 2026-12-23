@@ -101,8 +101,6 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
 
   public var cardCorner: CGFloat { Arc.cardCorner }
 
-  var barTopFromBottom: CGFloat { insets.barTopFromBottom + (strip?.raise ?? 0) }
-
   public var cardScale: CGFloat { cardWidth / width }
 
   public func pileScale(_ relative: CGFloat) -> CGFloat {

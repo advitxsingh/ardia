@@ -73,6 +73,11 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
     return CGRect(x: row.minX, y: row.minY, width: width, height: control)
   }
 
+  public var pullGhostDrop: CGFloat {
+    guard let strip else { return 0 }
+    return strip.raise + control / 2 - (BarInsets.control + BarStrip.buttonGap + BarInsets.control / 2)
+  }
+
   public func address(forward: Bool) -> CGRect {
     guard strip == nil else { return row }
     let nav = navButton(forward: forward)

@@ -104,6 +104,7 @@ struct PageBar: View {
           PullGhost(fold: fold) { bar in
             PullLeadingGhost(spaces: bar.spaces)
               .frame(width: geometry.control, height: geometry.control)
+              .offset(y: geometry.pullGhostDrop)
           }
         }
         .clipShape(.capsule)
