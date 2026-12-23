@@ -1,17 +1,15 @@
+use super::first_frame_hold::Hold;
 use crate::WgpuRenderer;
 use crate::wgpu_renderer::{RendererState, WgpuRendererCore};
 use gpui::{DevicePixels, Scene, size};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::time::Instant;
 
 #[derive(Default)]
 pub(crate) enum FirstFrame {
     #[default]
     Undrawn,
     Drawing {
-        done: Arc<AtomicBool>,
+        hold: Hold,
         configured: wgpu::SurfaceConfiguration,
     },
     Drawn,
@@ -27,7 +25,7 @@ fn draw_offscreen(
     core: &mut WgpuRendererCore,
     config: &wgpu::SurfaceConfiguration,
     scene: &Scene,
-) -> anyhow::Result<Arc<AtomicBool>> {
+) -> anyhow::Result<Hold> {
     let texture = core
         .resources
         .device
@@ -54,12 +52,9 @@ fn draw_offscreen(
         ),
         wgpu::Color::TRANSPARENT,
     )?;
-    let done = Arc::new(AtomicBool::new(false));
-    core.resources.queue.on_submitted_work_done({
-        let done = Arc::clone(&done);
-        move || done.store(true, Ordering::Release)
-    });
-    Ok(done)
+    let hold = Hold::new(Instant::now());
+    core.resources.queue.on_submitted_work_done(hold.on_drawn());
+    Ok(hold)
 }
 
 impl WgpuRenderer {
@@ -68,14 +63,14 @@ impl WgpuRenderer {
     }
 
     pub fn first_frame_pending(&mut self) -> bool {
-        let FirstFrame::Drawing { done, configured } = &self.fast_first_frame else {
+        let FirstFrame::Drawing { hold, configured } = &self.fast_first_frame else {
             return false;
         };
         if let RendererState::Ready { surface, core } = &self.state
             && !self.device_lost()
         {
             let polled = core.resources.device.poll(wgpu::PollType::Poll);
-            if polled.is_ok() && !done.load(Ordering::Acquire) {
+            if polled.is_ok() && hold.lasts(Instant::now()) {
                 return true;
             }
             if *configured != self.surface_config {
@@ -93,9 +88,9 @@ impl WgpuRenderer {
             self.fast_first_frame = FirstFrame::Drawn;
             if core.adapter_info.device_type == wgpu::DeviceType::Cpu {
                 match draw_offscreen(core, &self.surface_config, scene) {
-                    Ok(done) => {
+                    Ok(hold) => {
                         self.fast_first_frame = FirstFrame::Drawing {
-                            done,
+                            hold,
                             configured: self.surface_config.clone(),
                         };
                         return true;
