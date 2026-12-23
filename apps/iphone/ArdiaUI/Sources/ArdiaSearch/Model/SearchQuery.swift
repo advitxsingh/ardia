@@ -104,9 +104,17 @@ public final class SearchQuery {
 
   private func refreshIdleRows() {
     guard scope == nil, trimmedText.isEmpty else { return }
+    show(idleRows())
+  }
+
+  private func show(_ next: [SearchRow]) {
     let selected = highlighted.flatMap { rows.indices.contains($0) ? rows[$0].id : nil }
-    rows = idleRows()
+    rows = next
     highlighted = selected.flatMap { id in rows.firstIndex { $0.id == id } }
+  }
+
+  private func dropHeldRows() {
+    show(rows.filter { localIDs.contains($0.id) })
   }
 
   public func update(_ newText: String, isDeletion: Bool = false, isPaste: Bool = false) {
@@ -187,6 +195,7 @@ public final class SearchQuery {
     guard incognito != on else { return }
     incognito = on
     highlighted = nil
+    if on { dropHeldRows() }
     refresh(preventInline: completion.isEmpty)
   }
 
@@ -333,7 +342,8 @@ public final class SearchQuery {
       publish(local, query: query, generation: current)
       await showRemote(query: query, generation: current, preventInline: preventInline)
     } catch {
-      return
+      guard current == generation, !Task.isCancelled else { return }
+      dropHeldRows()
     }
   }
 
@@ -342,9 +352,8 @@ public final class SearchQuery {
     guard current == generation, !Task.isCancelled, !incognito else { return }
     if let merged {
       publish(merged, query: query, generation: current, isMerged: true)
-    } else if rows.contains(where: { !localIDs.contains($0.id) }) {
-      rows.removeAll { !localIDs.contains($0.id) }
-      keepHighlightInRange()
+    } else {
+      dropHeldRows()
     }
   }
 
@@ -403,9 +412,8 @@ public final class SearchQuery {
       browseForMe: context.browseForMeAvailable && suggestActions ? typed : nil,
       settings: suggestActions && !blocked ? settingsSearch?.suggestions(for: typed) ?? [] : []
     )
-    rows = isMerged ? answer : answer + heldRows(under: answer, query: query)
+    show(isMerged ? answer : answer + heldRows(under: answer, query: query))
     if !isMerged { localIDs = Set(answer.map(\.id)) }
-    keepHighlightInRange()
     reoffer()
   }
 
@@ -420,10 +428,6 @@ public final class SearchQuery {
       }
     }
     return Array(held.prefix(max(0, rows.count - answer.count)))
-  }
-
-  private func keepHighlightInRange() {
-    if let highlighted, !rows.indices.contains(highlighted) { self.highlighted = nil }
   }
 
   static func typedRows(_ items: [OmniboxSuggestion], browseForMe: String?, settings: [SettingsSearchResult]) -> [SearchRow] {

@@ -47,6 +47,7 @@ nonisolated final class FakeOmnibox: OmniboxServices {
     var forgotten: [String] = []
     var answered: [Int] = []
     var held: Set<String> = []
+    var failing: Set<String> = []
     var releases: [String: CheckedContinuation<Void, Never>] = [:]
   }
 
@@ -80,6 +81,8 @@ nonisolated final class FakeOmnibox: OmniboxServices {
   var answered: [Int] { state.withLock { $0.answered } }
 
   func hold(_ query: String) { state.withLock { _ = $0.held.insert(query) } }
+
+  func fail(_ query: String) { state.withLock { _ = $0.failing.insert(query) } }
 
   func release(_ query: String) {
     let continuation = state.withLock { state in
@@ -119,6 +122,7 @@ nonisolated final class FakeOmnibox: OmniboxServices {
 
   func suggest(_ query: String, options: OmniboxSuggestOptions) async throws(CoreError) -> OmniboxResult {
     state.withLock { $0.calls.append(Call(query: query, options: options)) }
+    if state.withLock({ $0.failing.contains(query) }) { throw .cancelled }
     if state.withLock({ $0.held.contains(query) }) {
       await withTaskCancellationHandler {
         await withCheckedContinuation { continuation in
