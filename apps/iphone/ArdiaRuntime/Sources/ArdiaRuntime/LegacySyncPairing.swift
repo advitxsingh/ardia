@@ -40,26 +40,26 @@ nonisolated public enum LegacySyncPairing {
     defaultDeviceName: String,
     readEntropy: (String) throws(KeychainProblem) -> Data,
     resolveFolder: (Data) -> URL? = SyncPairing.resolveBookmark
-  ) -> Outcome {
+  ) throws -> Outcome {
     let source = directory.appending(path: expoFile)
-    guard let data = readCapped(source), !wasHandled(data, directory: directory),
+    guard let data = try readCapped(source), try !wasHandled(data, directory: directory),
       let meta = try? JSONDecoder().decode(ExpoMeta.self, from: data)
     else { return .nothing }
     guard meta.enabled == true else { return stopping(meta, expo: data, directory: directory, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder) }
     guard let deviceId = meta.deviceId, isDeviceId(deviceId) else { return .nothing }
     let ghosts = [meta.retiringDeviceId].compactMap(\.self).filter { isDeviceId($0) && $0 != deviceId }
-    guard meta.outOfSync != true else { return lose([deviceId] + ghosts, expo: data, directory: directory) }
+    guard meta.outOfSync != true else { return try lose([deviceId] + ghosts, expo: data, directory: directory) }
     let entropy: Data
     do {
       entropy = try readEntropy(deviceId)
     } catch .missing {
-      return lose([deviceId] + ghosts, expo: data, directory: directory)
+      return try lose([deviceId] + ghosts, expo: data, directory: directory)
     } catch {
       return .later
     }
     guard entropy.count == 32,
       let pairing = makePairing(deviceId, meta: meta, ghosts: ghosts, expo: data, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder)
-    else { return lose([deviceId] + ghosts, expo: data, directory: directory) }
+    else { return try lose([deviceId] + ghosts, expo: data, directory: directory) }
     do {
       try SyncPairingStore(directory: directory).save(pairing)
     } catch {
@@ -103,13 +103,13 @@ nonisolated public enum LegacySyncPairing {
     return .stopping(pairing)
   }
 
-  public static func expoStamp(directory: URL) -> String {
-    readCapped(directory.appending(path: expoFile)).map(fingerprint) ?? ""
+  public static func expoStamp(directory: URL) throws -> String {
+    try readCapped(directory.appending(path: expoFile)).map(fingerprint) ?? ""
   }
 
   public static func expoChanged(since seen: String?, directory: URL) -> Bool {
-    guard let seen, let now = readCapped(directory.appending(path: expoFile)).map(fingerprint) else { return false }
-    return now != seen
+    guard let seen, let expo = try? readCapped(directory.appending(path: expoFile)) else { return false }
+    return fingerprint(expo) != seen
   }
 
   public static func expoIdentity(scope: URL, subfolder: String?) -> String {
@@ -117,8 +117,8 @@ nonisolated public enum LegacySyncPairing {
     return folder.resolvingSymlinksInPath().standardizedFileURL.absoluteString
   }
 
-  public static func retiring(directory: URL) -> [String] {
-    guard let data = readCapped(directory.appending(path: retireFile)),
+  public static func retiring(directory: URL) throws -> [String] {
+    guard let data = try readCapped(directory.appending(path: retireFile)),
       let list = try? JSONDecoder().decode(RetireList.self, from: data)
     else { return [] }
     return list.deviceIds.filter(isDeviceId)
@@ -133,8 +133,8 @@ nonisolated public enum LegacySyncPairing {
       && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_" }
   }
 
-  private static func lose(_ deviceIds: [String], expo: Data, directory: URL) -> Outcome {
-    let known = retiring(directory: directory)
+  private static func lose(_ deviceIds: [String], expo: Data, directory: URL) throws -> Outcome {
+    let known = try retiring(directory: directory)
     let all = Array((known + deviceIds.filter { !known.contains($0) }).suffix(16))
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -151,8 +151,8 @@ nonisolated public enum LegacySyncPairing {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
   }
 
-  private static func wasHandled(_ expo: Data, directory: URL) -> Bool {
-    guard let marker = readCapped(directory.appending(path: handledFile)) else { return false }
+  private static func wasHandled(_ expo: Data, directory: URL) throws -> Bool {
+    guard let marker = try readCapped(directory.appending(path: handledFile)) else { return false }
     return String(decoding: marker, as: UTF8.self) == fingerprint(expo)
   }
 
@@ -161,10 +161,15 @@ nonisolated public enum LegacySyncPairing {
       .write(to: directory.appending(path: handledFile), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
   }
 
-  private static func readCapped(_ file: URL) -> Data? {
-    guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+  private static func readCapped(_ file: URL) throws -> Data? {
+    let handle: FileHandle
+    do {
+      handle = try FileHandle(forReadingFrom: file)
+    } catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile {
+      return nil
+    }
     defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest else { return nil }
+    guard let data = try handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest else { return nil }
     return data
   }
 }

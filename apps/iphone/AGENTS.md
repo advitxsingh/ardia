@@ -123,7 +123,8 @@ Storage
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
   keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
-  again too, with Connect still on screen in case it never can be.
+  again too, with Connect still on screen in case it never can be. The same goes for the old Expo `sync.json`,
+  `sync.expo-handled` and `retire.json`, and a failed read of those never replaces or removes a pairing that works.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
