@@ -2714,7 +2714,10 @@ mod macos {
         let (window, _) = open_hosted(&platform, 151, &host, None);
         let window: Rc<dyn PlatformWindow> = window.into();
         set_host_visible(&host, true);
-        if window.debug_state()["present_mode"]["direct_present"] != true {
+        let state = window.debug_state();
+        if state["frame_source"]["kind"] != "CAMetalDisplayLink"
+            || state["present_mode"]["direct_present"] != true
+        {
             return;
         }
         start_link_burst(&*window);
