@@ -2764,6 +2764,7 @@ mod macos {
             "the recovery draws the owed frame itself: {}",
             window.debug_state()
         );
+        gpui_macos::wait_for_last_frame(&*window).expect("the recovery frame renders");
         set_host_visible(&host, false);
     }
 

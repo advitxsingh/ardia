@@ -240,7 +240,7 @@ fn restarting_the_link_and_releasing_chrome_surfaces_always_draws_again() {
 }
 
 #[test]
-fn only_a_direct_draw_recovers_a_window_whose_new_links_stay_silent() {
+fn only_a_direct_draw_that_succeeds_recovers_a_window_whose_new_links_stay_silent() {
     let restarted = counterexamples(
         Recovery::RestartLinkAndReleaseChrome,
         NewLinks::StaySilent,
