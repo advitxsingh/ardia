@@ -3,6 +3,7 @@ use ardia_state::commands::Command;
 use ardia_state::model::TabPin;
 use ardia_state::windows::{CommandBarPlacementState, CommandBarState, NewTabTarget, WindowKind};
 use ardia_state::{BrowserState, EntryId, ProfileId, TabId, WindowId};
+use ardia_ui::sidebar::{clean_up_upsell, overflow_menu};
 use ardia_ui::{UiHost, UtilityWindowKind};
 
 use super::{
@@ -254,16 +255,11 @@ impl AppCoordinator {
             }
             BridgeCommand::App(Command::CloseAllTabs) => {
                 let window = need_window()?;
-                let tabs: Vec<TabId> = state
-                    .view_tabs(window.as_str(), None)
-                    .into_iter()
-                    .filter(|t| !t.is_pinned())
-                    .map(|t| t.id.clone())
-                    .collect();
-                act(Action::CloseTabs {
-                    tabs,
-                    last_closes_window: false,
-                })
+                if let Some((clear, count)) = overflow_menu::clear_tabs(&state, &window) {
+                    act(clear)?;
+                    act(overflow_menu::note_cleared(&window, count))?;
+                }
+                ran
             }
             BridgeCommand::App(Command::CloseWindow) => {
                 self.request_window_close(need_window()?);
@@ -294,12 +290,15 @@ impl AppCoordinator {
             BridgeCommand::App(Command::ToggleSidebar) => act(Action::ToggleSidebar {
                 window: need_window()?,
             }),
-            BridgeCommand::App(Command::CleanUpTabs) => act(Action::ClearUnpinned {
-                window: need_window()?,
-            }),
+            BridgeCommand::App(Command::CleanUpTabs) => {
+                for action in clean_up_upsell::clean_up_now(&state, &need_window()?) {
+                    act(action)?;
+                }
+                ran
+            }
             BridgeCommand::App(Command::UndoClearTabs) => {
                 let window = need_window()?;
-                ardia_ui::sidebar::overflow_menu::note_clear_undone();
+                overflow_menu::note_clear_undone();
                 act(Action::UndoClear { window })
             }
             BridgeCommand::App(Command::NextTab) => act(Action::CycleTab {

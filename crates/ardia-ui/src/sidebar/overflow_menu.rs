@@ -202,6 +202,27 @@ pub fn note_tabs_cleared(duplicates: Option<usize>) {
     }
 }
 
+pub fn clear_tabs(state: &BrowserState, window: &ardia_state::WindowId) -> Option<(Action, usize)> {
+    let count = ardia_state::tab_use::tabs_to_clear(state, window.as_str()).len();
+    let clear = Action::ClearUnpinned {
+        window: window.clone(),
+    };
+    (count > 0).then_some((clear, count))
+}
+
+pub fn note_cleared(window: &ardia_state::WindowId, count: usize) -> Action {
+    note_tabs_cleared(None);
+    Action::PushToast {
+        window: window.clone(),
+        toast: crate::popovers::toast::toast(
+            format!("Cleared {}", plural(count, "Tab")),
+            ardia_state::windows::ToastKind::Undo,
+            Some(crate::popovers::toast::UNDO_CLEAR_ACTION),
+            crate::sidebar::motion_clock::now_ms(),
+        ),
+    }
+}
+
 pub fn note_clear_undone() {
     if LAST_CLEAR_CLOSED_DUPLICATES.swap(false, std::sync::atomic::Ordering::Relaxed) {
         ardia_telemetry::counts::count("duplicate_tabs_undos");

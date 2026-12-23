@@ -371,3 +371,60 @@ fn chrome_command_reports_false_engine_result_as_not_run() {
     );
     assert!(app.chrome_command(window, 0).is_err());
 }
+
+#[test]
+fn clean_up_and_close_all_close_the_tabs_the_window_would_and_offer_undo() {
+    let app = routed_app();
+    let window = app.focused_window().expect("a window");
+    let open = |url: &str| {
+        app.dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(url.into()),
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a page")
+        .tab
+        .expect("a tab")
+    };
+    let used = open("https://used.example/");
+    let duplicate = open("https://twice.example/");
+    let selected = open("https://twice.example/");
+    let listed = |tab: &TabId| app.store().snapshot().tab(tab.as_str()).is_some();
+    let offered = || {
+        let state = app.store().snapshot();
+        let toasts = &state.windows[&window].chrome.toasts;
+        toasts.back().and_then(|toast| toast.action.clone())
+    };
+
+    assert_eq!(
+        app.run_command("cleanUpTabs", None),
+        Ok(CommandOutcome::Ran)
+    );
+    assert!(listed(&used) && listed(&selected) && !listed(&duplicate));
+    let state = app.store().snapshot();
+    let cleaned = state.cleaned_tabs_for(window.as_str());
+    assert!(
+        cleaned
+            .iter()
+            .any(|c| c.tab_id.as_ref() == Some(&duplicate))
+    );
+    let undo = offered().expect("an undo toast");
+    let arg = undo
+        .strip_prefix(ardia_ui::sidebar::clean_up_upsell::UNDO_PREFIX)
+        .expect("the clean up's undo");
+    assert!(arg.split(',').any(|id| id == duplicate.as_str()));
+    assert!(ardia_ui::sidebar::clean_up_upsell::can_undo(&state, arg));
+
+    assert_eq!(
+        app.run_command("closeAllTabs", None),
+        Ok(CommandOutcome::Ran)
+    );
+    assert!(listed(&selected) && !listed(&used));
+    let undo = offered().expect("an undo toast");
+    assert_eq!(app.run_command(&undo, None), Ok(CommandOutcome::Ran));
+    let state = app.store().snapshot();
+    let mut open_again = state.view_tabs(window.as_str(), None).into_iter();
+    assert!(open_again.any(|t| t.url == "https://used.example/"));
+}

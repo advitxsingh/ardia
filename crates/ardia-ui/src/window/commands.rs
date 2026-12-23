@@ -911,10 +911,10 @@ impl BrowserWindowView {
                 }
             }
             Command::CleanUpTabs => {
-                for msg in
+                for action in
                     crate::sidebar::clean_up_upsell::clean_up_now(&self.state, &self.window_id)
                 {
-                    self.handle(msg, window, cx);
+                    self.handle(Msg::Store(action), window, cx);
                 }
             }
             Command::UndoClearTabs => {

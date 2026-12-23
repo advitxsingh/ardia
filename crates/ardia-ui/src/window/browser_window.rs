@@ -2047,36 +2047,12 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn clear_unpinned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = ardia_state::tab_use::tabs_to_clear(&self.state, self.window_id.as_str()).len();
-        if count == 0 {
+        use crate::sidebar::overflow_menu::{clear_tabs, note_cleared};
+        let Some((clear, count)) = clear_tabs(&self.state, &self.window_id) else {
             return;
-        }
-        self.dispatch(
-            Action::ClearUnpinned {
-                window: self.window_id.clone(),
-            },
-            window,
-            cx,
-        );
-        crate::sidebar::overflow_menu::note_tabs_cleared(None);
-        let message = if count == 1 {
-            "Cleared 1 Tab".to_owned()
-        } else {
-            format!("Cleared {count} Tabs")
         };
-        self.dispatch(
-            Action::PushToast {
-                window: self.window_id.clone(),
-                toast: crate::popovers::toast::toast(
-                    message,
-                    ardia_state::windows::ToastKind::Undo,
-                    Some("undoClearTabs"),
-                    crate::sidebar::motion_clock::now_ms(),
-                ),
-            },
-            window,
-            cx,
-        );
+        self.dispatch(clear, window, cx);
+        self.dispatch(note_cleared(&self.window_id, count), window, cx);
     }
 
     fn remove_closed_pin(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {

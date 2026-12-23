@@ -51,10 +51,14 @@ pub fn cleaned_message(count: usize) -> String {
     }
 }
 
-pub fn clean_up_messages(
-    window: &ardia_state::WindowId,
-    tabs: Vec<ardia_state::TabId>,
-) -> Vec<Msg> {
+fn clean_up_messages(window: &ardia_state::WindowId, tabs: Vec<ardia_state::TabId>) -> Vec<Msg> {
+    clean_up_actions(window, tabs)
+        .into_iter()
+        .map(Msg::Store)
+        .collect()
+}
+
+fn clean_up_actions(window: &ardia_state::WindowId, tabs: Vec<ardia_state::TabId>) -> Vec<Action> {
     if tabs.is_empty() {
         return Vec::new();
     }
@@ -73,18 +77,21 @@ pub fn clean_up_messages(
     );
     toast.icon = Some("wand.and.stars".to_owned());
     vec![
-        Msg::Store(Action::CleanUpTabs { tabs }),
-        Msg::Store(Action::PushToast {
+        Action::CleanUpTabs { tabs },
+        Action::PushToast {
             window: window.clone(),
             toast,
-        }),
+        },
     ]
 }
 
-pub fn clean_up_now(state: &ardia_state::BrowserState, window: &ardia_state::WindowId) -> Vec<Msg> {
+pub fn clean_up_now(
+    state: &ardia_state::BrowserState,
+    window: &ardia_state::WindowId,
+) -> Vec<Action> {
     let now = ardia_state::store::now_ms();
     let tabs = clean_up_candidates(state, window.as_str(), inactive_after_ms(state), now);
-    clean_up_messages(window, tabs)
+    clean_up_actions(window, tabs)
 }
 
 pub fn can_undo(state: &ardia_state::BrowserState, arg: &str) -> bool {
