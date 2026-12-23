@@ -6,31 +6,28 @@ import { test } from "node:test";
 const read = (path) => readFileSync(join(import.meta.dirname, path), "utf8").replaceAll("\r\n", "\n");
 const installer = read("../../../scripts/windows/installer/Ardia.iss");
 const page = read("../docs/windows-blocked.mdx");
-const quoted = (text) => [...text.matchAll(/"([^"]*)"/g)].map(([, value]) => value);
 const setting = (pattern) => installer.match(pattern)[1];
+const list = (values) => values.map((value) => `"${value}"`).join(", ");
+const removeKey = (key) => `Remove-Item -LiteralPath "HKCU:\\${key}" -Recurse -ErrorAction SilentlyContinue`;
+const removeValue = (keys, name) => `Remove-ItemProperty -LiteralPath ${list(keys.map((key) => `HKCU:\\${key}`))} -Name "${name}" -ErrorAction SilentlyContinue`;
 
-test("the Windows removal commands delete the installer's registry list, uninstall entry and login items, and only Ardia's keys", () => {
-  const ownershipCheck = `-like "$env:LOCALAPPDATA${setting(/^DefaultDirName=\{localappdata\}(.+)$/m)}\\Ardia.exe*") { `;
-  const removed = page.split("\n").filter((line) => line.includes("Remove-")).flatMap((line) => {
-    const [, variable, values] = line.match(/foreach \(\$(\w+) in ([^)]*)\)/) ?? [];
-    const lines = variable ? quoted(values).map((value) => line.replaceAll(`$${variable}`, value)) : [line];
-    return lines.flatMap((expanded) => {
-      const [before, ...commands] = expanded.split("Remove-");
-      const owner = before.endsWith(ownershipCheck) ? "if this copy's: " : "";
-      return commands.flatMap((command) => {
-        const [keys, names = [""]] = command.split(" -Name ").map(quoted);
-        return keys.flatMap((key) => names.map((name) => `${owner}${key} | ${name}`));
-      });
-    });
-  });
-
+test("the Windows removal commands are exactly the ones Ardia's installer calls for", () => {
   const entries = [...installer.matchAll(/^Root: HKCU; Subkey: "([^"]+)";.*ValueName: "([^"]*)".*Flags:.*\buninsdelete(key|value)\b/gm)];
   assert.equal(entries.length, installer.match(/\buninsdelete/g).length);
-  const owned = entries.map(([, key, name, kind]) => `HKCU:\\${key} | ${kind === "key" ? "" : name}`);
-  owned.push(`HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${setting(/^AppId=\{(.+)$/m)}_is1 | `);
-  owned.push(`HKCU:\\Software\\Classes\\AppUserModelId\\${setting(/AppUserModelID: "(.+?)"/)} | `, `HKCU:\\${setting(/PendingOwnParentKey = '(.+)'/)} | `);
-  for (const key of [setting(/LoginItemsKey = '(.+)'/), setting(/LoginApprovalsKey = '(.+)'/)]) {
-    for (const name of [setting(/#define LoginItemName "(.+)"/), setting(/#define RetiredLoginItemName "(.+)"/)]) owned.push(`if this copy's: HKCU:\\${key} | ${name}`);
-  }
-  assert.deepEqual(removed.sort(), owned.sort());
+  const typeKey = /^(Software\\Classes\\)(\.\w+)(\\OpenWithProgids)$/;
+  const types = entries.filter(([, key]) => typeKey.test(key));
+  const expected = entries.filter((entry) => !types.includes(entry)).map(([, key, name, kind]) => (kind === "key" ? removeKey(key) : removeValue([key], name)));
+  expected.push(`foreach ($type in ${list(types.map(([, key]) => key.match(typeKey)[2]))}) { ${removeValue([types[0][1].replace(typeKey, "$1$$type$3")], types[0][2])} }`);
+
+  expected.push(removeKey(`Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${setting(/^AppId=\{(.+)$/m)}_is1`));
+  expected.push(removeKey(`Software\\Classes\\AppUserModelId\\${setting(/AppUserModelID: "(.+?)"/)}`), removeKey(setting(/PendingOwnParentKey = '(.+)'/)));
+
+  const run = setting(/LoginItemsKey = '(.+)'/);
+  const names = list([setting(/#define LoginItemName "(.+)"/), setting(/#define RetiredLoginItemName "(.+)"/)]);
+  const program = `$env:LOCALAPPDATA${setting(/^DefaultDirName=\{localappdata\}(.+)$/m)}\\Ardia.exe`;
+  const startsThisCopy = `($run -replace '"' -replace '\\s+--ardia-shell=(webui|rnw)$') -eq "${program}"`;
+  expected.push(`foreach ($name in ${names}) { $run = (Get-ItemProperty -LiteralPath "HKCU:\\${run}" -Name "$name" -ErrorAction SilentlyContinue).$name; if (${startsThisCopy}) { ${removeValue([run, setting(/LoginApprovalsKey = '(.+)'/)], "$name")} } }`);
+
+  const commands = [...page.matchAll(/^ *```powershell\n(.*?)^ *```$/gms)].flatMap(([, block]) => block.trim().split(/\n\s*/));
+  assert.deepEqual(commands.sort(), expected.sort());
 });

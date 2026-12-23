@@ -52,7 +52,7 @@ Try **Settings › Apps › Installed apps** in Windows first (**Apps & features
    Remove-Item -LiteralPath "HKCU:\Software\Classes\ArdiaHTM" -Recurse -ErrorAction SilentlyContinue
    Remove-Item -LiteralPath "HKCU:\Software\Classes\AppUserModelId\Ardia.Browser" -Recurse -ErrorAction SilentlyContinue
    Remove-ItemProperty -LiteralPath "HKCU:\Software\RegisteredApplications" -Name "Ardia" -ErrorAction SilentlyContinue
-   foreach ($name in "Ardia", "Ardia WebUI") { $run = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "$name" -ErrorAction SilentlyContinue).$name; if (($run -replace '"') -like "$env:LOCALAPPDATA\Programs\Ardia\Ardia.exe*") { Remove-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" -Name "$name" -ErrorAction SilentlyContinue } }
+   foreach ($name in "Ardia", "Ardia WebUI") { $run = (Get-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "$name" -ErrorAction SilentlyContinue).$name; if (($run -replace '"' -replace '\s+--ardia-shell=(webui|rnw)$') -eq "$env:LOCALAPPDATA\Programs\Ardia\Ardia.exe") { Remove-ItemProperty -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run", "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" -Name "$name" -ErrorAction SilentlyContinue } }
    foreach ($type in ".htm", ".html", ".shtml", ".svg", ".webp", ".xht", ".xhtml") { Remove-ItemProperty -LiteralPath "HKCU:\Software\Classes\$type\OpenWithProgids" -Name "ArdiaHTM" -ErrorAction SilentlyContinue }
    ```
 
@@ -65,10 +65,10 @@ The steps above keep your bookmarks, history, passwords and settings. If you ins
 To erase them as well, follow those steps first. **You can't undo this.**
 
 <Callout type="warning">
-  If you use [Sync](/sync), this also deletes this PC's key to your synced data. The files in your sync folder stay, but they're locked. Before you go on, make sure you have your 24-word recovery phrase or another device that's still syncing. Without either, nobody can unlock those files, so keep the **Ardia** data folder.
+  If you use [Sync](/sync), this also deletes this PC's key to your synced data. The files in your sync folder stay, but they're locked. Before you go on, make sure you have your 24-word recovery phrase or another device that's still syncing. Without either, nobody can unlock those files, so stop here and don't erase anything.
 </Callout>
 
-1. Press <kbd>Win</kbd> <kbd>R</kbd>, paste `%LOCALAPPDATA%` and press <kbd>Enter</kbd>. Delete the **Ardia** folder, and **Ardia GPUI** and **Ardia WebUI** if they're there. If you chose your own data folder with `--data-dir` or `ARDIA_DATA_DIR`, delete that one too, unless you keep other files in it.
+1. Press <kbd>Win</kbd> <kbd>R</kbd>, paste `%LOCALAPPDATA%` and press <kbd>Enter</kbd>. Delete the **Ardia** folder, and **Ardia GPUI** and **Ardia WebUI** if they're there. If you chose your own data folder with `--data-dir` or `ARDIA_DATA_DIR`, delete that one too. If it also holds files of your own, delete everything in it except those.
 2. Press <kbd>Win</kbd> <kbd>R</kbd>, paste `%USERPROFILE%` and press <kbd>Enter</kbd>. If there's a **.config** folder, open it and delete only the **ardia** folder inside. It holds your config files, themes and plugins.
 3. Only if you used Ardia 0.2.47 or earlier: press <kbd>Win</kbd> <kbd>R</kbd>, paste `%APPDATA%`, press <kbd>Enter</kbd> and delete the **Ardia** folder. Then open **Credential Manager** in Control Panel, choose **Windows Credentials** and remove every entry that starts with **Ardia Connected Accounts**. There can be several.
 4. Delete those folders from the Recycle Bin too. Then paste this in PowerShell and press <kbd>Enter</kbd>. It removes the settings Ardia keeps in the Windows registry for your profiles:
