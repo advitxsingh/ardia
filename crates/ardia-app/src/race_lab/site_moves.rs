@@ -5,10 +5,11 @@ use std::time::{Duration, Instant};
 use ardia_engine::mock_gate::HeldKind;
 use ardia_engine::{EngineEvent, EngineTabId, PageMessage};
 use ardia_state::Action;
-use ardia_state::TabId;
 use ardia_state::engines::tab_engine;
 use ardia_state::model::PageEngine;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::WindowKind;
+use ardia_state::{ProfileId, TabId};
 use serde_json::{Map, Value, json};
 
 use crate::coordinator::AppCoordinator;
@@ -1831,7 +1832,7 @@ fn in_webkit_after_two_pages(lab: &Lab) -> TabId {
     tab
 }
 
-fn profile_of(lab: &Lab, tab: &TabId) -> ardia_state::ProfileId {
+fn profile_of(lab: &Lab, tab: &TabId) -> ProfileId {
     lab.state()
         .tab(tab.as_str())
         .expect("the tab")
@@ -1876,7 +1877,7 @@ fn site_moves_deleting_history_pages_drops_only_those_from_back() {
     lab.app
         .dispatch_action(Action::RemoveHistory {
             profile: profile.clone(),
-            url: LIST.into(),
+            url: format!("{LIST}#another-part"),
         })
         .unwrap();
     lab.settle();
@@ -1894,20 +1895,84 @@ fn site_moves_deleting_history_pages_drops_only_those_from_back() {
     assert!(!heading_for(&lab, &tab).2);
 }
 
+fn kept_page_in(lab: &Lab, kind: WindowKind, profile: Option<ProfileId>) -> TabId {
+    let window = lab
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind,
+            profile,
+            url: Some(WATCH.into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("a window");
+    lab.settle();
+    let tab = lab
+        .state()
+        .active_tab(window.as_str())
+        .expect("its tab")
+        .id
+        .clone();
+    lab.app
+        .bridge
+        .lock()
+        .webkit
+        .engine_back
+        .insert(tab.clone(), vec![(PageEngine::Chromium, LIST.into())]);
+    tab
+}
+
 #[test]
 fn site_moves_clearing_the_history_leaves_private_tabs_and_other_profiles_alone() {
     let (_offered, lab) = webkit_lab(json!({}));
-    let tab = in_webkit_after_two_pages(&lab);
-    for other in ["elsewhere", "incognito:w9@default"] {
+    let work = lab
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("a profile");
+    let mut kept = vec![
+        in_webkit_after_two_pages(&lab),
+        kept_page_in(&lab, WindowKind::Main, Some(work)),
+        kept_page_in(&lab, WindowKind::Incognito, None),
+    ];
+    while let Some(cleared) = (!kept.is_empty()).then(|| kept.remove(0)) {
         lab.app.dispatch_quietly(Action::ClearHistory {
-            profile: ardia_state::ProfileId::from(other),
+            profile: profile_of(&lab, &cleared),
             since: None,
             until: i64::MAX - 1,
         });
+        lab.settle();
+        assert_eq!(lab.app.engine_back_of(&cleared), None);
+        for tab in &kept {
+            assert!(lab.app.engine_back_of(tab).is_some(), "another history");
+        }
     }
-    lab.settle();
-    assert!(lab.app.engine_back_of(&tab).is_some());
-    assert!(heading_for(&lab, &tab).2);
+}
+
+#[test]
+fn site_moves_a_page_deleted_while_its_tab_moves_isnt_kept() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let run = moves_on(&lab, "{search}/");
+    hold_page_reads(&lab);
+    go(&lab, &run, &format!("{}/a", run.read));
+    assert!(!lab.held_replies().is_empty(), "the move is under way");
+    lab.app.dispatch_quietly(Action::ClearHistory {
+        profile: profile_of(&lab, &run.tab),
+        since: None,
+        until: i64::MAX - 1,
+    });
+    lab.engine.gate().release_all();
+    lab.engine.gate().stop_holding();
+    settle_a_while(&lab);
+    assert_eq!(engine(&lab, &run), PageEngine::Webkit);
+    assert_eq!(lab.app.engine_back_of(&run.tab), None);
+    assert!(!back(&lab, &run.tab));
 }
 
 #[test]

@@ -4,6 +4,7 @@ use ardia_state::actions::PageUpdate;
 use ardia_state::engines::{
     self, can_switch_engine, chosen_engine, mode_engine_for, needs_chromium, site_of,
 };
+use ardia_state::history::same_entry;
 use ardia_state::model::PageEngine;
 use ardia_state::{Action, ProfileId, TabId};
 
@@ -53,6 +54,24 @@ impl AppCoordinator {
         self.show_back(tab, true);
     }
 
+    pub(super) fn history_deletions(&self) -> u64 {
+        self.bridge.lock().webkit.history_deletions
+    }
+
+    pub(super) fn keep_page_left(
+        &self,
+        tab: &TabId,
+        moved: bool,
+        from: PageEngine,
+        url: &str,
+        deletions: u64,
+    ) {
+        let returns = can_switch_engine(url) || needs_chromium(url);
+        if moved && returns && self.history_deletions() == deletions {
+            self.keep_pages_before(tab, vec![(from, url.to_owned())]);
+        }
+    }
+
     pub(crate) fn engine_back_of(&self, tab: &TabId) -> Option<(PageEngine, String)> {
         self.bridge
             .lock()
@@ -76,10 +95,12 @@ impl AppCoordinator {
     pub(crate) fn forget_pages_deleted_by(&self, action: &Action) {
         match action {
             Action::RemoveHistory { profile, url } => {
-                self.forget_pages_before(profile, |page| page == url);
+                self.forget_pages_before(profile, |page| same_entry(page, url));
             }
             Action::RemoveHistoryPages { profile, urls } => {
-                self.forget_pages_before(profile, |page| urls.iter().any(|url| url == page));
+                self.forget_pages_before(profile, |page| {
+                    urls.iter().any(|url| same_entry(page, url))
+                });
             }
             Action::ClearHistory { profile, .. } => self.forget_pages_before(profile, |_| true),
             _ => {}
@@ -93,6 +114,7 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.webkit;
+            book.history_deletions += 1;
             book.engine_back.retain(|tab, pages| {
                 let same_history = state
                     .tab(tab.as_str())

@@ -184,6 +184,7 @@ pub struct WebKitBook {
     finding: HashMap<TabId, String>,
     pub engine_back: HashMap<TabId, Vec<(PageEngine, String)>>,
     real_can_go_back: HashMap<TabId, bool>,
+    history_deletions: u64,
     webkit_sites: HashMap<TabId, String>,
     pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
     pub(crate) committed_sites: super::site_sync::WebKitVisits,
@@ -1498,6 +1499,7 @@ impl AppCoordinator {
             self.settle_pending_move(tab);
             return;
         };
+        let deletions = self.history_deletions();
         let me = self.weak();
         let tab = tab.clone();
         self.spawn(async move {
@@ -1507,9 +1509,7 @@ impl AppCoordinator {
             };
             me.bridge.lock().webkit.moving.remove(&tab);
             me.count_site_move(&tab, &mv, moved, stopped_for_cli.get(), opened);
-            if moved && (can_switch_engine(&mv.previous) || needs_chromium(&mv.previous)) {
-                me.keep_pages_before(&tab, vec![(from, mv.previous.clone())]);
-            }
+            me.keep_page_left(&tab, moved, from, &mv.previous, deletions);
             me.settle_pending_move(&tab);
         });
     }

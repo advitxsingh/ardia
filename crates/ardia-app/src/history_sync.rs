@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ardia_engine::{EngineError, EngineResult, ServiceEvent, Services};
 use ardia_state::actions::Action;
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
+use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, same_entry};
 use ardia_state::store::ReplaceLibraryOutcome;
 use ardia_state::{BrowserState, ProfileId};
 use serde::Deserialize;
@@ -532,7 +532,9 @@ impl AppCoordinator {
             return;
         }
         for profile in &owners {
-            self.forget_pages_before(profile, |page| reload || urls.contains(page));
+            self.forget_pages_before(profile, |page| {
+                reload || urls.iter().any(|url| same_entry(page, url))
+            });
         }
         {
             let mut bridge = self.bridge.lock();
