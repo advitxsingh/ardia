@@ -1597,21 +1597,33 @@ fn the_find_bars_no_results_text_reads_on_its_tinted_bar() {
 }
 
 #[test]
-fn appearance_card_tab_bars_stay_visible_on_every_window_tint() {
-    use crate::settings::mini_window::mode_look;
+fn theme_cards_stay_visible_on_every_window_tint() {
+    use crate::primitives::theme_bridge::hsla;
+    use crate::primitives::tokens::opacity;
+    use crate::settings::mini_window::{mode_look, style_tile};
+    use crate::settings::theme_section::preview_ink;
+    use crate::theme_editor::preset_starting_theme;
+    use ardia_theme::profile_theme::ink_on;
     use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
     const VISIBLE_BAR: f32 = 1.15;
     let preset = |color, dark| Theme::preset(ardia_theme::ThemeFamily::Preset(color), dark);
-    let selected_is_tint = |dark| {
-        let tint = preset(ProfileColor::Plum, dark).window_tint[0];
-        serde_json::json!({"rowSelected": tint.to_hex()})
+    let roles_are_tint = |dark| {
+        let tint = preset(ProfileColor::Plum, dark).window_tint[0].to_hex();
+        serde_json::json!({"rowSelected": tint, "toolbarHover": tint, "popoverBorder": tint})
     };
     let file = serde_json::json!({
-        "light": selected_is_tint(false),
-        "dark": selected_is_tint(true),
+        "light": roles_are_tint(false),
+        "dark": roles_are_tint(true),
     });
     let parsed = parse_theme_file("custom.json", &file.to_string());
     assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let contrast = |fill: RgbaColor, edge: RgbaColor, rows: &[RgbaColor; 2]| {
+        rows.iter()
+            .map(|row| {
+                effective_contrast(fill, *row).max(effective_contrast(edge.over(fill), *row))
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
     let mut violations = Vec::new();
     for roles in [None, parsed.roles] {
         let source = if roles.is_some() { "file" } else { "stock" };
@@ -1635,16 +1647,50 @@ fn appearance_card_tab_bars_stay_visible_on_every_window_tint() {
                 })
             });
             for (name, theme) in presets.into_iter().chain(customs) {
-                let look = mode_look(&theme);
-                let window = hsla_to_rgba(look.window);
-                let ratio = effective_contrast(hsla_to_rgba(look.bar), window);
-                if ratio < VISIBLE_BAR {
-                    violations.push(format!("{source} {mode} {name}: bar contrast {ratio:.3}"));
-                }
-                let selected = theme.sidebar_ink().roles.row_selected;
-                if effective_contrast(selected, theme.window_tint[0]) >= VISIBLE_BAR {
-                    let own = crate::primitives::theme_bridge::hsla(selected);
-                    assert_eq!(look.bar, own, "{source} {mode} {name}");
+                let window = theme.window_tint[0].opaque();
+                let mode_card = mode_look(&theme);
+                assert_eq!(mode_card.window, hsla(window), "{source} {mode} {name}");
+                let look = Look::gallery(theme.clone(), None);
+                let inks = look.ink().theme.roles;
+                let swatch = theme.nearest.preset().map(|color| color.spec().swatch);
+                let profile = theme.custom.as_deref().cloned().unwrap_or_else(|| {
+                    preset_starting_theme(swatch.expect("a built-in color has a swatch"))
+                });
+                let shown = profile.shown(dark, LookSource::Own);
+                let rows = shown.look.look.opaque_tint(shown.dark);
+                let preview_bar = ink_on(&rows, shown.dark).with_alpha(opacity::MARKER);
+                let clear = RgbaColor::TRANSPARENT;
+                for (part, drawn, own, edge, rows) in [
+                    (
+                        "mode bar",
+                        mode_card.bar,
+                        inks.row_selected,
+                        clear,
+                        [window; 2],
+                    ),
+                    (
+                        "style tile",
+                        style_tile(&look),
+                        inks.toolbar_hover,
+                        inks.popover_border,
+                        [window; 2],
+                    ),
+                    (
+                        "preview bar",
+                        preview_ink(&shown).opacity(opacity::MARKER),
+                        preview_bar,
+                        clear,
+                        rows,
+                    ),
+                ] {
+                    let case = format!("{source} {mode} {name}: {part}");
+                    let ratio = contrast(hsla_to_rgba(drawn), edge, &rows);
+                    if ratio < VISIBLE_BAR {
+                        violations.push(format!("{case} contrast {ratio:.3}"));
+                    }
+                    if contrast(own, edge, &rows) >= VISIBLE_BAR {
+                        assert_eq!(drawn, hsla(own), "{case}");
+                    }
                 }
             }
         }

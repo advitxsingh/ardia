@@ -1,8 +1,9 @@
 mod new_tab_command_bar;
 pub use new_tab_command_bar::new_tab_command_bar;
 
-use crate::primitives::theme_bridge::{hsla, neutral_ink};
-use crate::primitives::tokens::{opacity, radius};
+use super::theme_section::fill_or_marker;
+use crate::primitives::theme_bridge::hsla;
+use crate::primitives::tokens::radius;
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, relative};
 
 use crate::look::Palette;
@@ -104,7 +105,6 @@ const LINE: f32 = 4.;
 const LIT_BORDER: f32 = 1.5;
 const LIT_ALPHA: f32 = 0x33 as f32 / 255.;
 const FAINT_ALPHA: f32 = 0x59 as f32 / 255.;
-const MIN_BAR_CONTRAST: f32 = 1.15;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
@@ -569,11 +569,9 @@ pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
 pub fn mode_look(theme: &ardia_theme::Theme) -> Look {
     let window = theme.window_tint[0].opaque();
     let selected = theme.sidebar_ink().roles.row_selected;
-    let visible = selected.over(window).contrast_ratio(window) >= MIN_BAR_CONTRAST;
-    let marker = neutral_ink(!window.is_light()).opacity(opacity::MARKER);
     Look {
         window: hsla(window),
-        bar: if visible { hsla(selected) } else { marker },
+        bar: fill_or_marker(selected, ardia_theme::RgbaColor::TRANSPARENT, window),
         page: super::theme_section::preview_page_fill(theme.dark()),
         ..Default::default()
     }
@@ -585,11 +583,17 @@ pub fn mode(theme: &ardia_theme::Theme, corners: (f32, f32)) -> AnyElement {
         .render()
 }
 
+pub fn style_tile(look: &crate::look::Look) -> Hsla {
+    let roles = &look.ink().theme.roles;
+    let window = look.theme.window_tint[0].opaque();
+    fill_or_marker(roles.toolbar_hover, roles.popover_border, window)
+}
+
 pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
     let p = &look.ink().p;
     let tint = look.profile_accent();
     let backdrop = hsla(look.theme.window_tint[0]);
-    let tile = p.toolbar_hover;
+    let tile = style_tile(look);
     let stroke = p.popover_border;
     let tiles = div()
         .flex_1()
@@ -639,10 +643,7 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
             window: backdrop,
             bar: tile,
             page: tile,
-            field: None,
-            accent: None,
-            edge: None,
-            closed: None,
+            ..Default::default()
         },
         MEDIUM,
     )
