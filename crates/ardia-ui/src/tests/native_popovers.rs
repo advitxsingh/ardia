@@ -267,24 +267,27 @@ fn both_native_popovers_follow_the_interface_style(cx: &mut TestAppContext) {
     crate::look::note_liquid_glass_available(available);
 }
 
-fn anchor_of(browser: &Browser) -> gpui::Bounds<gpui::Pixels> {
-    let latest = browser
-        .host
-        .calls()
-        .into_iter()
+fn anchors_of(browser: &Browser) -> Vec<gpui::Bounds<gpui::Pixels>> {
+    let calls = browser.host.calls().into_iter();
+    calls
         .filter_map(|call| match call {
             HostCall::ShowPopover(json) | HostCall::UpdatePopover(json) => Some(json),
             _ => None,
         })
-        .next_back()
-        .expect("a native popover");
-    let panel: serde_json::Value = serde_json::from_str(&latest).expect("json");
-    let anchor = &panel["anchor"];
-    let value = |index: usize| gpui::px(anchor[index].as_f64().expect("anchor") as f32);
-    gpui::Bounds::new(
-        gpui::point(value(0), value(1)),
-        gpui::size(value(2), value(3)),
-    )
+        .map(|json| {
+            let panel: serde_json::Value = serde_json::from_str(&json).expect("json");
+            let value =
+                |index: usize| gpui::px(panel["anchor"][index].as_f64().expect("anchor") as f32);
+            gpui::Bounds::new(
+                gpui::point(value(0), value(1)),
+                gpui::size(value(2), value(3)),
+            )
+        })
+        .collect()
+}
+
+fn anchor_of(browser: &Browser) -> gpui::Bounds<gpui::Pixels> {
+    *anchors_of(browser).last().expect("a native popover")
 }
 
 fn open_with_visible_buttons(cx: &mut TestAppContext, bar: &str, scale: f64) -> Browser {
@@ -381,6 +384,73 @@ fn an_insecure_sidebar_page_keeps_site_controls_on_the_button_that_opened_them(
         assert!(browser.bounds(cx, lock).is_none());
         assert_close(anchor_of(&browser), browser.drawn(cx, sliders));
         assert_eq!(shown(&browser).len(), 1);
+    }
+}
+
+#[gpui::test]
+fn open_site_controls_follow_their_sidebar_button_without_a_forced_window_redraw(
+    cx: &mut TestAppContext,
+) {
+    use crate::host_data::ExtensionItem;
+    use ardia_state::PageUpdate;
+    use ardia_state::settings::SettingsPatch;
+    use ardia_state::tabs::SecurityState::{Insecure, Secure};
+
+    let _clock = SteppedClock::start();
+    let pins = ["a", "b", "c"].into_iter().zip(0..);
+    let pins = pins.map(|(id, index)| ExtensionItem {
+        id: id.into(),
+        name: id.into(),
+        enabled: true,
+        pinned: true,
+        pinned_index: Some(index),
+        has_action: true,
+        ..ExtensionItem::default()
+    });
+    let browser = Browser::open_with(cx, |host| host.set_extensions(pins.collect()));
+    browser.host.set_native_popovers(true);
+    browser.patch(
+        cx,
+        SettingsPatch::new()
+            .set("addressBar", "sidebar")
+            .set("addressBarButtons", "hover"),
+    );
+    let tab = browser.new_tab(cx, "https://example.com/");
+    let settle = |cx: &mut TestAppContext| {
+        for _ in 0..30 {
+            super::ambient_frames::step(&browser, cx, super::support::FRAME);
+        }
+    };
+    settle(cx);
+    send_and_park(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
+    settle(cx);
+    let (lock, sliders) = ("field-site", "field-site-trailing");
+    let secure_sliders = browser.drawn(cx, sliders);
+    assert_close(anchor_of(&browser), secure_sliders);
+    for (security, button) in [(Insecure, lock), (Secure, sliders)] {
+        browser.host.take_calls();
+        browser.update_page(
+            cx,
+            &tab,
+            PageUpdate {
+                security: Some(security),
+                ..PageUpdate::default()
+            },
+        );
+        settle(cx);
+        let anchors = anchors_of(&browser);
+        assert!(
+            anchors
+                .iter()
+                .all(|anchor| anchor.size.width > gpui::px(1.0))
+        );
+        assert_close(anchor_of(&browser), browser.drawn(cx, button));
+        if security == Insecure {
+            assert_ne!(browser.drawn(cx, sliders), secure_sliders);
+        }
+        let renders = browser.view(cx, |view| view.root_renders());
+        settle(cx);
+        assert_eq!(browser.view(cx, |view| view.root_renders()), renders);
     }
 }
 

@@ -301,13 +301,11 @@ pub fn sidebar_site_button_bounds(window: &str, id: &str) -> Option<Bounds<Pixel
 
 pub fn sidebar_site_button_probe(c: &Chrome, id: &'static str) -> AnyElement {
     let owner = c.window.id.as_str().to_owned();
-    let tracks_open_popover = c.window.chrome.popover == Some(Popover::SiteControls)
-        && c.active
-            .is_some_and(|tab| crate::content::toolbar::insecure(tab));
+    let tracks_open_popover = c.window.chrome.popover == Some(Popover::SiteControls);
     canvas(
         move |bounds, window, _| {
             if record_sidebar_site_button(&owner, id, bounds) && tracks_open_popover {
-                window.request_animation_frame();
+                crate::window::root_wake::wake_next_frame(window);
             }
         },
         |_, _, _, _| {},

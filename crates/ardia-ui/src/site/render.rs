@@ -203,7 +203,7 @@ fn logical_anchor(button: gpui::Bounds<gpui::Pixels>) -> Rect {
     )
 }
 
-fn sidebar_site_button(c: &Chrome) -> &'static str {
+fn sidebar_site_buttons(c: &Chrome) -> [&'static str; 2] {
     use crate::window::hover_hold::{SIDEBAR_SITE_LEADING, SIDEBAR_SITE_TRAILING};
     let always =
         c.state.settings.address_bar_buttons == ardia_state::settings::AddressBarButtons::Always;
@@ -216,9 +216,9 @@ fn sidebar_site_button(c: &Chrome) -> &'static str {
             .as_ref()
             .is_some_and(|(tab, _, anchor)| anchor.in_sidebar() && c.is_active(tab));
     if shown.leading && !(pressed_trailing && shown.site_controls) {
-        SIDEBAR_SITE_LEADING
+        [SIDEBAR_SITE_LEADING, SIDEBAR_SITE_TRAILING]
     } else {
-        SIDEBAR_SITE_TRAILING
+        [SIDEBAR_SITE_TRAILING, SIDEBAR_SITE_LEADING]
     }
 }
 
@@ -229,7 +229,9 @@ pub fn native_site_anchor(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect 
     }
     let window = c.window.id.as_str();
     let measured = if c.layout.sidebar_shows_address() {
-        crate::window::hover_hold::sidebar_site_button_bounds(window, sidebar_site_button(c))
+        sidebar_site_buttons(c)
+            .into_iter()
+            .find_map(|id| crate::window::hover_hold::sidebar_site_button_bounds(window, id))
     } else {
         c.active
             .filter(|tab| c.state.split_of(tab.id.as_str()).is_none())
