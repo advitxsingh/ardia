@@ -8,6 +8,7 @@ const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const NATIVE_SOURCE = "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift";
 const ANDROID_SOURCE = "packages/phone/android/src/main/assets/ardia-browser/night-shade.js";
 const KEEP = "data-ardia-night-shade-keep";
+const BEHIND = "--ardia-night-shade-behind";
 const STYLE_ID = "ardia-night-shade";
 const WHITE = "rgb(255, 255, 255)";
 const DARK = "rgb(17, 17, 17)";
@@ -40,6 +41,15 @@ class FakeElement {
     this.rect = rectOf(0, 0, 0, 0);
     this.texts = [];
     this.marks = new Set();
+    this.look = {};
+    this.writes = 0;
+    const values = new Map();
+    const write = (change) => { this.writes += 1; change(); };
+    this.style = {
+      getPropertyValue: (name) => values.get(name) ?? "",
+      setProperty: (name, value) => write(() => values.set(name, value)),
+      removeProperty: (name) => write(() => values.delete(name)),
+    };
   }
 
   get parentElement() {
@@ -55,15 +65,26 @@ class FakeElement {
   }
 
   matches(selector) {
-    return selector.split(",").includes(this.tagName.toLowerCase());
+    return selector.split(",").some((part) => part === "*" || part === this.tagName.toLowerCase() || this.marks.has(part.slice(1, -1)));
   }
 
-  toggleAttribute(name) {
-    this.marks.add(name);
+  querySelectorAll(selector) {
+    return within(this).slice(1).filter((element) => element.matches(selector));
+  }
+
+  closest(selector) {
+    return this.matches(selector) ? this : this.parentNode?.closest(selector) ?? null;
+  }
+
+  toggleAttribute(name, on) {
+    if (this.marks.has(name) === on) return;
+    this.writes += 1;
+    if (on) this.marks.add(name);
+    else this.marks.delete(name);
   }
 
   removeAttribute(name) {
-    this.marks.delete(name);
+    this.toggleAttribute(name, false);
   }
 
   appendChild(child) {
@@ -100,12 +121,13 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     pendingAnswers: [],
     observers: [],
     watched: new Set(),
-    showPictures() {},
+    settle() {},
     listeners: { document: [], window: [] },
   };
 
   const backgroundOf = (element) => {
-    if (element !== root) return inlineBackground;
+    if (element === page.body) return inlineBackground;
+    if (element !== root) return TRANSPARENT;
     if (find(root, STYLE_ID)) return WHITE;
     return TRANSPARENT;
   };
@@ -161,7 +183,15 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
 
   class FakeIntersectionObserver {
     constructor(callback) {
-      page.showPictures = (isIntersecting = true) => callback([...page.watched].map((target) => ({ target, isIntersecting })));
+      const last = new Map();
+      page.deliver = (target) => callback([{ target, isIntersecting: true }]);
+      page.settle = () => {
+        const entries = [...page.watched].map((target) => ({ target, isIntersecting: within(root).includes(target) && target.rect.width > 0 }));
+        const changed = entries.filter(({ target, isIntersecting }) => last.get(target) !== isIntersecting);
+        for (const { target, isIntersecting } of changed) last.set(target, isIntersecting);
+        if (changed.length) callback(changed);
+      };
+      this.last = last;
     }
 
     observe(target) {
@@ -170,19 +200,25 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
 
     unobserve(target) {
       page.watched.delete(target);
+      this.last.delete(target);
     }
 
     disconnect() {
       page.watched.clear();
+      this.last.clear();
     }
   }
 
   const sandbox = {
     IntersectionObserver: FakeIntersectionObserver,
     NodeFilter: { SHOW_TEXT: 4 },
+    Element: FakeElement,
     document,
     location: { hostname: host },
-    getComputedStyle: (element) => ({ colorScheme: "", backgroundColor: backgroundOf(element), filter: "invert(1)" }),
+    getComputedStyle: (element, part) => part ? { content: "none", ...element.look[part] } : {
+      colorScheme: "", backgroundColor: backgroundOf(element), filter: "invert(1)", display: "block", position: "static", ...element.look,
+      getPropertyValue: () => element.parentNode?.closest(`[${KEEP}]`) ? "none" : "invert(1)",
+    },
     matchMedia: () => ({ matches: prefersDark, addEventListener() {} }),
     addEventListener: addListener("window"),
     MutationObserver: FakeObserver,
@@ -221,6 +257,13 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
       page.readyState = "complete";
       dispatch("window", "load", {});
     },
+    resized() {
+      dispatch("window", "resize", {});
+    },
+    changed(record) {
+      for (const observer of page.observers.filter((candidate) => candidate.active)) observer.callback([{ addedNodes: [], ...record }], observer);
+    },
+    writes: () => within(root).reduce((total, element) => total + element.writes, 0),
     pictureLoaded(target) {
       dispatch("document", "load", { target }, true);
     },
@@ -361,6 +404,7 @@ function pageWithPicture(phone, { texts, mode = "always", inlineBackground = WHI
   const box = page.body.appendChild(new FakeElement("div"));
   box.rect = rectOf(0, 0, 400, 240);
   box.texts = texts;
+  box.look = { position: "relative", backgroundColor: "rgb(10, 20, 30)" };
   const picture = box.appendChild(new FakeElement("img"));
   picture.rect = rectOf(0, 0, 400, 200);
   page.domContentLoaded();
@@ -385,21 +429,91 @@ for (const [name, phone] of Object.entries(phones)) {
     });
 
     test("text over a picture is turned back together with it, until the picture is gone", () => {
-      const { page, box } = pageWithPicture(phone, { texts: [OVER] });
-      page.showPictures();
+      const { page, box, picture } = pageWithPicture(phone, { texts: [OVER] });
+      const outsideBody = page.root.appendChild(new FakeElement("img"));
+      outsideBody.rect = picture.rect;
+      page.changed({ target: page.root, addedNodes: [outsideBody] });
+      page.settle();
       assert.deepEqual([...box.marks], [KEEP]);
       assert.equal(page.body.marks.size + page.root.marks.size, 0);
-      page.showPictures(false);
+      assert.equal(picture.style.getPropertyValue(BEHIND), "rgb(10, 20, 30)", "a see-through picture keeps the page's colour behind it");
+      picture.remove();
+      page.settle();
       assert.equal(box.marks.size, 0);
+      assert.equal(picture.style.getPropertyValue(BEHIND), "");
     });
 
     test("a box with text beside its picture, or no text at all, is left as it is", () => {
       for (const texts of [[OVER, BELOW], []]) {
         const { page, box } = pageWithPicture(phone, { texts });
         page.body.texts = [OVER];
-        page.showPictures();
+        page.settle();
         assert.equal(box.marks.size + page.body.marks.size, 0);
       }
+    });
+
+    for (const [reason, boxLook, childLook] of [
+      ["isn't painted itself", { display: "contents" }, {}],
+      ["would start holding an absolute child", { position: "static" }, { position: "absolute" }],
+      ["would start holding an absolute ::after", { position: "static", "::after": { content: '""', position: "absolute" } }, {}],
+      ["would start holding a fixed child", {}, { position: "fixed" }],
+    ]) {
+      test(`a box that ${reason} is left as it is`, () => {
+        const { page, box, picture } = pageWithPicture(phone, { texts: [OVER] });
+        Object.assign(box.look, boxLook);
+        Object.assign(picture.look, childLook);
+        page.settle();
+        assert.equal(box.marks.size, 0);
+      });
+    }
+
+    test("a marked box is checked again when its text changes or the window resizes", () => {
+      for (const happens of [(page, box) => page.changed({ target: box }), (page) => page.resized()]) {
+        const { page, box } = pageWithPicture(phone, { texts: [OVER] });
+        page.settle();
+        const writes = page.writes();
+        happens(page, box);
+        page.settle();
+        assert.equal(page.writes(), writes, "nothing changed, so nothing is written");
+        box.marks.clear();
+        happens(page, box);
+        page.settle();
+        assert.deepEqual([...box.marks], [KEEP], "a mark the page removed comes back");
+        box.texts = [BELOW];
+        happens(page, box);
+        page.settle();
+        assert.equal(box.marks.size, 0);
+      }
+    });
+
+    test("a still swapped for a picture that had already loaded keeps its box marked", () => {
+      const { page, box, picture: still } = pageWithPicture(phone, { texts: [OVER] });
+      const wrapper = box.appendChild(new FakeElement("div"));
+      wrapper.rect = box.rect;
+      wrapper.appendChild(still);
+      page.settle();
+      const next = wrapper.appendChild(new FakeElement("img"));
+      next.rect = still.rect;
+      page.changed({ target: wrapper, addedNodes: [next] });
+      page.settle();
+      still.rect = rectOf(0, 0, 0, 0);
+      page.settle();
+      assert.deepEqual([...box.marks], [KEEP]);
+    });
+
+    test("a picture removed while Night Shade is off takes its mark along, and nothing is marked while off", () => {
+      const { page, box, picture } = pageWithPicture(phone, { texts: [OVER] });
+      page.settle();
+      page.run(`window.__ardiaNightShade("disabled")`);
+      const writes = page.writes();
+      page.deliver(picture);
+      box.texts = [BELOW];
+      page.deliver(picture);
+      assert.equal(page.writes(), writes);
+      picture.remove();
+      page.run(`window.__ardiaNightShade("always")`);
+      page.settle();
+      assert.equal(box.marks.size, 0);
     });
 
     test("no picture is measured while Night Shade is off or the site is dark", () => {
@@ -413,8 +527,8 @@ for (const [name, phone] of Object.entries(phones)) {
 test("both phones shade pictures with the same code", () => {
   const shared = ({ source }) => {
     const lines = source.split("\n").map((line) => line.trim());
-    return lines.slice(lines.findIndex((line) => line.startsWith("const CSS =")), lines.findIndex((line) => line.startsWith("const watchPictures =")) + 1);
+    return lines.slice(lines.findIndex((line) => line.startsWith("const CSS =")), lines.findIndex((line) => line.startsWith("window.addEventListener(\"resize\"")) + 1);
   };
-  assert.ok(shared(phones.iPhone).length > 1);
+  assert.ok(shared(phones.iPhone).some((line) => line.startsWith("const changes = new MutationObserver(")));
   assert.deepEqual(shared(phones.iPhone), shared(phones.Android));
 });
