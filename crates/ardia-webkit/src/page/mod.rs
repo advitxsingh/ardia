@@ -13,11 +13,11 @@ pub use platform::{
     end_private_session, evaluate, exit_fullscreen, find, flush_history, focus,
     focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
     held_count, held_in_store, history_save_scheduled, history_saved_by, hold_retiring, holds,
-    is_held_in_fullscreen, is_in_fullscreen, keep_copied_history, live_tab_for, load, open,
-    open_blocked, picture, popup_decisions_waiting, profile_of, recolor_backdrop, release_retiring,
-    reload, resolve_external, retiring_tabs, retiring_view, set_history_dir, set_muted,
-    set_visible, set_zoom, shown_in_window, stop, stop_capture, stop_finding, view,
-    view_has_fullscreen_window, when_fullscreen_exits, zoom_step,
+    is_held_in_fullscreen, is_in_fullscreen, is_in_fullscreen_on_this_space, keep_copied_history,
+    live_tab_for, load, open, open_blocked, picture, popup_decisions_waiting, profile_of,
+    recolor_backdrop, release_retiring, reload, resolve_external, retiring_tabs, retiring_view,
+    set_history_dir, set_muted, set_visible, set_zoom, shown_in_window, stop, stop_capture,
+    stop_finding, view, view_has_fullscreen_window, when_fullscreen_exits, zoom_step,
 };
 
 pub static FRAUD_WARNINGS: std::sync::atomic::AtomicBool =

@@ -59,6 +59,14 @@ pub fn is_held_in_fullscreen(tab: &TabId) -> bool {
     with_page(tab, |page| fullscreen_window_of(&page.web).is_some()).unwrap_or(false)
 }
 
+pub fn is_in_fullscreen_on_this_space(tab: &TabId) -> bool {
+    with_page(tab, |page| {
+        fullscreen_window_of(&page.web)
+            .is_some_and(|window| unsafe { msg_send![&*window, isOnActiveSpace] })
+    })
+    .unwrap_or(false)
+}
+
 pub fn view_has_fullscreen_window(view: NativeViewHandle) -> bool {
     let Some(web) = (unsafe { view.0.cast::<WKWebView>().as_ref() }) else {
         return false;

@@ -89,6 +89,11 @@ pub fn is_held_in_fullscreen(tab: &TabId) -> bool {
     false
 }
 
+pub fn is_in_fullscreen_on_this_space(tab: &TabId) -> bool {
+    let _ = tab;
+    false
+}
+
 pub fn view_has_fullscreen_window(view: NativeViewHandle) -> bool {
     let _ = view;
     false

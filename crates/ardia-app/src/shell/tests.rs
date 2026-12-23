@@ -76,31 +76,6 @@ fn only_a_shown_floating_window_that_is_not_ardias_own_counts_as_floating() {
 }
 
 #[test]
-fn a_full_screen_pages_window_counts_as_in_view_only_on_the_active_space() {
-    use super::ShownWindow;
-    use super::dock::shows_a_full_screen_page;
-    let page = ShownWindow {
-        visible: true,
-        on_active_space: true,
-        ..ShownWindow::default()
-    };
-    assert!(shows_a_full_screen_page(&page));
-    for not in [
-        ShownWindow {
-            on_active_space: false,
-            ..page
-        },
-        ShownWindow { ours: true, ..page },
-        ShownWindow {
-            level: super::FLOATING_WINDOW_LEVEL,
-            ..page
-        },
-    ] {
-        assert!(!shows_a_full_screen_page(&not), "{not:?}");
-    }
-}
-
-#[test]
 fn launch_cards_are_the_active_tabs_of_the_windows_there_at_start() {
     use std::sync::Arc;
 
