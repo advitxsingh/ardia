@@ -1428,11 +1428,26 @@ if (ARGS.includes("--expired")) {
       "ArdiaUI/Sources/ArdiaSystem/Share/ShareRecentsStore.swift",
       "ArdiaUI/Sources/ArdiaSystem/Spotlight/SpotlightFingerprints.swift",
     ].map((path) => `apps/iphone/${path}`));
-    const writes = (text) => /@AppStorage\b|[dD]efaults\b[^\n]*\.setValue\(|\.set\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\bforKey:/.test(text);
+    const ownArguments = (code, start) => {
+      let own = "";
+      for (let at = start, depth = 1; at < code.length && depth; at++) {
+        if (code[at] === ")") depth--;
+        if (depth === 1) own += code[at];
+        if (code[at] === "(") depth++;
+      }
+      return own;
+    };
+    const writes = (text) => {
+      const { code } = scanFile(text, "swift");
+      return /@AppStorage\b|[dD]efaults\b(?:\([^()]*\))?(?:\s*[?!]?\.\w+)*?\s*[?!]?\.setValue\(/.test(code) || [...code.matchAll(/\.set\(/g)].some((call) => /\bforKey:/.test(ownArguments(code, call.index + call[0].length)));
+    };
     for (const text of [
       "UserDefaults.standard.set(isOn, forKey: Self.onKey)",
       "defaults.set(\n  Double(max(a, 1)),\n  forKey: key)",
       "UserDefaults.standard.setValue(true, forKey: key)",
+      "UserDefaults.standard\n  .setValue(true, forKey: key)",
+      "UserDefaults(suiteName: suite)?.setValue(true, forKey: key)",
+      "store.set(transform(clamp(value())), forKey: key)",
       '@AppStorage("reader.step") private var step = 1',
     ]) assert.ok(writes(text), text);
     for (const text of [
@@ -1440,6 +1455,10 @@ if (ARGS.includes("--expired")) {
       "settings.set(key: .talkToMe, value: .bool(true))",
       "defaults.removeObject(forKey: key)",
       'setValue(1, forKey: "viewScale")',
+      "offset.set(defaults.double(forKey: key))",
+      "let on = defaults.bool(forKey: key)\nview.setValue(on, forKey: name)",
+      "// Use LiveSettings instead of @AppStorage.\nstruct Empty {}",
+      'let tip = "UserDefaults.standard.set(true, forKey: key)"',
     ]) assert.ok(!writes(text), text);
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/iphone/*.swift"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && !path.includes("/Tests/") && existsSync(REPO + path));
     assert.ok(files.length > 100);
