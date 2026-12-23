@@ -710,8 +710,9 @@ class AndroidSync(
             stateFlow.update { it.copy(pending = cycle.pending) }
             val pairing = stateFlow.value.pairing
             if (cycle.chainSeen && pairing != null && !pairing.chainSeen) {
-                val updated = pairing.copy(chainSeen = true)
-                if (io { pairingStore.save(updated) }) stateFlow.update { it.copy(pairing = updated) }
+                if (io { pairingStore.markChainSeen(pairing) }) {
+                    stateFlow.update { if (it.pairing == pairing) it.copy(pairing = pairing.copy(chainSeen = true)) else it }
+                }
             }
             cycle.snapshot?.let { showView(it.view, it.syncedAtMs) }
             when (cycle.status) {

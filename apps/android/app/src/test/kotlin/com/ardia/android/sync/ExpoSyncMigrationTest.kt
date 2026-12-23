@@ -329,6 +329,25 @@ class ExpoSyncMigrationTest {
     }
 
     @Test
+    fun markingTheChainSeenKeepsWhatWasSavedSinceTheCycleReadThePairing() {
+        val pairings = SyncPairingStore(native)
+        val read = SyncPairing(deviceId, "Pixel 9", tree, "Ardia Sync", "Ardia Sync", "x")
+        val renamed = read.copy(deviceName = "Shelf phone")
+        assertTrue(pairings.save(renamed))
+        assertTrue(pairings.markChainSeen(read))
+        assertEquals(renamed.copy(chainSeen = true), pairings.load().pairing)
+
+        val moved = read.at(SyncLocation.Folder(SyncFolderPlace("$tree%2Fother", null, "other")))
+        assertTrue(pairings.save(moved))
+        assertFalse(pairings.markChainSeen(read))
+        assertEquals(moved, pairings.load().pairing)
+
+        assertTrue(pairings.remove())
+        assertFalse(pairings.markChainSeen(read))
+        assertFalse(pairings.file.exists())
+    }
+
+    @Test
     fun choosingTheSameFolderAgainKeepsTheExpoIdentity() {
         val pairing = SyncPairing(deviceId, "Pixel 9", tree, "Ardia Sync", "Ardia Sync", ExpoSyncMigration.expoTreeIdentity(tree, "Ardia Sync"))
         val same = pairing.at(SyncLocation.Folder(SyncFolderPlace(tree, "Ardia Sync", "Ardia Sync")))
