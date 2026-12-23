@@ -1440,7 +1440,7 @@ if (ARGS.includes("--expired")) {
     const writes = (text) => {
       const { code } = scanFile(text, "swift");
       let calls = code;
-      for (let before = ""; before !== calls; ) [before, calls] = [calls, calls.replace(/\([^()]+\)/g, "()")];
+      for (let before = ""; before !== calls; ) [before, calls] = [calls, calls.replace(/\((?:[^()]|\(\))+\)/g, "()")];
       return /@AppStorage\b|[dD]efaults\b(?:\(\))?(?:\s*[?!]?\.\w+(?:\(\))?)*?\s*[?!]?\.setValue\(/.test(calls) || [...code.matchAll(/\.set\(/g)].some((call) => /\bforKey:/.test(ownArguments(code, call.index + call[0].length)));
     };
     for (const text of [
