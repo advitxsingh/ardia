@@ -2988,6 +2988,24 @@ fn popups_window_focus_and_extension_install_prompts() {
     insert(app_page, "foreground_tab");
     insert(listed_page, "foreground_tab");
     assert_eq!(shown(true), 0, "a later tab from a listed page");
+    insert(app_page, "foreground_tab");
+    insert(listed_page, "popup_window");
+    assert_eq!(shown(true), 0, "a popup window opened after the app's link");
+    for by_open_in_app in [true, false] {
+        let tab = h.open(&main, "https://installed.example/");
+        let page = h.live(&tab);
+        if by_open_in_app {
+            h.app.run_command("openInApp", None).unwrap();
+        }
+        h.engine.emit(EngineEvent::TabRemoved {
+            window: ew,
+            tab: page,
+        });
+        h.pump();
+        assert_eq!(h.app.engine_tab(&tab).is_none(), by_open_in_app);
+        insert(page, "foreground_tab");
+        assert_eq!(shown(true), 1, "a tab that moved to an app window");
+    }
     let closed = insert(app_page, "foreground_tab");
     h.engine.emit(EngineEvent::TabWillClose { tab: closed });
     h.pump();

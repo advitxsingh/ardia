@@ -1,15 +1,53 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use ardia_engine::{EngineTabId, EngineWindowId};
-use ardia_state::WindowId;
+use ardia_engine::{EngineEvent, EngineTabId, EngineWindowId};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::screen_share::ENGINE_OPENED_POPUP;
 
 const SHOW_WAIT: Duration = Duration::from_secs(2);
 
 impl AppCoordinator {
-    pub(super) fn on_show_requested(&self, window: EngineWindowId, active: bool) {
-        let Some(window) = self.state_window(window) else {
+    pub(super) fn track_strips(&self, event: &EngineEvent) {
+        match event {
+            EngineEvent::TabInserted {
+                window,
+                tab,
+                opener,
+                disposition,
+            } => {
+                let known = {
+                    let mut bridge = self.bridge.lock();
+                    bridge.app_links_unshown.remove(window);
+                    if disposition != ENGINE_OPENED_POPUP {
+                        bridge.strip_tabs.insert(*tab, *window);
+                    }
+                    bridge.tabs.by_right(tab).is_some()
+                };
+                if !known
+                    && disposition == "foreground_tab"
+                    && opener.is_some_and(|opener| self.is_installed_app_page(opener))
+                {
+                    let link = (*tab, self.clock_now());
+                    self.bridge.lock().app_links_unshown.insert(*window, link);
+                }
+            }
+            EngineEvent::TabRemoved { tab, .. } | EngineEvent::TabWillClose { tab } => {
+                let mut bridge = self.bridge.lock();
+                bridge.strip_tabs.remove(tab);
+                bridge.app_links_unshown.retain(|_, (link, _)| *link != *tab);
+            }
+            EngineEvent::WindowClosed { window } => {
+                let mut bridge = self.bridge.lock();
+                bridge.strip_tabs.retain(|_, home| *home != *window);
+                bridge.app_links_unshown.remove(window);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn on_show_requested(&self, engine_window: EngineWindowId, active: bool) {
+        let Some(window) = self.state_window(engine_window) else {
             return;
         };
         let now = self.clock_now();
@@ -17,7 +55,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             let app_link = bridge
                 .app_links_unshown
-                .remove(&window)
+                .remove(&engine_window)
                 .is_some_and(|(_, at)| now.saturating_duration_since(at) <= SHOW_WAIT);
             bridge.engine_made_unshown.remove(&window) || app_link
         };
@@ -28,33 +66,12 @@ impl AppCoordinator {
         }
     }
 
-    pub(super) fn note_app_link(
-        &self,
-        window: WindowId,
-        tab: EngineTabId,
-        opener: Option<EngineTabId>,
-        disposition: &str,
-        now: Instant,
-    ) {
-        if disposition == "foreground_tab"
-            && opener.is_some_and(|opener| self.is_installed_app_page(opener))
-        {
-            self.bridge
-                .lock()
-                .app_links_unshown
-                .insert(window, (tab, now));
-        }
-    }
-
     fn is_installed_app_page(&self, tab: EngineTabId) -> bool {
         let in_ardia = {
             let bridge = self.bridge.lock();
-            bridge.tabs.by_right(&tab).is_some()
-                || bridge.closing_tabs.contains(&tab)
-                || bridge.pending_links.contains_key(&tab)
+            bridge.strip_tabs.contains_key(&tab)
                 || bridge.popup_tabs.contains_key(&tab)
                 || bridge.share.is_popup(tab)
-                || bridge.hidden.holds_tab(tab)
         };
         !in_ardia
             && self

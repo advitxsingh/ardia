@@ -522,6 +522,7 @@ impl AppCoordinator {
             self.note_page_overlay(&event);
             self.note_media_event(&event);
             self.note_share_event(&event);
+            self.track_strips(&event);
             self.note_translate_event(&event);
             self.note_blocker_event(&event);
             self.shelve_blocked_link_peek(&event);
@@ -1963,7 +1964,6 @@ impl AppCoordinator {
             log::debug!("{tab} arrived in {window}, which has no Ardia window");
             return;
         };
-        self.bridge.lock().app_links_unshown.remove(&state_window);
         if let Some(known) = self.state_tab(tab) {
             let state = self.store.snapshot();
             let needs_slot = {
@@ -2149,7 +2149,6 @@ impl AppCoordinator {
         let profile = info.profile;
         self.bind_listed_tab(&state_tab, tab, &state_window, info);
         self.warm_spare_renderer_after_insert(profile);
-        self.note_app_link(state_window, tab, opener, disposition, now);
     }
 
     fn opens_popup_window(
@@ -2735,7 +2734,6 @@ impl AppCoordinator {
             if let Some(gone) = state_window.as_ref() {
                 bridge.app_windows.remove(gone);
                 bridge.engine_made_unshown.remove(gone);
-                bridge.app_links_unshown.remove(gone);
                 bridge.engine_made.remove(gone);
                 bridge.engine_popups.remove(gone);
             }
