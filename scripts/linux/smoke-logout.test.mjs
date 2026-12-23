@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { browserProcess, noBrowserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
 
 const URL_OPENED = "http://127.0.0.1:1/logout";
 
@@ -13,7 +13,7 @@ function folder(t) {
   return dir;
 }
 
-function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = false } = {}) {
+function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = false, main = () => 42, noneLeft = () => {} } = {}) {
   const session = join(dataDir, "session.json");
   writeFileSync(session, "{}");
   let gone = false;
@@ -27,7 +27,7 @@ function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = fal
       opened.push(url);
       if (opened.length <= savedEarly) writeFileSync(session, opened.join(" "));
     },
-    main: () => 42,
+    main,
     kill: (pid, signal) => {
       signals.push([pid, signal]);
       if (saves) writeFileSync(session, opened.join(" "));
@@ -35,6 +35,7 @@ function logout(dataDir, { saves = true, savedEarly = 0, ends = true, open = fal
       gone = ends;
     },
     exited: () => gone,
+    noneLeft,
     results,
     limitMs: 100,
   });
@@ -66,20 +67,104 @@ test("a slow machine that saves a tab before the signal gets another tab, and ne
   assert.match(all.results.join("\n"), /each saved before the signal/);
 });
 
-test("the signal goes to the one main process, never to a page or the launcher", (t) => {
-  const dir = folder(t);
-  const browser = join(dir, "chrome");
-  const shell = join(dir, "bash");
+function processes(t) {
+  const procRoot = folder(t);
+  const browser = join(procRoot, "ardia");
+  const shell = join(procRoot, "bash");
   for (const file of [browser, shell]) writeFileSync(file, "");
-  const process = (pid, exe, cmdline) => {
-    mkdirSync(join(dir, String(pid)));
-    symlinkSync(exe, join(dir, String(pid), "exe"));
-    writeFileSync(join(dir, String(pid), "cmdline"), cmdline);
+  writeFileSync(join(procRoot, "uptime"), "100.00 50.00\n");
+  const add = (pid, ppid, exe, cmdline, started = 9_950) => {
+    mkdirSync(join(procRoot, String(pid)));
+    symlinkSync(exe, join(procRoot, String(pid), "exe"));
+    writeFileSync(join(procRoot, String(pid), "cmdline"), cmdline);
+    writeFileSync(join(procRoot, String(pid), "stat"), `${pid} (a (b) c) S ${ppid} ${"0 ".repeat(17)}${started} 0\n`);
   };
-  process(10, shell, "bash\0ardia\0");
-  process(11, browser, "chrome\0--no-onboarding\0");
-  process(12, browser, "chrome\0--type=renderer\0");
-  const find = (pids) => browserProcess({ pids, browser, procRoot: dir });
-  assert.equal(find([10, 11, 12, 13]), 11);
-  assert.throws(() => find([10, 12]), /0 main processes/);
+  add(10, 1, shell, "bash\0ardia\0");
+  const results = [];
+  let time = 0;
+  let waits = 0;
+  const lookWith = (look) => (onWait = () => {}) => look({
+    browser,
+    results,
+    procRoot,
+    now: () => time,
+    wait: async (ms) => {
+      time += ms;
+      waits += 1;
+      onWait(waits);
+    },
+  });
+  const end = (pid) => rmSync(join(procRoot, String(pid)), { recursive: true });
+  return { add, browser, end, find: lookWith(browserProcess), findNone: lookWith(noBrowserProcess), now: () => time, results, waits: () => waits };
+}
+
+test("the signal goes to the one main process, never to a child whose command line Chromium rewrote with spaces", async (t) => {
+  const { add, browser, find, results, waits } = processes(t);
+  add(11, 10, browser, "ardia\0--no-onboarding\0");
+  add(12, 11, browser, "ardia\0--type=zygote\0");
+  add(13, 12, browser, "/lib/ardia/ardia --type=renderer --lang=en\0\0\0");
+  assert.equal(await find(), 11);
+  assert.equal(waits(), 0);
+  assert.deepEqual(results, []);
+});
+
+test("a helper that still looks like Ardia before it starts its own program is waited for and named", async (t) => {
+  const { add, browser, end, find, results } = processes(t);
+  add(11, 10, browser, "ardia\0--no-onboarding\0", 5_000);
+  add(14, 11, browser, "ardia\0--no-onboarding\0");
+  assert.equal(await find((waits) => waits === 3 && end(14)), 11);
+  assert.equal(results.length, 1);
+  assert.match(results[0], /^INFO  logout: .* gone within 60 ms: pid 14, 500 ms old, runs "ardia --no-onboarding", started by pid 11 "ardia --no-onboarding"$/);
+});
+
+test("a second Ardia that stays fails the logout and is described, and so does a missing one", async (t) => {
+  const { add, browser, end, find } = processes(t);
+  add(11, 10, browser, "ardia\0--no-onboarding\0", 5_000);
+  add(15, 10, browser, "ardia\0--headless=new\0");
+  await assert.rejects(find(), /2 main processes still run .* after 2000 ms, not 1; pid 11, 50000 ms old, .*; pid 15, 500 ms old, runs "ardia --headless=new", started by pid 10 "bash ardia"/);
+  for (const pid of [11, 15]) end(pid);
+  await assert.rejects(find(), /0 main processes still run/);
+});
+
+test("a second Ardia that starts after the first look and outlives the first fails the logout and is described, even when the tab is lost too", async (t) => {
+  const { add, browser, end, find, findNone } = processes(t);
+  add(11, 10, browser, "ardia\0--no-onboarding\0", 5_000);
+  const main = async () => {
+    const pid = await find();
+    add(15, 10, browser, "ardia\0--headless=new\0");
+    return pid;
+  };
+  const noneLeft = () => {
+    end(11);
+    return findNone();
+  };
+  await assert.rejects(logout(folder(t), { saves: false, main, noneLeft }).run, /1 main processes still run .* after 2000 ms, not 0; pid 15, 500 ms old, runs "ardia --headless=new", started by pid 10 "bash ardia"$/);
+});
+
+test("a child that is still ending after Ardia is waited for and named, and the wait isn't counted as Ardia's", async (t) => {
+  const { add, browser, end, findNone, now, results } = processes(t);
+  t.mock.method(Date, "now", now);
+  add(12, 1, browser, "");
+  const ended = logout(folder(t), { noneLeft: () => findNone((waits) => waits === 3 && end(12)) });
+  await ended.run;
+  assert.equal(results.length, 1);
+  assert.match(results[0], /^INFO  logout: .* gone within 60 ms: pid 12, 500 ms old, /);
+  assert.match(ended.results.join("\n"), /^PASS  logout.* Ardia gone after 0 ms$/);
+});
+
+test("the main process is found before the tab opens, so waiting for it can't give the tab time to be saved", async (t) => {
+  const order = [];
+  const dataDir = folder(t);
+  writeFileSync(join(dataDir, "session.json"), "{}");
+  await verifyLogoutSaves({
+    dataDir,
+    url: URL_OPENED,
+    main: async () => order.push("main") && 42,
+    openTab: async (url) => order.push("tab") && writeFileSync(join(dataDir, "session.json"), url),
+    kill: () => order.push("kill"),
+    exited: () => true,
+    noneLeft: () => {},
+    results: [],
+  });
+  assert.deepEqual([order[0], order[1], order.at(-1)], ["main", "tab", "kill"]);
 });
