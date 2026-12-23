@@ -442,7 +442,6 @@ public final class SyncCoordinator {
     let local = await LocalBrowsingBuilder.build(client: client, deviceName: deviceName, fetchedDue: due)
     do {
       let cycle = try await session.cycle(local, deadline: deadline)
-      guard !isStopping, self.session === session else { return }
       fetchedDue = cycle.visitsDue
       pending = cycle.pending
       if cycle.chainSeen, var pairing, !pairing.chainSeen {
@@ -587,7 +586,6 @@ public final class SyncCoordinator {
 
   func legacyInboxAllowsSync() async -> Bool {
     let allowed = await replayLegacyInbox()
-    guard !Task.isCancelled else { return false }
     isHeldByLegacyInbox = !allowed
     guard !allowed else { return true }
     Self.log.info("sync.legacy-inbox.held")
