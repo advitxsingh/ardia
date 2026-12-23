@@ -95,7 +95,7 @@ fn app_icon_selection_keeps_labels_still_and_the_check_clear(cx: &mut TestAppCon
     });
     handle
         .update(cx, |view, _, cx| {
-            view.refresh_system();
+            view.refresh_system(cx);
             view.go_to(Pane::Appearance, cx);
         })
         .expect("settings window");
