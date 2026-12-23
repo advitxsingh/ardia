@@ -1993,7 +1993,7 @@ mod tests {
     fn type_into_the_prompt(
         browser: &crate::tests::support::Browser,
         cx: &mut gpui::TestAppContext,
-        key: &str,
+        key: &'static str,
         with_the_window: bool,
     ) {
         let key = gpui::Keystroke::parse(key).expect("a key");
@@ -2167,7 +2167,9 @@ mod tests {
         for _ in 0..2 {
             let (roots, cards) = renders(cx, probe);
             probe
-                .update(cx, |probe, _, cx| cx.notify(probe.card.entity_id()))
+                .update(cx, |probe, _, cx| {
+                    probe.card.update(cx, |_, cx| cx.notify())
+                })
                 .expect("the probe is open");
             cx.run_until_parked();
             assert_eq!(
