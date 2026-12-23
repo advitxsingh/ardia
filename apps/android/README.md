@@ -86,6 +86,11 @@ after a call is over, because WebView doesn't report when a page stops capturing
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
 
+## Saved tabs
+
+A reload that lands on another address, or a page or link that only changes the `#fragment`, updates the saved tab but not
+History (#15225).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.

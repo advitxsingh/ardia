@@ -1234,12 +1234,13 @@ internal class WebViewPage(
             ((isReload || kind == VisitKind.Restored) && moved) || BrowserUrl.withoutFragment(it.first) == BrowserUrl.withoutFragment(url)
         }?.second
         unvisited = null
-        if (isReload && retried == null) return
+        val unlisted = if (moved) VisitKind.Restored else VisitKind.SameDocument.takeIf { url != previous }
         val visit = when {
+            retried == null && isReload -> unlisted
             kind != null && kind != VisitKind.Restored -> kind
             retried != null -> retried
             kind != null -> kind
-            previous != null && BrowserUrl.withoutFragment(previous) == BrowserUrl.withoutFragment(url) -> null
+            !moved -> unlisted
             previous != null && sinceLastCommit < CLIENT_REDIRECT_WINDOW_MILLIS -> VisitKind.Redirect
             else -> VisitKind.Link
         }

@@ -30,6 +30,8 @@ class WebViewPageFailedVisitTest {
         override fun reload() = Unit
     }
 
+    private data class Commit(val url: String, val isReload: Boolean, val pending: VisitKind?)
+
     @Before
     fun setUp() {
         val context: Context = RuntimeEnvironment.getApplication()
@@ -277,5 +279,35 @@ class WebViewPageFailedVisitTest {
         page.historyUpdated(webView, "https://example.com/", false)
         page.pageFinished(webView, "https://example.com/")
         assertEquals(listOf("https://example.com/" to VisitKind.Typed), visited)
+    }
+
+    @Test
+    fun everyMoveIsReportedAndReloadsAndFragmentsAreNotNewVisits() = runTest(UnconfinedTestDispatcher()) {
+        val article = "https://example.com/article"
+        val commits = listOf(article, "$article#notes", "https://example.com/other").flatMap { url ->
+            listOf(Commit(url, false, null), Commit(url, false, VisitKind.BackForward), Commit(url, true, null), Commit(url, true, VisitKind.BackForward))
+        }
+        val pendingVisit = WebViewPage::class.java.getDeclaredField("pendingVisit").apply { isAccessible = true }
+        val visited = visits(backgroundScope)
+        fun commit(next: Commit) {
+            pendingVisit.set(page, next.pending)
+            webView.shownUrl = next.url
+            page.historyUpdated(webView, next.url, next.isReload)
+        }
+        for (first in commits) for (second in commits) {
+            commit(first)
+            assertEquals("$first", first.url, visited.last().first)
+            val reported = visited.size
+            commit(second)
+            val samePage = BrowserUrl.withoutFragment(first.url) == BrowserUrl.withoutFragment(second.url)
+            val expected = when {
+                second.pending != null && !second.isReload -> second.pending
+                first.url == second.url -> null
+                samePage -> VisitKind.SameDocument
+                second.isReload -> VisitKind.Restored
+                else -> VisitKind.Redirect
+            }
+            assertEquals("$first then $second", listOfNotNull(expected).map { second.url to it }, visited.drop(reported))
+        }
     }
 }

@@ -1088,9 +1088,9 @@ class Browser(
 
     private fun transitionOf(kind: VisitKind): Transition = when (kind) {
         VisitKind.Typed -> Transition.TYPED
-        VisitKind.Link, VisitKind.SameDocument -> Transition.LINK
+        VisitKind.Link -> Transition.LINK
         VisitKind.BackForward -> Transition.BACK_FORWARD
-        VisitKind.Restored -> Transition.RESTORED
+        VisitKind.Restored, VisitKind.SameDocument -> Transition.RESTORED
         VisitKind.Redirect -> Transition.OTHER
     }
 
