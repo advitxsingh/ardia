@@ -1,0 +1,82 @@
+--- a/chrome/browser/lifetime/browser_shutdown.cc
++++ b/chrome/browser/lifetime/browser_shutdown.cc
+@@ -82,6 +82,8 @@
+ #include "content/public/browser/profiling_utils.h"
+ #endif
+ 
++extern bool g_ardia_quit_started;
++
+ namespace browser_shutdown {
+ namespace {
+ 
+@@ -214,6 +216,7 @@ void OnShutdownStarting(ShutdownType type) {
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+   g_shutdown_type = type;
++  g_ardia_quit_started = true;
+   // For now, we're only counting the number of renderer processes
+   // since we can't safely count the number of plugin processes from this
+   // thread, and we'd really like to avoid anything which might add further
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.cc
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.cc
+@@ -77,10 +77,14 @@ using extension_web_request_api_helpers::ExtraInfoSpec;
+ 
+ using DNRRequestAction = extensions::declarative_net_request::RequestAction;
+ 
++bool g_ardia_quit_started = false;
++
+ namespace extensions {
+ 
+ namespace {
+ 
++constexpr char kBlockersLostAtQuit[] = "blockersLostAtQuit";
++
+ namespace activity_log = web_request_activity_log_constants;
+ namespace declarative_keys = declarative_webrequest_constants;
+ namespace helpers = extension_web_request_api_helpers;
+@@ -979,6 +983,15 @@ int WebRequestEventRouter::OnBeforeRequest(
+     NotifyPageLoad();
+   }
+ 
++  int lost_blocker_options = 0;
++  if (g_ardia_quit_started &&
++      request->method == net::HttpRequestHeaders::kGetMethod &&
++      !GetMatchingListeners(browser_context, kBlockersLostAtQuit, request,
++                            &lost_blocker_options)
++           .empty()) {
++    return net::ERR_BLOCKED_BY_CLIENT;
++  }
++
+   bool has_listener = false;
+   for (const auto& kv :
+        data_[GetBrowserContextID(browser_context)].active_listeners) {
+@@ -2160,6 +2173,17 @@ void WebRequestEventRouter::OnTargetCannotDispatch(
+     return;
+   }
+ 
++  if (g_ardia_quit_started &&
++      event_name == web_request::OnBeforeRequest::kEventName &&
++      blocked_request->request->method ==
++          net::HttpRequestHeaders::kGetMethod &&
++      blocked_request->pending_targets.contains(dispatch_key)) {
++    helpers::EventResponseDelta refusal(dispatch_key.extension_id,
++                                        base::Time());
++    refusal.cancel = true;
++    blocked_request->response_deltas.push_back(std::move(refusal));
++  }
++
+   ResolvePendingTarget(*blocked_request, dispatch_key, event_name, request_id);
+ }
+ 
+@@ -2655,6 +2679,11 @@ void WebRequestEventRouter::UpdateActiveListener(
+       // `RemoveLazyListener`.
+       DCHECK_EQ(service_worker_version_id,
+                 blink::mojom::kInvalidServiceWorkerVersionId);
++      if (g_ardia_quit_started && listener->IsBlocking() &&
++          event_name == web_request::OnBeforeRequest::kEventName) {
++        data.inactive_listeners[kBlockersLostAtQuit].push_back(
++            std::move(listener));
++      }
+     }
+   }
+ }

@@ -9,7 +9,7 @@ CORE = REPO / 'engine/ardiacore/src/ardia/core'
 DESKTOP = REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc'
 WINDOWS = REPO / 'scripts/windows/engine/src/ardia/win/private_sessions.cc'
 PATCH = REPO / 'engine/patches/chromium-private-profile-browser-lifetime.patch'
-QUIT_PATCH = REPO / 'engine/patches/chromium-quit-keeps-extension-filtering.patch'
+QUIT_PATCH = REPO / 'engine/patches/chromium-quit-refuses-unanswered-requests.patch'
 COMPILER = shutil.which('clang++') or shutil.which('g++')
 
 
@@ -526,79 +526,92 @@ int main() {
             subprocess.run([str(binary)], check=True)
 
     @unittest.skipUnless(COMPILER, 'requires a C++ compiler')
-    def test_extensions_filter_until_their_profile_closes(self):
+    def test_quit_refuses_only_gets_a_lost_blocker_cannot_answer(self):
         patch = after_patch(QUIT_PATCH)
         source = '\n'.join([
             r"""
 #include <cassert>
+#include <list>
 #include <map>
+#include <memory>
 #include <set>
-namespace extensions { struct ProcessMap; }
-struct Context {
-  extensions::ProcessMap* map = nullptr;
-  bool closing = false;
-  bool ShutdownStarted() const { return closing; }
-};
-namespace extensions {
-struct ProcessMap {
-  std::set<int> ids;
-  static ProcessMap* Get(Context* context) { return context->map; }
-  bool Contains(int id) const { return ids.contains(id); }
+#include <string>
+#include <vector>
+bool g_ardia_quit_started = false;
+constexpr char kBlockersLostAtQuit[] = "lost";
+namespace net { struct HttpRequestHeaders { static constexpr char kGetMethod[] = "GET"; }; }
+namespace base { struct Time {}; }
+namespace web_request::OnBeforeRequest { constexpr char kEventName[] = "before"; }
+namespace helpers {
+struct EventResponseDelta {
+  EventResponseDelta(std::string, base::Time) {}
+  bool cancel = false;
 };
 }
-struct Host {
-  Context* context;
-  int id;
-  bool ended = false;
-  Context* GetBrowserContext() { return context; }
-  int GetID() { return id; }
-  void FastShutdownIfPossible() { ended = true; }
-};
-bool ends_early(Context* context, int id) {
-  Host host{context, id};
-  for (Host* rph : {&host}) {
-""",
-            section(patch, '      const auto* process_map', '      rph->FastShutdownIfPossible('),
-            r"""
-    rph->FastShutdownIfPossible();
-  }
-  return host.ended;
+struct Info { std::string method; };
+struct Listener { bool blocking; bool IsBlocking() const { return blocking; } };
+struct Data { std::map<std::string, std::vector<std::unique_ptr<Listener>>> inactive_listeners; } data;
+std::vector<Listener*> GetMatchingListeners(int, const std::string& key, const Info*, int*) {
+  std::vector<Listener*> found;
+  for (auto& listener : data.inactive_listeners[key]) found.push_back(listener.get());
+  return found;
 }
-struct BlockedRequest { Context* browser_context; };
-struct Router {
-  Context* browser_context_;
-  std::map<int, BlockedRequest> blocked;
-  bool sent = false;
-  void ClearBlockedRequest(int id) { blocked.erase(id); }
-  void LastSourceGone(int request_id) {
-    BlockedRequest* blocked_request = &blocked.at(request_id);
+void start_quit() {
+  [[maybe_unused]] int type = 0, g_shutdown_type;
 """,
-            section(patch, '    if (browser_context_->ShutdownStarted()', '    ExecuteDeltas('),
+            section(patch, '  g_shutdown_type = type;', '  // For now'),
             r"""
-    blocked.erase(request_id);
-    sent = true;
-  }
+}
+void lose_listener(bool blocking, std::string event_name = "before") {
+  auto listener = std::make_unique<Listener>(blocking);
+""",
+            section(patch, '      if (g_ardia_quit_started && listener->IsBlocking()', '    }\n  }\n}'),
+            r"""
+}
+bool new_request_passes(std::string method) {
+  const int browser_context = 0;
+  const Info value{method}, *request = &value;
+""",
+            section(patch, '  int lost_blocker_options', '  bool has_listener'),
+            r"""
+  return true;
+}
+struct Key {
+  std::string extension_id;
+  auto operator<=>(const Key&) const = default;
 };
-bool sends(bool regular_closing, bool private_closing, bool from_private) {
-  Context regular{nullptr, regular_closing}, incognito{nullptr, private_closing};
-  Router router{&regular, {{1, {from_private ? &incognito : &regular}}}};
-  router.LastSourceGone(1);
-  assert(router.blocked.empty());
-  return router.sent;
+struct BlockedRequest {
+  const Info* request;
+  std::set<Key> pending_targets;
+  std::list<helpers::EventResponseDelta> response_deltas;
+};
+bool waiting_request_passes(std::string method, std::string event_name = "before", bool answered = false) {
+  const Info value{method};
+  const Key dispatch_key{"ublock"};
+  BlockedRequest blocked{&value, {}, {}}, *blocked_request = &blocked;
+  if (!answered) blocked.pending_targets.insert(dispatch_key);
+""",
+            section(patch, '  if (g_ardia_quit_started &&\n      event_name', '  ResolvePendingTarget('),
+            r"""
+  return blocked.response_deltas.empty() || !blocked.response_deltas.front().cancel;
 }
 int main() {
-  extensions::ProcessMap map{{7}};
-  Context with_extensions{&map}, without_extensions;
-  assert(!ends_early(&with_extensions, 7));
-  assert(ends_early(&with_extensions, 8));
-  assert(ends_early(&without_extensions, 7));
-  assert(sends(false, false, false) && sends(false, false, true));
-  assert(sends(false, true, false) && !sends(false, true, true));
-  assert(!sends(true, false, false) && !sends(true, false, true));
+  lose_listener(true);
+  assert(new_request_passes("GET") && waiting_request_passes("GET"));
+  start_quit();
+  lose_listener(false);
+  lose_listener(true, "headers");
+  assert(new_request_passes("GET"));
+  lose_listener(true);
+  assert(!new_request_passes("GET") && !waiting_request_passes("GET"));
+  for (const char* method : {"POST", "OPTIONS"}) {
+    assert(new_request_passes(method) && waiting_request_passes(method));
+  }
+  assert(waiting_request_passes("GET", "headers") && waiting_request_passes("GET", "before", true));
 }
 """,
-        ])
-        with tempfile.TemporaryDirectory(prefix='ardia-quit-filtering-') as scratch:
+        ]).replace('return net::ERR_BLOCKED_BY_CLIENT;', 'return false;')
+        with tempfile.TemporaryDirectory(prefix='ardia-quit-requests-') as scratch:
             cpp, binary = Path(scratch, 'quit.cc'), Path(scratch, 'quit')
             cpp.write_text(source)
             subprocess.run([COMPILER, '-std=c++20', str(cpp), '-o', str(binary)], check=True)
