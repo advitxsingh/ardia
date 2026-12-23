@@ -273,6 +273,7 @@ patch("js/start.js",
       "    redirectEngine.invalidateResourcesSelfie(io);\n};\n",
       "    redirectEngine.invalidateResourcesSelfie(io);\n"
       "    µb.ardiaRecompileUserFilters = true;\n"
+      "    if ( lastVersionInt < vAPI.app.intFromVersion('1.77.4b45') ) { µb.compiledFormatChanged = true; }\n"
       "    µb.selfieManager.destroy();\n"
       "};\n")
 patch("js/vapi-background.js",

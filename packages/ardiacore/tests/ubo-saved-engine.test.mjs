@@ -16,7 +16,7 @@ async function sources(t) {
   built ??= patchedUblock(UBO_SCRIPT).then(({ ext, remove }) => {
     const read = (name) => readFileSync(new URL(`js/${name}`, ext), "utf8");
     try {
-      return { storage: read("storage.js"), start: read("start.js") };
+      return { storage: read("storage.js"), start: read("start.js"), vapi: read("vapi-background.js") };
     } finally {
       remove();
     }
@@ -40,6 +40,12 @@ function shippedFunction(source, from) {
   const at = source.indexOf(from);
   assert.notEqual(at, -1, `uBlock Origin has ${from.trim()}`);
   return source.slice(at, source.indexOf("\n};\n", at) + 4);
+}
+
+function shippedIntFromVersion(source) {
+  const found = /^    intFromVersion: function\(s\) \{\n[\s\S]*?^    \},\n/m.exec(source)?.[0];
+  assert.ok(found, "vapi-background.js compares versions");
+  return vm.runInNewContext(`({${found}})`).intFromVersion;
 }
 
 function clock() {
@@ -69,7 +75,7 @@ function clock() {
   };
 }
 
-function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs = 0, version = "1.77.4.53", lastVersion = version, texts, savedMagic = 1 } = {}) {
+function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs = 0, version = "1.77.4b53", lastVersion = version, texts, savedMagic = 1 } = {}) {
   const time = clock();
   const later = (ms, value) => new Promise((done) => time.set(() => done(value), ms));
   const engine = () => ({
@@ -148,7 +154,7 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
     µb,
     vAPI: {
       alarms: { clear() {}, create() {} },
-      app: { version, intFromVersion: (text) => text.split(".").reduce((sum, part) => sum * 1000 + Number(part), 0) },
+      app: { version, intFromVersion: shippedIntFromVersion(source.vapi) },
       defer,
       Net: { canSuspend: () => false },
       net: { unsuspend() {} },
@@ -276,7 +282,7 @@ test("an incomplete engine saved by an earlier version is replaced by a complete
     [KEYS[1]]: { active: ["easylist"] },
     [KEYS[2]]: { active: [] },
   };
-  const next = await nextStart(source, earlier, { lastVersion: "1.77.4.45" });
+  const next = await nextStart(source, earlier, { lastVersion: "1.77.4b45" });
   assert.equal(next.µb.usedSaved, undefined);
   assert.deepEqual(next.network.active.toSorted(), lists.toSorted());
   assert.deepEqual(next.disk[KEYS[0]].builtFrom, { chosen: CHOSEN, missing: [] });
@@ -317,7 +323,7 @@ test("an update keeps the compiled lists and compiles only My filters again, onc
   if (!source) return;
   const { disk } = await nextStart(source, compiledBefore(1), { texts });
   const expected = ["1\nuser-filters saved text", ...lists.map((key) => `1\n${key} compiled before`)];
-  const next = await nextStart(source, disk, { texts, lastVersion: "1.77.4.52" });
+  const next = await nextStart(source, disk, { texts, lastVersion: "1.77.4b52" });
   assert.equal(next.µb.usedSaved, undefined, "the saved engine is built again");
   assert.deepEqual(next.recompiled, ["user-filters"]);
   assert.deepEqual(next.network.active.toSorted(), expected.toSorted());
@@ -330,10 +336,19 @@ test("an update keeps the compiled lists and compiles only My filters again, onc
   assert.deepEqual(later.recompiled, []);
 });
 
+test("an update from before 1.77.4b45, whose packaged lists were older, compiles every list again", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  for (const [lastVersion, expected] of [["1.77.2b40", CHOSEN], ["1.77.4b43", CHOSEN], ["1.77.4b45", ["user-filters"]]]) {
+    const next = await nextStart(source, compiledBefore(1), { texts, lastVersion });
+    assert.deepEqual(next.recompiled.toSorted(), expected.toSorted(), lastVersion);
+  }
+});
+
 test("a changed compiledMagic compiles every list again, with or without an update", async (t) => {
   const source = await sources(t);
   if (!source) return;
-  for (const lastVersion of ["1.77.4.52", undefined]) {
+  for (const lastVersion of ["1.77.4b52", undefined]) {
     const { disk } = await nextStart(source, compiledBefore(1), { texts });
     const next = await nextStart(source, { ...disk, ...compiledBefore(0) }, { texts, savedMagic: 0, lastVersion });
     assert.equal(next.µb.usedSaved, undefined);
