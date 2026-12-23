@@ -1,0 +1,19 @@
+On Linux, a full screen HDR video no longer crashes the graphics process on a Wayland compositor that tone maps with the
+video's own metadata, such as KWin. Viz passes the video's colour space, usually limited range YUV, to
+HDRMetadata::GetWaylandReferenceLuminance(). ColorSpace::ToSkColorSpace() returns null for every space that isn't full
+range RGB, and the result was dereferenced. Only the transfer function is read, so the space is converted to full range
+RGB first.
+Backport of the ui/gfx/hdr_metadata.cc change in Chromium 9cbe1b1d796e ("[Wayland] Pass full screen HDR video metadata
+through to the compositor", relanded). The rest of that commit is already in the pinned Chromium.
+
+--- a/ui/gfx/hdr_metadata.cc
++++ b/ui/gfx/hdr_metadata.cc
+@@ -236,7 +236,7 @@
+ 
+   if (color_space.GetTransferID() == ColorSpace::TransferID::PQ ||
+       color_space.GetTransferID() == ColorSpace::TransferID::HLG) {
+-    auto sk_color_space = color_space.ToSkColorSpace();
++    auto sk_color_space = color_space.GetAsFullRangeRGB().ToSkColorSpace();
+     skcms_TransferFunction transfer_fn;
+     sk_color_space->transferFn(&transfer_fn);
+     return transfer_fn.a;
