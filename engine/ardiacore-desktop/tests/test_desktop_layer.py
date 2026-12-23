@@ -1855,7 +1855,7 @@ class CommittedQuitStallTests(unittest.TestCase):
                                r'DownloadCoreService::BlockingShutdownCountAllProfiles\(\)\)')
         self.assertIn('void BeforeUnloadFired(bool proceed) override { ++*answered_; }', core)
         self.assertIn('state.answered = answered_;', core)
-        commit = linux[linux.index('  void CommitQuit(bool restart) {'):]
+        commit = linux[linux.index('  void StartCommittedQuit(bool restart) {'):]
         commit = commit[:commit.index('\n  }\n')]
         self.assertIn('WatchCommittedQuit(restart);', commit)
         check = linux[linux.index('  void CheckCommittedQuit() {'):]

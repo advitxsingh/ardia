@@ -1713,7 +1713,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     closing_tabs_hold_.RunOnceTabsAreGone(
         base::BindOnce(&LinuxAppHost::StartCommittedQuit,
                        weak_factory_.GetWeakPtr(), restart));
-    WatchCommittedQuit(restart);
   }
 
   void StartCommittedQuit(bool restart) {
@@ -1723,6 +1722,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ui_task_runner_->PostTask(
         FROM_HERE, base::BindOnce(restart ? &chrome::AttemptRestart
                                           : &chrome::CloseAllBrowsersAndQuit));
+    WatchCommittedQuit(restart);
   }
 
   void ReleaseKeepAliveForQuit() { keep_alive_.reset(); }

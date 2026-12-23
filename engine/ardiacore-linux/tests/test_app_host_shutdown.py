@@ -419,7 +419,7 @@ int main() {
     host.CommitQuit(false);
     hold.Fire();
     runner.RunAll();
-    assert(engine_calls.empty() && host.keep_alive_ && host.quit_committed_ && host.committed_quit_timer_.running);
+    assert(engine_calls.empty() && host.keep_alive_ && host.quit_committed_ && !host.committed_quit_timer_.running);
     if (ends == Ends::kStopped) host.StopLibrary();
     if (ends == Ends::kFailed) host.FailStart("refused");
     if (ends == Ends::kCancelled) host.StopWatchingCommittedQuit();
@@ -427,6 +427,7 @@ int main() {
     for (int64_t held = 0; held < ardia::desktop::kCommittedQuitStallLimitMs; held += hold.every_ms) hold.Fire();
     runner.RunAll();
     const bool quits = ends != Ends::kStopped && ends != Ends::kCancelled;
+    if (ends == Ends::kTabGone || ends == Ends::kTabNeverGoes) assert(host.committed_quit_timer_.running);
     assert(engine_calls == std::vector<std::string>(quits ? 1 : 0, "quit"));
     assert(!hold.running && (ends == Ends::kCancelled) == (host.keep_alive_ != nullptr));
   }
