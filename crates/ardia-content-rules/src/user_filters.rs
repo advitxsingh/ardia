@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::packer::NetworkRule;
+use super::packer::{NetworkRule, readable};
 
 pub const PARSER_VERSION: &str = "3";
 pub const READ_SCRIPT: &str = "userFilters().then((content) => { const ublock = chrome.extension.getBackgroundPage().µBlock; return ublock.selectedFilterLists.includes(ublock.userFiltersPath) ? content : \"\"; })";
@@ -505,7 +505,7 @@ fn network(
             .collect();
         text = &text[..dollar];
     }
-    if (text.starts_with('/') && text.len() >= 2 && text.ends_with('/')) || !text.is_ascii() {
+    if (text.starts_with('/') && text.len() >= 2 && text.ends_with('/')) || !readable(text) {
         return None;
     }
     let mut types: Vec<&str> = Vec::new();
