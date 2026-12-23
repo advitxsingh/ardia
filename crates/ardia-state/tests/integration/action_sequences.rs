@@ -650,6 +650,7 @@ proptest! {
                     let lost = lost_for_good(was, action, &w.state, w.now);
                     prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                     if let Action::ClearUnpinned { window } = action
+                        && was.cleared.get(window) != w.state.cleared.get(window)
                         && w.state.cleared.get(window).is_some_and(|c| c.entries.iter().any(|e| e.tab_id == c.selected))
                     {
                         let mut undone = World { state: w.state.clone(), ids: IdGen::with_launch("undo"), now: w.now };

@@ -247,20 +247,29 @@ impl Tx<'_> {
         {
             self.activate(&selected);
         }
-        if let Some(unused) = snapshot.replacement.filter(|id| {
-            self.s
-                .tabs
-                .get(id)
-                .is_some_and(|t| self.s.is_untouched_new_tab(t))
-                && self.s.windows.get(window).is_some_and(|w| {
-                    w.active_tab_ids
-                        .get(&snapshot.profile_id)
-                        .is_some_and(|a| a != id)
-                })
-        }) {
+        if let Some(unused) = snapshot
+            .replacement
+            .filter(|id| self.is_unused_replacement(id, window, &snapshot.profile_id))
+        {
             self.remove_tabs(std::slice::from_ref(&unused), false);
         }
         Ok(restored.len())
+    }
+
+    fn is_unused_replacement(&self, id: &TabId, window: &WindowId, profile: &ProfileId) -> bool {
+        let (Some(tab), Some(w)) = (self.s.tabs.get(id), self.s.windows.get(window)) else {
+            return false;
+        };
+        let peeked_from = w
+            .chrome
+            .peek
+            .as_ref()
+            .is_some_and(|peek| peek.source_tab_id.as_ref() == Some(id));
+        self.s.is_empty_card_tab(tab)
+            && tab.live.new_tab_home.is_none()
+            && tab.custom_title.is_none()
+            && !peeked_from
+            && w.active_tab_ids.get(profile).is_some_and(|a| a != id)
     }
 
     pub(super) fn rename_tab_id(&mut self, from: &TabId, to: TabId) -> TabId {

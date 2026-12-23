@@ -3,6 +3,7 @@ use crate::common::{World, check_invariants, reloaded};
 use ardia_state::actions::{Action, ActionError, GroupPatch, NewTab, Outcome, PageUpdate, Topics};
 use ardia_state::ids::{EntryId, ProfileId, SplitId};
 use ardia_state::model::{LiveItem, Orientation, PageKind, SidebarSide, TabLayout, TabPin};
+use ardia_state::new_tab_home::NewTabHome;
 use ardia_state::persistence::session::{LoadOptions, session_from_doc};
 use ardia_state::settings::{AfterClosingTab, NewTabPosition, SettingsPatch};
 use ardia_state::splits::SplitSide;
@@ -742,7 +743,36 @@ fn clearing_unpinned_tabs_and_undo_invalidation() {
         assert_eq!(e.order(), before);
     }
 
-    for used in [false, true] {
+    type Use = fn(&mut Env, &TabId);
+    let uses: [(&str, Option<Use>); 5] = [
+        ("blank", None),
+        ("navigated", Some(|e, tab| e.navigate(tab, "used.com"))),
+        (
+            "custom New Tab page",
+            Some(|e, tab| {
+                e.set_page(tab, |u| {
+                    u.url = Some("https://home.com".into());
+                    u.new_tab_home = Some(Some(NewTabHome::Committed));
+                });
+            }),
+        ),
+        (
+            "renamed",
+            Some(|e, tab| {
+                e.act(Action::RenameTab {
+                    tab: tab.clone(),
+                    title: Some("Mine".into()),
+                });
+            }),
+        ),
+        (
+            "peeked from",
+            Some(|e, tab| {
+                e.peek("peek.com", Some(tab));
+            }),
+        ),
+    ];
+    for (name, used) in uses {
         let mut e = Env::new();
         let window = e.win.clone();
         let only = e.active();
@@ -753,17 +783,14 @@ fn clearing_unpinned_tabs_and_undo_invalidation() {
         });
         let replacement = e.active();
         assert_ne!(replacement, only);
-        if used {
-            e.navigate(&replacement, "used.com");
+        if let Some(used) = used {
+            used(&mut e, &replacement);
         }
         e.act(Action::UndoClear { window });
-        assert_eq!(e.active(), only);
-        let kept = if used {
-            vec![only, replacement]
-        } else {
-            vec![only]
-        };
-        assert_eq!(e.order(), kept);
+        assert_eq!(e.active(), only, "{name}");
+        let mut kept = vec![only];
+        kept.extend(used.map(|_| replacement));
+        assert_eq!(e.order(), kept, "{name}");
         assert!(e.s().closed.tabs.is_empty());
         e.check();
     }
