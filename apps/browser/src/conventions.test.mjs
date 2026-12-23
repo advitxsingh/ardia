@@ -1502,9 +1502,9 @@ if (ARGS.includes("--expired")) {
   });
   test("Android buttons that forget the recovery phrase are off while sync connects, because pairing still reads it (#15333)", () => {
     const files = git(["ls-files", "-z", "--", "apps/android/app/src/main/*.kt"]).toString().split("\0").filter(Boolean);
-    const buttons = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/\b\w*Button\((?:(?!Button\()[^])*?\.forgetPhrase\(\)[^]*?\)\s*\{/g)].map(([call]) => ({ path, call })));
-    assert.ok(buttons.length > 0);
-    assert.deepEqual(buttons.filter(({ call }) => !/\benabled = !state\.connecting\b/.test(call)).map(({ path }) => `${path}: add enabled = !state.connecting`), []);
+    const calls = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/(enabled = !state\.connecting,\s*onClick = \{\s*)?\b\w+(?:\??\.|::)forgetPhrase\b/g)].map(([, gate]) => ({ path, gate })));
+    assert.ok(calls.length > 0);
+    assert.deepEqual(calls.filter(({ gate }) => !gate).map(({ path }) => `${path}: put enabled = !state.connecting, right before the onClick that calls forgetPhrase`), []);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
