@@ -26,6 +26,14 @@ pub(crate) struct LittleDownload {
     removed: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct LittlePageDownloads {
+    tab: i32,
+    before_load: HashSet<DownloadId>,
+    unlisted: bool,
+    owed: u32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Place {
     Unlisted,
@@ -94,7 +102,7 @@ impl AppCoordinator {
         match event {
             EngineEvent::LoadingChanged { tab, loading: true } => self.little_page_loads(*tab),
             EngineEvent::TabRemoved { tab, .. } => {
-                self.bridge.lock().little_downloads_before_load.remove(tab);
+                self.bridge.lock().little_page_downloads.remove(tab);
             }
             _ => {}
         }
@@ -125,12 +133,49 @@ impl AppCoordinator {
             .collect();
         let mut bridge = self.bridge.lock();
         bridge.little_downloads.remove(&engine_tab);
-        bridge
-            .little_downloads_before_load
-            .insert(engine_tab, before_load);
+        let page = bridge.little_page_downloads.entry(engine_tab).or_default();
+        page.tab = info.tab_id;
+        page.before_load = before_load;
+        page.owed += u32::from(std::mem::take(&mut page.unlisted));
+    }
+
+    fn little_page_awaits_listing(&self, engine_tab: EngineTabId) {
+        let state = self.store().snapshot();
+        if let Some(page) = self
+            .bridge
+            .lock()
+            .little_page_downloads
+            .get_mut(&engine_tab)
+        {
+            page.unlisted = !state.downloads.items().iter().any(|download| {
+                is_of_tab(download, page.tab) && !page.before_load.contains(&download.id)
+            });
+        }
+    }
+
+    pub(crate) fn note_little_download_listed(&self, download: &Download) {
+        let mut bridge = self.bridge.lock();
+        let bridge = &mut *bridge;
+        let Some((engine_tab, page)) = bridge
+            .little_page_downloads
+            .iter_mut()
+            .find(|(_, page)| is_of_tab(download, page.tab))
+        else {
+            return;
+        };
+        if page.owed == 0 {
+            page.unlisted = false;
+            return;
+        }
+        page.owed -= 1;
+        page.before_load.insert(download.id.clone());
+        if let Some(waiting) = bridge.little_downloads.get_mut(engine_tab) {
+            waiting.get_mut().before_load.insert(download.id.clone());
+        }
     }
 
     pub(crate) fn little_page_became_download(&self, engine_tab: EngineTabId, url: String) {
+        self.little_page_awaits_listing(engine_tab);
         let Some((tab, tab_id)) = self.little_tab_to_close(engine_tab) else {
             return;
         };
@@ -140,9 +185,9 @@ impl AppCoordinator {
         };
         let mut bridge = self.bridge.lock();
         let before_load = bridge
-            .little_downloads_before_load
+            .little_page_downloads
             .get(&engine_tab)
-            .cloned()
+            .map(|page| page.before_load.clone())
             .unwrap_or_default();
         let download = LittleDownload {
             tab: tab_id,
@@ -530,6 +575,7 @@ mod tests {
         Saved,
         Removed,
         Asking,
+        Late,
     }
 
     fn page_downloads_twice(link: &str, earlier: Earlier) {
@@ -545,7 +591,10 @@ mod tests {
         });
         s.became_download();
         let saved = matches!(earlier, Earlier::Saved);
-        s.downloading(tab, "d1", if saved { "/tmp/file.pdf" } else { "" });
+        let late = matches!(earlier, Earlier::Late);
+        if !late {
+            s.downloading(tab, "d1", if saved { "/tmp/file.pdf" } else { "" });
+        }
         assert!(s.little_is_open(), "it is the only window");
         act(Action::OpenWindow {
             kind: WindowKind::Main,
@@ -555,6 +604,9 @@ mod tests {
         });
         s.loads(link);
         s.became_download();
+        if late {
+            s.downloading(tab, "d1", "/tmp/file.pdf");
+        }
         assert!(s.little_is_open(), "only the earlier download is listed");
         if matches!(earlier, Earlier::Removed) {
             s.remove("d1");
@@ -573,7 +625,7 @@ mod tests {
         }
         assert!(!s.little_is_open());
         s.app.pump();
-        assert!(s.app.bridge.lock().little_downloads_before_load.is_empty());
+        assert!(s.app.bridge.lock().little_page_downloads.is_empty());
     }
 
     #[test]
@@ -594,6 +646,27 @@ mod tests {
     #[test]
     fn an_earlier_open_question_keeps_little_ardia_open() {
         page_downloads_twice(LINK, Earlier::Asking);
+    }
+
+    #[test]
+    fn an_earlier_download_listed_after_the_next_load_closes_nothing() {
+        page_downloads_twice(LINK, Earlier::Late);
+        page_downloads_twice("https://dl.example/other.zip", Earlier::Late);
+    }
+
+    #[test]
+    fn an_earlier_download_that_never_lists_only_delays_the_close() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        let tab = s.tab_of(s.page);
+        s.became_download();
+        s.loads(LINK);
+        s.became_download();
+        s.downloading(tab, "d2", "");
+        s.app.little_download_is_overdue(s.page);
+        assert!(s.little_is_open(), "the question is still open");
+        s.downloading(tab, "d2", "/tmp/file.pdf");
+        assert!(!s.little_is_open());
     }
 
     #[test]

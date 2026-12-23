@@ -197,6 +197,9 @@ impl AppCoordinator {
         keep_known_tab(shown.as_ref(), &mut download);
         let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.open_if_done(&download, !listed && !seen_before);
+        if !seen_before {
+            self.note_little_download_listed(&download);
+        }
         self.note_downloaded_file(shown.as_ref(), &mut download);
         self.dispatch_quietly(Action::UpsertDownload {
             download: Box::new(download.clone()),
