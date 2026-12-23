@@ -146,6 +146,8 @@ class LaunchMainThreadTest {
             assertTrue(name, browser.back())
             assertTrue("after closing $name", opensSearch())
         }
+        browser.startShowsOwnScreen = true
+        assertFalse("a Start page screen", opensSearch())
     }
 
     @Test
