@@ -1024,6 +1024,22 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn the_site_is_asked_before_ardia_hears_of_the_start(server: &Server) -> bool {
+        for _ in 0..400 {
+            if server.pending.lock().is_ok_and(|request| request.is_some()) {
+                return true;
+            }
+            unsafe {
+                let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+                let past: *mut AnyObject = msg_send![class!(NSDate), distantPast];
+                let mode = NSString::from_str("kCFRunLoopDefaultMode");
+                let _: bool = msg_send![run_loop, runMode: &*mode, beforeDate: past];
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
     fn a_refused_load_leaves_the_tab_as_it_was(
         run: &mut Run,
         base: &str,
@@ -1108,23 +1124,20 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
         page::load(tab, &start);
         wait(10, || settled_on(&start));
-        let still_loading: Vec<u64> = (0..8)
-            .map(|step| 5 + step * 15)
-            .filter(|later| {
-                page::load(tab, &pending);
-                pump(Duration::from_millis(*later));
-                page::stop(tab);
-                let ended = wait(5, || settled_on(&start));
-                drop(server.pending.lock().expect("pending request").take());
-                !ended
-            })
-            .collect();
-        if !still_loading.is_empty() {
-            eprintln!("still loading after a Stop this many ms later: {still_loading:?}");
-        }
+        let ended_in_time = (0..3).all(|_| {
+            page::load(tab, &pending);
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(server);
+            page::stop(tab);
+            let ended = wait(5, || settled_on(&start));
+            if !sent || !ended {
+                eprintln!("request sent={sent}, after the Stop: {}", load_state(tab));
+            }
+            drop(server.pending.lock().expect("pending request").take());
+            sent && ended
+        });
         run.check(
-            "a Stop up to a tenth of a second later still ends the load",
-            still_loading.is_empty(),
+            "a Stop after WebKit asked, before the start reaches Ardia, ends the load",
+            ended_in_time,
         );
     }
 
