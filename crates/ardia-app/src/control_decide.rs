@@ -1557,7 +1557,7 @@ pub fn plan_routed(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct Sink;
@@ -1576,6 +1576,14 @@ mod tests {
         let writer: crate::control_events::Writer =
             std::sync::Arc::new(parking_lot::Mutex::new(Box::new(Sink)));
         crate::control_events::connected(connection, writer);
+    }
+
+    pub(crate) fn open_decision(connection: u64) -> Asked {
+        listening(connection);
+        let raws = json!([{"name": format!("Ask {connection}"), "on": "tab.opening", "run": ["/bin/cat"]}]);
+        let loaded = hooks(json!({ "hooks": raws }));
+        serve_hooks(connection, Some(&raws), &loaded).expect("served");
+        request(&held_clock().0, &loaded[0], "tab.opening", json!({})).expect("asked")
     }
 
     fn serial() -> crate::control_scope::Entered {

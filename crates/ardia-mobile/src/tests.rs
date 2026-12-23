@@ -232,7 +232,7 @@ async fn settings_round_trip_and_reject_bad_values() {
     let settings = core.settings();
     assert_eq!(
         settings.get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
     settings
         .set(
@@ -255,6 +255,44 @@ async fn settings_round_trip_and_reject_bad_values() {
         .unwrap();
     assert!(entry.is_explicit);
     assert_eq!(entry.name, "browsing.swipeNavigation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_counts_as_saved_only_once_it_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    core.inner
+        .store
+        .database()
+        .writer()
+        .call(|conn| Ok(conn.busy_timeout(std::time::Duration::ZERO)?))
+        .unwrap();
+    let other = rusqlite::Connection::open(database_in(dir.path())).unwrap();
+    let stored = || -> i64 {
+        other
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key = 'blocking.ads' AND value = 'false'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let settings = core.settings();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    settings
+        .set(SettingKey::BlockingAds, SettingValue::Bool(false))
+        .unwrap();
+    assert_eq!(
+        settings.persist_waiting(),
+        Err(CoreError::Storage {
+            code: crate::StorageCode::Busy
+        })
+    );
+    assert_eq!(stored(), 0);
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(settings.persist_waiting(), Ok(()));
+    assert_eq!(stored(), 1);
+    core.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -295,8 +333,47 @@ fn external_urls_are_gated_without_leaking_them_in_errors() {
 }
 
 #[test]
+fn a_copied_or_shared_link_loses_only_its_trackers() {
+    for (link, copied) in [
+        (
+            "https://shop.example/item?id=7&utm_source=mail&fbclid=x#reviews",
+            "https://shop.example/item?id=7#reviews",
+        ),
+        (
+            "https://youtu.be/abc?si=tracker&t=42",
+            "https://youtu.be/abc?t=42",
+        ),
+        ("http://a.example/?gclid=1", "http://a.example/"),
+        (
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+        ),
+        (
+            "mailto:a@b.example?utm_source=mail",
+            "mailto:a@b.example?utm_source=mail",
+        ),
+        (
+            "file:///tmp/a.pdf?utm_source=mail",
+            "file:///tmp/a.pdf?utm_source=mail",
+        ),
+        ("not a link?utm_source=mail", "not a link?utm_source=mail"),
+        ("", ""),
+    ] {
+        assert_eq!(clean_url(link.into()), copied);
+    }
+}
+
+#[test]
 fn the_core_version_is_the_crate_version() {
     assert_eq!(core_version(), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn a_page_copied_as_markdown_puts_the_title_before_the_address() {
+    assert_eq!(
+        markdown_link("Shop".into(), "https://e.example/a?utm_source=mail".into()),
+        "[Shop](https://e.example/a)"
+    );
 }
 
 #[test]
