@@ -29,6 +29,23 @@ def crash(number, _):
 for number in (signal.SIGSEGV, signal.SIGABRT, signal.SIGTRAP):
     signal.signal(number, crash)
 signal.signal(signal.SIGTERM, lambda *_: (bug in ("dump-on-quit", "breaks-after-a-quit") and open(f"{dumps}/browser-SIGTERM-quit.dmp", "w").close(), os._exit(0)))
+def fork_without_exec(wanted):
+    browser = os.getpid()
+    while wanted:
+        child = os.fork()
+        a_set_lists_it_early = (child or os.getpid()) % 256 < 64
+        if child and a_set_lists_it_early:
+            wanted -= 1
+        elif child:
+            os.waitpid(child, 0)
+        else:
+            for number in (signal.SIGSEGV, signal.SIGABRT, signal.SIGTRAP, signal.SIGTERM):
+                signal.signal(number, signal.SIG_DFL)
+            while a_set_lists_it_early and os.getppid() == browser:
+                time.sleep(0.1)
+            os._exit(0)
+if bug == "forks-without-exec" and not page:
+    fork_without_exec(64)
 def pause():
     while True:
         time.sleep(0.2)
@@ -215,6 +232,12 @@ describe("with a made-up app", { concurrency: 4, skip: !linux }, () => {
     assert.equal(named.on.crash_signal, "SIGSEGV");
     assert.equal(named.page.crash_process, "renderer");
     assert.match(text, /Hosts looked up with sharing off: updates\.example\.com\n/);
+  });
+
+  test("an app whose children still carry its command line passes the on case", async (t) => {
+    const { status, text, results } = await runFake(t, "forks-without-exec", "on");
+    assert.equal(status, 0, text);
+    assert.deepEqual(results.map(({ state }) => state), ["PASS"]);
   });
 
   for (const machine of ["FAIL", "case"]) {
