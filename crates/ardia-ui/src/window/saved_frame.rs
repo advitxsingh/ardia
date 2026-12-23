@@ -151,6 +151,24 @@ fn note_change(
     true
 }
 
+#[derive(Default)]
+struct Observation {
+    last: Cell<Option<(Frame, bool)>>,
+    pending: Cell<Option<(Bounds<Pixels>, WindowBounds)>>,
+}
+
+impl Observation {
+    fn observe(&self, host: &Arc<dyn UiHost>, id: &WindowId, window: &Window, x11: bool) -> bool {
+        let bounds = window.window_bounds();
+        let geometry_changed = x11 && {
+            let geometry = (window.bounds(), bounds);
+            self.pending.replace(Some(geometry)) != Some(geometry)
+        };
+        let changed = window.is_visible() && note_change(host, id, &self.last, bounds, x11);
+        changed || geometry_changed
+    }
+}
+
 pub fn watch(
     host: Arc<dyn UiHost>,
     id: WindowId,
@@ -158,23 +176,17 @@ pub fn watch(
     cx: &mut Context<BrowserWindowView>,
 ) {
     let mut timer: Option<Task<()>> = None;
-    let last = Rc::new(Cell::new(placement(window.window_bounds())));
-    let mut last_geometry = None;
+    let observation = Rc::new(Observation::default());
+    observation.last.set(placement(window.window_bounds()));
     let x11 = cx.compositor_name() == super::X11_COMPOSITOR;
     cx.observe_window_bounds(window, move |_, window, cx| {
-        let bounds = window.window_bounds();
-        let geometry_changed = x11 && {
-            let geometry = (window.bounds(), bounds);
-            last_geometry.replace(geometry) != Some(geometry)
-        };
-        let changed = window.is_visible() && note_change(&host, &id, &last, bounds, x11);
-        if !changed && !geometry_changed {
+        if !observation.observe(&host, &id, window, x11) {
             return;
         }
         drop(timer.replace(schedule_save(
             Arc::clone(&host),
             id.clone(),
-            Rc::clone(&last),
+            Rc::clone(&observation),
             x11,
             window,
             cx,
@@ -186,7 +198,7 @@ pub fn watch(
 fn schedule_save(
     host: Arc<dyn UiHost>,
     id: WindowId,
-    last: Rc<Cell<Option<(Frame, bool)>>>,
+    observation: Rc<Observation>,
     x11: bool,
     window: &mut Window,
     cx: &mut Context<BrowserWindowView>,
@@ -194,10 +206,11 @@ fn schedule_save(
     cx.spawn_in(window, async move |view, cx| {
         cx.background_executor().timer(SAVE_DEBOUNCE).await;
         if x11 {
+            observation.pending.take();
             let _ = view.update_in(cx, |_, window, _| {
                 window.confirm_window_bounds();
                 if window.is_visible() {
-                    note_change(&host, &id, &last, window.window_bounds(), true);
+                    note_change(&host, &id, &observation.last, window.window_bounds(), true);
                 }
             });
         }
@@ -380,16 +393,17 @@ mod tests {
         let host: Arc<dyn UiHost> = browser.host.clone();
         let pending = WindowBounds::Windowed(bounds());
         for x11 in [false, true] {
-            let last = Rc::new(Cell::new(None));
+            let observation = Rc::new(Observation::default());
             cx.simulate_unconfirmed_window_bounds(browser.handle.into(), pending);
             let (restored, _timer) = browser.update(cx, |_, window, cx| {
                 let observed = window.window_bounds();
                 assert_eq!(observed, pending);
-                assert!(note_change(&host, &browser.window, &last, observed, x11));
+                assert!(observation.observe(&host, &browser.window, window, x11));
+                assert!(!observation.observe(&host, &browser.window, window, x11));
                 let timer = schedule_save(
                     Arc::clone(&host),
                     browser.window.clone(),
-                    Rc::clone(&last),
+                    Rc::clone(&observation),
                     x11,
                     window,
                     cx,
@@ -408,7 +422,8 @@ mod tests {
                 (saved.frame, saved.maximized),
                 (Some(expected.0), expected.1)
             );
-            assert_eq!(last.get(), Some(expected));
+            assert_eq!(observation.last.get(), Some(expected));
+            assert!(observation.pending.get().is_none());
         }
     }
 

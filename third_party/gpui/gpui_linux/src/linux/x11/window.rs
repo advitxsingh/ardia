@@ -32,7 +32,7 @@ use std::{
     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
 };
 
-use super::placement::Placement;
+use super::placement::{Mode, Placement};
 use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
 
 x11rb::atom_manager! {
@@ -311,25 +311,32 @@ pub struct X11WindowState {
 }
 
 impl X11WindowState {
-    fn mode_property_changed(&mut self, was_managed: bool) {
+    fn mode_property_changed(&mut self, before: Mode) {
         self.placement
-            .mode_change(self.bounds, was_managed, self.managed_geometry());
+            .mode_change(self.bounds, before, self.geometry_mode());
+    }
+
+    fn before_mode_request(&mut self) {
+        if !self.hidden {
+            self.placement.before_request(self.bounds);
+        }
     }
 
     fn confirm_normal_bounds(&mut self) {
         if !self.hidden {
-            self.placement.confirm(self.bounds, self.managed_geometry());
+            self.placement
+                .confirm(self.bounds, self.geometry_mode() != Mode::Normal);
         }
     }
 
-    fn managed_geometry(&self) -> bool {
-        self.fullscreen
-            || self.maximized_vertical
-            || self.maximized_horizontal
-            || self
-                .edge_constraints
+    fn geometry_mode(&self) -> Mode {
+        Mode::from_flags(
+            self.fullscreen,
+            self.maximized_vertical || self.maximized_horizontal,
+            self.edge_constraints
                 .as_ref()
-                .is_some_and(|edges| edges.to_tiling().is_tiled())
+                .is_some_and(|edges| edges.to_tiling().is_tiled()),
+        )
     }
 
     fn is_transparent(&self) -> bool {
@@ -1192,11 +1199,11 @@ impl X11WindowStatePtr {
         let mut state = self.state.borrow_mut();
         if event.atom == state.atoms._NET_WM_STATE {
             let was_fullscreen = state.fullscreen;
-            let was_managed = state.managed_geometry();
+            let before = state.geometry_mode();
             let maximized_changed = self.read_wm_properties(&mut state)?;
             let fullscreen_changed = state.fullscreen != was_fullscreen;
             if maximized_changed || fullscreen_changed {
-                state.mode_property_changed(was_managed);
+                state.mode_property_changed(before);
             }
             drop(state);
             if maximized_changed {
@@ -1228,9 +1235,9 @@ impl X11WindowStatePtr {
         )?;
 
         let atom = reply.value32().and_then(|mut values| values.next());
-        let was_managed = state.managed_geometry();
+        let before = state.geometry_mode();
         if EdgeConstraints::update(&mut state.edge_constraints, atom) {
-            state.mode_property_changed(was_managed);
+            state.mode_property_changed(before);
             drop(state);
             self.notify_resize();
         }
@@ -1494,7 +1501,7 @@ impl X11WindowStatePtr {
             let origin = origin.map(|f| px(f as f32 / scale_factor));
             let moved = state.bounds.origin != origin;
             state.bounds.origin = origin;
-            if moved && !state.hidden && !state.managed_geometry() {
+            if moved && !state.hidden && state.geometry_mode() == Mode::Normal {
                 let bounds = state.bounds;
                 state.placement.pointer_moved(bounds);
             }
@@ -1684,9 +1691,10 @@ impl PlatformWindow for X11Window {
 
     fn window_bounds(&self) -> WindowBounds {
         let state = self.0.state.borrow();
-        let bounds = state
-            .placement
-            .report(state.bounds, state.hidden || state.managed_geometry());
+        let bounds = state.placement.report(
+            state.bounds,
+            state.hidden || state.geometry_mode() != Mode::Normal,
+        );
         if state.fullscreen {
             WindowBounds::Fullscreen(bounds)
         } else if state.maximized_vertical && state.maximized_horizontal {
@@ -2019,7 +2027,7 @@ impl PlatformWindow for X11Window {
 
     fn zoom(&self) {
         let mut state = self.0.state.borrow_mut();
-        state.confirm_normal_bounds();
+        state.before_mode_request();
         if !state.mapped_by_client {
             if check_reply(
                 || "X11 setting initial maximized state failed.",
@@ -2037,9 +2045,10 @@ impl PlatformWindow for X11Window {
             .log_err()
             .is_some()
             {
+                let before = state.geometry_mode();
                 state.maximized_vertical = true;
                 state.maximized_horizontal = true;
-                state.mode_property_changed(false);
+                state.mode_property_changed(before);
             }
             return;
         }
@@ -2055,7 +2064,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn toggle_fullscreen(&self) {
-        self.confirm_window_bounds();
+        self.0.state.borrow_mut().before_mode_request();
         let state = self.0.state.borrow();
         self.set_wm_hints(
             || "X11 SendEvent to fullscreen a window failed.",

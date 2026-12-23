@@ -481,6 +481,7 @@ impl TestAppContext {
         self.test_window(window_handle).simulate_resize(size);
     }
 
+    #[allow(missing_docs)]
     pub fn simulate_unconfirmed_window_bounds(
         &self,
         window: AnyWindowHandle,

@@ -2,6 +2,25 @@ use gpui::{Bounds, Pixels};
 
 type Frame = Bounds<Pixels>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Normal,
+    Constrained,
+    Fullscreen,
+}
+
+impl Mode {
+    pub(super) fn from_flags(fullscreen: bool, maximized: bool, tiled: bool) -> Self {
+        if fullscreen {
+            Self::Fullscreen
+        } else if maximized || tiled {
+            Self::Constrained
+        } else {
+            Self::Normal
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Phase {
     Normal,
@@ -26,24 +45,34 @@ impl Placement {
         }
     }
 
-    pub(super) fn mode_change(&mut self, live: Frame, was_managed: bool, managed: bool) {
-        self.phase = match (was_managed, managed, self.phase) {
-            (false, true, Phase::Restoring(_)) | (true, true, _) => Phase::Switching(live),
-            (false, true, _) => Phase::Entering(live),
+    pub(super) fn mode_change(&mut self, live: Frame, before: Mode, after: Mode) {
+        if before == after {
+            return;
+        }
+        self.phase = match (before, after, self.phase) {
+            (Mode::Normal, _, Phase::Restoring(_)) => Phase::Switching(live),
+            (Mode::Normal, _, _) => Phase::Entering(live),
             (
-                true,
-                false,
+                _,
+                Mode::Normal,
                 Phase::Entering(frame) | Phase::Managed(frame) | Phase::Switching(frame),
             ) if frame == live => Phase::Restoring(live),
-            (true, false, Phase::Unsettled) => {
+            (_, Mode::Normal, Phase::Unsettled) => {
                 self.normal = live;
                 Phase::Restoring(live)
             }
-            (true, false, _) => {
+            (_, Mode::Normal, _) => {
                 self.normal = live;
                 Phase::Normal
             }
-            _ => self.phase,
+            (Mode::Fullscreen, Mode::Constrained, Phase::Managed(frame)) => Phase::Switching(frame),
+            _ => Phase::Switching(live),
+        }
+    }
+
+    pub(super) fn before_request(&mut self, live: Frame) {
+        if matches!(self.phase, Phase::Normal) {
+            self.normal = live;
         }
     }
 
@@ -102,11 +131,11 @@ mod tests {
     #[test]
     fn confirmation_settles_a_restore_without_another_configure() {
         let mut placement = Placement::new(frame(0));
-        placement.mode_change(frame(0), false, true);
+        placement.mode_change(frame(0), Mode::Normal, Mode::Constrained);
         placement.configure(frame(1));
-        placement.mode_change(frame(1), true, true);
+        placement.mode_change(frame(1), Mode::Constrained, Mode::Fullscreen);
         placement.configure(frame(2));
-        placement.mode_change(frame(2), true, false);
+        placement.mode_change(frame(2), Mode::Fullscreen, Mode::Normal);
         assert_eq!(placement.report(frame(2), false), frame(0));
         placement.confirm(frame(2), false);
         assert_eq!(placement.report(frame(2), false), frame(2));
@@ -114,13 +143,16 @@ mod tests {
 
     #[test]
     fn every_six_event_sequence_preserves_normal_and_managed_placement() {
-        fn walk(p: Placement, live: Frame, managed: bool, hidden: bool, depth: u8) {
+        fn mode(flags: u8) -> Mode {
+            Mode::from_flags(flags & 4 != 0, flags & 2 != 0, flags & 1 != 0)
+        }
+        fn walk(p: Placement, live: Frame, flags: u8, hidden: bool, depth: u8) {
             if depth == 0 {
                 return;
             }
-            for action in 0..8 {
-                let (mut next, mut bounds, mut next_managed, mut invisible) =
-                    (p, live, managed, hidden);
+            let managed = flags != 0;
+            for action in 0..10 {
+                let (mut next, mut bounds, mut inputs, mut invisible) = (p, live, flags, hidden);
                 match action {
                     0..=2 => {
                         bounds = frame(action);
@@ -130,51 +162,49 @@ mod tests {
                                 next.normal == p.normal
                                     || matches!(p.phase, Phase::Entering(before) if next.normal == before)
                             );
+                        } else if matches!(p.phase, Phase::Restoring(start) if start == bounds) {
+                            assert_eq!(next.report(bounds, false), p.normal);
+                        } else {
+                            assert_eq!(next.report(bounds, false), bounds);
                         }
-                        if bounds == live
-                            && !matches!(p.phase, Phase::Entering(_) | Phase::Restoring(_))
-                        {
+                    }
+                    3..=5 => {
+                        inputs ^= 1 << (action - 3);
+                        next.mode_change(live, mode(flags), mode(inputs));
+                        if inputs != 0 {
                             assert_eq!(next.normal, p.normal);
+                        } else if let Phase::Managed(previous) = p.phase {
+                            assert_eq!(
+                                next.report(live, false),
+                                if previous == live { p.normal } else { live }
+                            );
                         }
                     }
-                    3 => {
-                        next_managed = !managed;
-                        next.mode_change(live, managed, next_managed);
-                        if next_managed {
-                            assert_eq!(next.normal, p.normal);
-                        }
-                    }
-                    4 if managed => {
-                        next.mode_change(live, true, true);
-                        let mut switched = next;
-                        switched.configure(frame(2));
-                        assert_eq!(switched.normal, p.normal);
-                        switched.mode_change(frame(2), true, false);
-                        assert_eq!(switched.report(frame(2), false), p.normal);
-                    }
-                    5 => {
+                    6 => {
                         bounds.origin.x += px(10.);
                         if !managed && !hidden {
                             next.pointer_moved(bounds);
                         }
                         assert_eq!(next.normal.size, p.normal.size);
                     }
-                    6 if !hidden => {
+                    7 if !hidden => {
                         next.confirm(live, managed);
                         assert_eq!(next.normal, if managed { p.normal } else { live });
                     }
-                    7 => invisible = !hidden,
+                    8 => invisible = !hidden,
+                    9 if !hidden => {
+                        let expected = p.report(live, managed);
+                        next.before_request(live);
+                        assert_eq!(next.normal, expected);
+                    }
                     _ => continue,
                 }
-                let reported = next.report(bounds, next_managed || invisible);
-                if next_managed || invisible {
-                    assert_eq!(reported, next.normal);
-                } else if matches!(next.phase, Phase::Normal) {
-                    assert_eq!(reported, bounds);
+                if inputs != 0 || invisible {
+                    assert_eq!(next.report(bounds, true), next.normal);
                 }
-                walk(next, bounds, next_managed, invisible, depth - 1);
+                walk(next, bounds, inputs, invisible, depth - 1);
             }
         }
-        walk(Placement::new(frame(0)), frame(0), false, false, 6);
+        walk(Placement::new(frame(0)), frame(0), 0, false, 6);
     }
 }

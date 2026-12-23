@@ -2394,6 +2394,87 @@ mod linux_host {
                 WindowBounds::Maximized(if focus_queued { confirmed } else { expected })
             );
         }
+        let edges = atom(engine, b"_GTK_EDGE_CONSTRAINTS");
+        let wm_state = atom(engine, b"_NET_WM_STATE");
+        for order in 0..12 {
+            let (window, xid) = open_window(platform, 180 + order);
+            host.pump_until(
+                || is_viewable(engine, xid),
+                "the split-property window to map",
+            );
+            let resize = |bounds| {
+                place(engine, xid, bounds);
+                host.pump_until(
+                    || device_bounds(window.as_ref()) == bounds,
+                    "the split-property resize",
+                );
+            };
+            resize([40, 60, 820, 620]);
+            window.confirm_window_bounds();
+            resize([40, 60, 960, 630]);
+            let normal = window.bounds();
+            let resized = Rc::new(Cell::new(false));
+            let seen = resized.clone();
+            window.on_resize(Box::new(move |_, _| seen.set(true)));
+            let change = |edge: bool, entering: bool| {
+                let property = if edge { edges } else { wm_state };
+                resized.set(false);
+                if entering {
+                    let (kind, values) = if edge {
+                        (xproto::AtomEnum::CARDINAL, &tiled[..])
+                    } else {
+                        (xproto::AtomEnum::ATOM, &maximized[..])
+                    };
+                    engine
+                        .change_property32(xproto::PropMode::REPLACE, xid, property, kind, values)
+                        .unwrap();
+                } else {
+                    engine.delete_property(xid, property).unwrap();
+                }
+                engine.sync().unwrap();
+                host.pump_until(
+                    || {
+                        if edge {
+                            resized.get()
+                        } else {
+                            window.is_maximized() == entering
+                        }
+                    },
+                    "the individual placement property",
+                );
+            };
+            let enter_edges_first = order & 1 == 0;
+            let exit_edges_first = order & 2 == 0;
+            let resize_step = order / 4;
+            change(enter_edges_first, true);
+            change(!enter_edges_first, true);
+            resize([0, 0, 1050, 800]);
+            assert_eq!(window.window_bounds(), WindowBounds::Maximized(normal));
+            window.confirm_window_bounds();
+            let restored = [65, 85, 880, 640];
+            if resize_step == 0 {
+                resize(restored);
+            }
+            change(exit_edges_first, false);
+            if resize_step == 1 {
+                resize(restored);
+            }
+            change(!exit_edges_first, false);
+            if resize_step == 2 {
+                if enter_edges_first {
+                    window.zoom();
+                } else {
+                    window.toggle_fullscreen();
+                }
+                assert_eq!(window.window_bounds(), WindowBounds::Windowed(normal));
+                resize(restored);
+            }
+            let restored = window.bounds();
+            assert_eq!(window.window_bounds(), WindowBounds::Windowed(restored));
+            resize([0, 0, 1050, 800]);
+            change(false, true);
+            assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
+        }
         let mut id = 120;
         for (atoms, wrap) in [
             (&maximized[..], WindowBounds::Maximized as fn(_) -> _),
