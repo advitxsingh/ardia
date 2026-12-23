@@ -6760,7 +6760,9 @@ function hearsThemeFiles(root, tree = root) {
     for (const branch of [...body.matchAll(/\bif\b([^{;]*)\{/g)].reverse()) {
       if (!/\bHostTopics::/.test(branch[1]) || themed.test(branch[1])) continue;
       const open = branch.index + branch[0].length - 1;
-      body = body.slice(0, open) + body.slice(closingBrace(body, open) + 1);
+      const close = closingBrace(body, open);
+      const leaves = branch[1].includes("!") && /\breturn\b/.test(body.slice(open, close));
+      body = leaves ? body.slice(0, branch.index) : body.slice(0, open) + body.slice(close + 1);
     }
     return /\blook\s*\.refresh\(/.test(body)
       || (depth > 0 && matches(body, /\bself\s*\.(\w+)\(/g).some((callee) => reaches(callee, depth - 1)));
@@ -6781,4 +6783,5 @@ test("every view that refreshes a stored Look also refreshes it when a theme fil
   const view = (body) => `HostLink::new(signal, HostTopics::SITE | HostTopics::PLUGINS, window, cx, Self::heard) fn heard() { ${body} }`;
   assert.ok(hearsThemeFiles(view("if topics.contains(HostTopics::PLUGINS) { self.restyle(); } } fn restyle() { self.look.refresh();")));
   assert.ok(!hearsThemeFiles(view("if topics.contains(HostTopics::SITE) { self.look.refresh(); }")));
+  assert.ok(!hearsThemeFiles(view("if !topics.contains(HostTopics::SITE) { return; } self.look.refresh();")));
 });
