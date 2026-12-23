@@ -5913,6 +5913,12 @@ test("a summoned Little Ardia is brought to the Space being looked at before Ard
   assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
 });
 
+test("a summoned Little Ardia takes the keyboard when macOS gives it to a window on another display", () => {
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(links, "did_become_active"), /if summoned \{\s*show_hidden\(\);\s*give_opened_the_key\(\);\s*\}/);
+  assert.match(functionBody(links, "give_opened_the_key"), /order\.opened[^]*?if visible && !key \{[^]*?makeKeyWindow\]/);
+});
+
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
   const sources = hostedKeyboardSources();
   const broken = (key, from, to, nested) => {
