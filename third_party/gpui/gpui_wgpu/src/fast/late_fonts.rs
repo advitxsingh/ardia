@@ -108,39 +108,39 @@ pub(crate) fn or_starter(
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn starter_font_files(ui_family: &str) -> Vec<PathBuf> {
     use fontconfig::{
-        FC_FAMILY, FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR, Fontconfig, Pattern,
-        UnicodeCoverage,
+        FC_FAMILY, FC_LANG, FC_WEIGHT, FC_WEIGHT_BOLD, FC_WEIGHT_REGULAR, Fontconfig, Pattern,
     };
-    fn file(pattern: Pattern<'_>) -> Option<PathBuf> {
-        pattern.filename().ok().map(PathBuf::from)
-    }
+    use std::ffi::{CStr, CString};
+    const LANGUAGES: [&CStr; 19] = [
+        c"zh-cn", c"ja", c"ko", c"zh-tw", c"ru", c"ar", c"hi", c"th", c"he", c"el", c"bn", c"ta",
+        c"te", c"gu", c"kn", c"ml", c"pa", c"ka", c"hy",
+    ];
     let Some(fontconfig) = Fontconfig::new() else {
         return Vec::new();
     };
-    let request = |family: &str, weight: i32| {
-        let family = std::ffi::CString::new(family).ok()?;
+    let best = |(family, weight, language): (&CStr, i32, Option<&CStr>)| -> Option<PathBuf> {
         let mut pattern = Pattern::new(&fontconfig).ok()?;
-        pattern.add_string(FC_FAMILY, &family).ok()?;
+        pattern.add_string(FC_FAMILY, family).ok()?;
         pattern.add_integer(FC_WEIGHT, weight).ok()?;
-        Some(pattern)
-    };
-    let best = |(family, weight): (&str, i32)| -> Option<PathBuf> {
-        let mut pattern = request(family, weight)?;
+        if let Some(language) = language {
+            pattern.add_string(FC_LANG, language).ok()?;
+        }
         let matched = pattern.font_match().ok()?;
-        file(matched)
+        let file = matched.filename().ok()?;
+        Some(PathBuf::from(file))
     };
-    let covering = || -> Option<Vec<PathBuf>> {
-        let mut pattern = request("sans-serif", FC_WEIGHT_REGULAR)?;
-        let sorted = pattern.sort_fonts(UnicodeCoverage::Trim).ok()?;
-        let files = sorted.iter().filter_map(file).collect();
-        Some(files)
-    };
-    let named = [
-        (ui_family, FC_WEIGHT_REGULAR),
-        (ui_family, FC_WEIGHT_BOLD),
-        ("monospace", FC_WEIGHT_REGULAR),
+    let ui_family = CString::new(ui_family).unwrap_or_default();
+    let families = [
+        (ui_family.as_c_str(), FC_WEIGHT_REGULAR, None),
+        (ui_family.as_c_str(), FC_WEIGHT_BOLD, None),
+        (c"sans-serif", FC_WEIGHT_REGULAR, None),
+        (c"emoji", FC_WEIGHT_REGULAR, None),
+        (c"monospace", FC_WEIGHT_REGULAR, None),
     ];
-    let mut files: Vec<PathBuf> = named.into_iter().filter_map(best).collect();
-    files.extend(covering().unwrap_or_default());
-    files
+    let scripts = LANGUAGES.map(|language| (c"sans-serif", FC_WEIGHT_REGULAR, Some(language)));
+    families
+        .into_iter()
+        .chain(scripts)
+        .filter_map(best)
+        .collect()
 }

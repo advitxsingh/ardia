@@ -28,7 +28,6 @@ use std::{
 const FORMAT: &str = "ardia-font-index 2 fontdb 0.23.0";
 const LARGEST_INDEX: u64 = 64 << 20;
 const LONGEST_WAIT_FOR_EVERY_FONT: Duration = Duration::from_millis(150);
-const MOST_STARTER_FILES: usize = 19;
 const STRETCHES: [Stretch; 9] = [
     Stretch::UltraCondensed,
     Stretch::ExtraCondensed,
@@ -235,7 +234,7 @@ impl InstalledFonts {
                 && self.folders.iter().any(|folder| file.starts_with(folder))
                 && chosen.insert(file.clone())
         });
-        for file in files.take(MOST_STARTER_FILES) {
+        for file in files {
             let _ = scan.file(&file);
         }
         let (database, _) = scan.finish();
