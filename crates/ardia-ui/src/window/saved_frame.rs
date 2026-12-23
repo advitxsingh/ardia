@@ -140,14 +140,20 @@ pub fn watch(
 ) {
     let mut timer: Option<Task<()>> = None;
     let mut last = placement(window.window_bounds());
+    let mut last_geometry = None;
     let x11 = cx.compositor_name() == super::X11_COMPOSITOR;
     cx.observe_window_bounds(window, move |_, window, cx| {
+        let bounds = window.window_bounds();
+        let geometry_changed = x11 && {
+            let geometry = (window.bounds(), bounds);
+            last_geometry.replace(geometry) != Some(geometry)
+        };
         if window.is_visible()
-            && let Some(placed) = observed_placement(window.window_bounds(), last, x11)
+            && let Some(placed) = observed_placement(bounds, last, x11)
             && last.replace(placed) != Some(placed)
         {
             note(&host, &id, placed);
-        } else if !x11 {
+        } else if !geometry_changed {
             return;
         }
         let id = id.clone();

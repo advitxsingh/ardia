@@ -2442,66 +2442,76 @@ mod linux_host {
                     "move only {move_only}, configure first {configure_first}, dispatch between {dispatch_between}"
                 );
 
-                if window.is_fullscreen() || window.is_maximized() {
-                    let maximized_before_restore = window.is_maximized();
-                    let window: Rc<dyn PlatformWindow> = Rc::from(window);
-                    let weak = Rc::downgrade(&window);
-                    let observed = Rc::new(RefCell::new(Vec::new()));
-                    let moves = observed.clone();
-                    window.on_moved(Box::new(move || {
-                        moves
-                            .borrow_mut()
-                            .push(weak.upgrade().unwrap().window_bounds());
-                    }));
-                    let restored = [65, 85, 880, 640];
-                    if configure_first {
-                        place(engine, xid, restored);
-                    }
-                    if configure_first && dispatch_between {
-                        host.pump_until(
-                            || device_bounds(window.as_ref()) == restored,
-                            "the restore before unmaximizing",
-                        );
-                    }
-                    engine
-                        .delete_property(xid, atom(engine, b"_NET_WM_STATE"))
-                        .unwrap();
-                    engine.sync().unwrap();
-                    if !configure_first {
-                        if dispatch_between {
-                            host.pump_until(
-                                || !window.is_maximized() && !window.is_fullscreen(),
-                                "the state to clear before the restore configure",
-                            );
-                        }
-                        place(engine, xid, restored);
-                    }
-                    host.pump_until(
-                        || {
-                            device_bounds(window.as_ref()) == restored
-                                && !window.is_maximized()
-                                && !window.is_fullscreen()
-                        },
-                        "the window to return to its normal size",
-                    );
-                    let restored = window.bounds();
-                    assert_eq!(window.window_bounds(), WindowBounds::Windowed(restored));
-                    if configure_first && maximized_before_restore {
-                        assert_eq!(*observed.borrow(), [WindowBounds::Windowed(restored)]);
-                    }
-                    engine
-                        .change_property32(
-                            xproto::PropMode::REPLACE,
-                            xid,
-                            property,
-                            kind,
-                            &maximized,
-                        )
-                        .unwrap();
-                    engine.sync().unwrap();
-                    host.pump_until(|| window.is_maximized(), "maximize again after restoring");
-                    assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
+                let settled_before_restore = move_only;
+                if settled_before_restore {
+                    window.confirm_window_bounds();
                 }
+                let maximized_before_restore = window.is_maximized();
+                let window: Rc<dyn PlatformWindow> = Rc::from(window);
+                let weak = Rc::downgrade(&window);
+                let observed = Rc::new(RefCell::new(Vec::new()));
+                let moves = observed.clone();
+                let seen = state_seen.clone();
+                window.on_moved(Box::new(move || {
+                    seen.set(true);
+                    moves
+                        .borrow_mut()
+                        .push(weak.upgrade().unwrap().window_bounds());
+                }));
+                let restored = [65, 85, 880, 640];
+                if configure_first {
+                    place(engine, xid, restored);
+                }
+                if configure_first && dispatch_between {
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == restored,
+                        "the restore before unmaximizing",
+                    );
+                }
+                state_seen.set(false);
+                engine.delete_property(xid, property).unwrap();
+                engine.sync().unwrap();
+                if !configure_first {
+                    if dispatch_between {
+                        host.pump_until(
+                            || state_seen.get() || (atoms == fullscreen && !window.is_fullscreen()),
+                            "the state to clear before the restore configure",
+                        );
+                        if settled_before_restore {
+                            assert_eq!(window.window_bounds(), WindowBounds::Windowed(normal));
+                        }
+                    }
+                    place(engine, xid, restored);
+                }
+                host.pump_until(
+                    || {
+                        device_bounds(window.as_ref()) == restored
+                            && (state_seen.get()
+                                || (atoms == fullscreen && !window.is_fullscreen()))
+                    },
+                    "the window to return to its normal size",
+                );
+                let restored = window.bounds();
+                assert_eq!(
+                    window.window_bounds(),
+                    WindowBounds::Windowed(restored),
+                    "restoring {atoms:?}, move only {move_only}, configure first {configure_first}, dispatch between {dispatch_between}"
+                );
+                if configure_first && maximized_before_restore {
+                    assert_eq!(*observed.borrow(), [WindowBounds::Windowed(restored)]);
+                }
+                engine
+                    .change_property32(
+                        xproto::PropMode::REPLACE,
+                        xid,
+                        atom(engine, b"_NET_WM_STATE"),
+                        xproto::AtomEnum::ATOM,
+                        &maximized,
+                    )
+                    .unwrap();
+                engine.sync().unwrap();
+                host.pump_until(|| window.is_maximized(), "maximize again after restoring");
+                assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
             }
         }
     }
@@ -3102,6 +3112,7 @@ mod linux_host {
             [526, 328, 700, 500],
             "a framed window moved with its frame reports the frame's new place"
         );
+        window.confirm_window_bounds();
         engine
             .configure_window(frame, &xproto::ConfigureWindowAux::new().x(320))
             .unwrap();
@@ -3111,6 +3122,19 @@ mod linux_host {
             "the pointer to report the frame's move without ConfigureNotify",
         );
         let normal = window.bounds();
+        place(engine, xid, [6, 28, 1050, 800]);
+        host.pump_until(
+            || device_bounds(window.as_ref())[2] == 1050,
+            "an early resize before a mode change",
+        );
+        engine
+            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(220))
+            .unwrap();
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((460, 410)));
+        host.pump_until(
+            || device_bounds(window.as_ref())[0] == 226,
+            "a pointer event during the resize",
+        );
         engine
             .change_property32(
                 xproto::PropMode::REPLACE,

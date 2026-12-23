@@ -277,7 +277,8 @@ pub struct X11WindowState {
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     normal_bounds: Bounds<Pixels>,
-    bounds_at_mode_change: Option<Bounds<Pixels>>,
+    mode_change: Option<Bounds<Pixels>>,
+    settled_managed_bounds: Option<Bounds<Pixels>>,
     pub(crate) scale_factor: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
@@ -311,15 +312,32 @@ pub struct X11WindowState {
 impl X11WindowState {
     fn mode_property_changed(&mut self, was_managed: bool) {
         if was_managed != self.managed_geometry() {
+            if was_managed && self.settled_managed_bounds != Some(self.bounds) {
+                self.confirm_normal_bounds();
+            }
+            self.mode_change = Some(self.bounds);
+        }
+    }
+
+    fn configured(&mut self, was_managed: bool) {
+        if self.mode_change == Some(self.bounds) {
+            return;
+        }
+        let previous = self.mode_change.take();
+        if !self.managed_geometry() && (was_managed || previous.is_some()) {
             self.confirm_normal_bounds();
-            self.bounds_at_mode_change = Some(self.bounds);
+        } else if was_managed && let Some(previous) = previous {
+            self.normal_bounds = previous;
         }
     }
 
     fn confirm_normal_bounds(&mut self) {
-        self.bounds_at_mode_change = None;
-        if !self.hidden && !self.managed_geometry() {
+        self.mode_change = None;
+        if self.managed_geometry() {
+            self.settled_managed_bounds = Some(self.bounds);
+        } else if !self.hidden {
             self.normal_bounds = self.bounds;
+            self.settled_managed_bounds = None;
         }
     }
 
@@ -886,7 +904,8 @@ impl X11WindowState {
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
                 normal_bounds: bounds.to_pixels(scale_factor),
-                bounds_at_mode_change: None,
+                mode_change: None,
+                settled_managed_bounds: None,
                 scale_factor,
                 renderer: Some(renderer),
                 render_xcb: Rc::clone(render_xcb),
@@ -1493,8 +1512,13 @@ impl X11WindowStatePtr {
             let origin = origin.map(|f| px(f as f32 / scale_factor));
             let moved = state.bounds.origin != origin;
             state.bounds.origin = origin;
-            if moved && !state.managed_geometry() {
-                state.confirm_normal_bounds();
+            if moved
+                && !state.hidden
+                && state.mode_change.is_none()
+                && !state.managed_geometry()
+                && state.bounds.size == state.normal_bounds.size
+            {
+                state.normal_bounds.origin = origin;
             }
             moved
         };
@@ -1545,15 +1569,7 @@ impl X11WindowStatePtr {
         }
 
         if wm_state.is_some() {
-            let previous = state.bounds_at_mode_change.take();
-            if !state.managed_geometry() && (was_managed || previous.is_some()) {
-                state.confirm_normal_bounds();
-            } else if was_managed
-                && let Some(previous) = previous
-                && previous != state.bounds
-            {
-                state.normal_bounds = previous;
-            }
+            state.configured(was_managed);
         }
 
         let gpu_size = gpu_size?;
@@ -1699,7 +1715,7 @@ impl PlatformWindow for X11Window {
             WindowBounds::Fullscreen(state.normal_bounds)
         } else if state.maximized_vertical && state.maximized_horizontal {
             WindowBounds::Maximized(state.normal_bounds)
-        } else if state.hidden || state.managed_geometry() {
+        } else if state.hidden || state.managed_geometry() || state.mode_change.is_some() {
             WindowBounds::Windowed(state.normal_bounds)
         } else {
             WindowBounds::Windowed(state.bounds)
