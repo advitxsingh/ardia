@@ -632,12 +632,13 @@ public final class WebTab: NSObject {
       let rgb = Self.rgb(view.underPageBackgroundColor.resolvedColor(with: view.traitCollection))
       if tab.state.backgroundColor != rgb { tab.state.backgroundColor = rgb }
     }
-    watch(\.fullscreenState) { tab, view in
-      let fullscreen = view.fullscreenState != .notInFullscreen
-      guard tab.state.isFullscreen != fullscreen else { return }
-      tab.state.isFullscreen = fullscreen
-      if !fullscreen { tab.returnFromFullscreen(view) }
-    }
+    watch(\.fullscreenState) { tab, view in tab.fullscreenChanged(view.fullscreenState != .notInFullscreen, in: view) }
+  }
+
+  func fullscreenChanged(_ fullscreen: Bool, in view: WKWebView) {
+    guard state.isFullscreen != fullscreen else { return }
+    state.isFullscreen = fullscreen
+    if !fullscreen { returnFromFullscreen(view) }
   }
 
   private static func title(of view: WKWebView) -> String {
