@@ -84,6 +84,32 @@ struct BrowsingModeTests {
     #expect(model.isIncognito)
   }
 
+  @Test(arguments: [("regular", false), ("private", true)])
+  func `launch search opens in the page's mode and gives it back after the other mode is asked for`(tab: String, incognito: Bool) {
+    let model = model(on: tab)
+    model.scenePhaseChanged(.active)
+    model.openSearchOnLaunch()
+    #expect(model.shell.search == SearchSession(anchor: nil, incognito: incognito))
+    model.openSearch(SearchSession(anchor: nil, incognito: !incognito))
+    #expect(model.isIncognito == !incognito)
+    model.send(.closeSearch)
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test(arguments: [("regular", false), ("private", true)])
+  func `Voice Search that closes launch search gives the page's mode back`(tab: String, incognito: Bool) throws {
+    let model = model(on: tab)
+    model.scenePhaseChanged(.active)
+    model.openSearchOnLaunch()
+    #expect(model.shell.search != nil)
+    model.receive(url: try #require(URL(string: "ardiarust://voice?sig=secret")))
+    #expect(model.shell.search == nil)
+    #expect(model.shell.cover == .voiceSearch)
+    #expect(!model.isIncognito)
+    model.send(.dismissCover)
+    #expect(model.isIncognito == incognito)
+  }
+
   @Test func `a sheet that replaces Voice Search gives the mode back`() throws {
     let model = model(on: "private")
     model.receive(url: try #require(URL(string: "ardiarust://voice?sig=secret")))

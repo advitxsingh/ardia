@@ -48,6 +48,8 @@ public final class AppModel {
   @ObservationIgnored private var hydrationPending = true
   @ObservationIgnored private var launchLinks: [ReceivedLink] = []
   @ObservationIgnored private var linkEpoch = 0
+  @ObservationIgnored private var launchHasDestination = false
+  @ObservationIgnored private var launchSearchWaiting = false
   @ObservationIgnored private var restoredSurface: Surface?
   @ObservationIgnored private var modeBeforeDetour: Bool?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
@@ -169,7 +171,21 @@ public final class AppModel {
     }
   }
 
+  public func openSearchOnLaunch() {
+    launchSearchWaiting = true
+    openWaitingLaunchSearch()
+  }
+
+  private func openWaitingLaunchSearch() {
+    guard launchSearchWaiting, scenePhase == .active else { return }
+    launchSearchWaiting = false
+    hydrate()
+    guard !launchHasDestination, !shell.isPresenting, !shell.isOnboarding else { return }
+    openSearch(SearchSession(anchor: nil, incognito: isIncognito))
+  }
+
   public func send(_ event: ShellEvent) {
+    if event == .dismissAll || event.opensSearch { launchHasDestination = true }
     let wasOnboarding = shell.isOnboarding
     let surface = shell.surface
     let hadCover = shell.cover != nil
@@ -268,6 +284,7 @@ public final class AppModel {
         return .failure(.duplicate)
       }
       linkEpoch += 1
+      launchHasDestination = true
       if received.origin == .defaultBrowser { openedAsDefaultBrowser = true }
       if shell.isOnboarding, !received.link.isInbox {
         heldLink = received
@@ -293,6 +310,7 @@ public final class AppModel {
       send(.openSearch(SearchSession(anchor: nil, query: query ?? "", incognito: isIncognito)))
     case .voiceSearch:
       if canSearchByVoice() {
+        send(.closeSearch)
         enterDetour(incognito: false)
         send(.presentCover(.voiceSearch))
       } else {
@@ -307,6 +325,7 @@ public final class AppModel {
       if hydrationPending { refreshTabs() }
       openTab(id: id, origin: received.origin)
     case .macTabs:
+      send(.closeSearch)
       send(isSyncEnabled() ? .present(.spaces) : .present(.settings(page: "sync")))
     case .downloads:
       send(.closeSearch)
@@ -417,6 +436,7 @@ public final class AppModel {
     default:
       break
     }
+    openWaitingLaunchSearch()
   }
 
   public func protectedDataWillBecomeUnavailable() {
