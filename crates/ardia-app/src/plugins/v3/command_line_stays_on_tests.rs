@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -76,8 +76,8 @@ fn copy_folder(from: &Path, to: &Path) {
 
 #[cfg(unix)]
 fn copy_other(from: &Path, to: &Path) {
-    if let Ok(target) = std::fs::read_link(from) {
-        std::os::unix::fs::symlink(target, to).unwrap();
+    if from.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from).unwrap(), to).unwrap();
     }
 }
 
@@ -247,16 +247,16 @@ impl Machine {
     fn crash(&mut self) {
         let run = self.run.take().expect("Ardia is running");
         assert!(run.app.store().flush(Duration::from_secs(10)));
-        let as_killed = self.bench.scratch.root.join("as-killed");
-        copy_folder(&self.bench.data, &as_killed);
+        let as_killed = self.fresh_copy(&self.bench.data);
         Self::close(run);
-        self.set_data_aside();
-        std::fs::rename(&as_killed, &self.bench.data).unwrap();
+        self.bench.data = as_killed;
     }
 
-    fn set_data_aside(&self) {
-        let aside = format!("aside-{}", uuid::Uuid::new_v4().simple());
-        std::fs::rename(&self.bench.data, self.bench.scratch.root.join(aside)).unwrap();
+    fn fresh_copy(&self, from: &Path) -> PathBuf {
+        let name = format!("data-{}", uuid::Uuid::new_v4().simple());
+        let copy = self.bench.scratch.root.join(name);
+        copy_folder(from, &copy);
+        copy
     }
 
     fn pump(&self) {

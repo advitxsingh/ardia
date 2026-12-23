@@ -252,8 +252,7 @@ impl Machine {
     }
 
     fn launch_from(&mut self, folder: &Folder) {
-        self.set_data_aside();
-        copy_folder(&folder.data, &self.bench.data);
+        self.bench.data = self.fresh_copy(&folder.data);
         self.pinned_build = folder.build.clone();
         self.pinned_version = folder.version.clone();
         self.launch();
