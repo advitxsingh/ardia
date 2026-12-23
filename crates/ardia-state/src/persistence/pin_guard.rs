@@ -672,7 +672,7 @@ mod tests {
             PinBackupOutcome::None,
             "retrying the same unsaved state does not write a second backup"
         );
-        assert_eq!(load_pin_backups(&dir).len(), 1);
+        assert_eq!(load_pin_backups(&dir).unwrap().len(), 1);
 
         let pin_b = after_a.windows[&win]
             .tab_ids
@@ -698,7 +698,7 @@ mod tests {
                 beside: false
             }
         );
-        let backups = load_pin_backups(&dir);
+        let backups = load_pin_backups(&dir).unwrap();
         assert_eq!(
             backups.len(),
             1,
@@ -744,7 +744,7 @@ mod tests {
                 .unwrap(),
             PinBackupOutcome::None
         );
-        assert!(load_pin_backups(&dir).is_empty());
+        assert!(load_pin_backups(&dir).unwrap().is_empty());
     }
 
     #[test]
@@ -853,7 +853,7 @@ mod tests {
             )
             .unwrap();
         guard.prepare(&dir, &Arc::new(dropped), now + 10).unwrap();
-        let backups = load_pin_backups(&dir);
+        let backups = load_pin_backups(&dir).unwrap();
         let backed = &backups[0].pins[default_profile.as_str()].tabs[0];
         assert_eq!(backed.snapshot.url, "https://a.example/");
         assert_eq!(backed.snapshot.title, "Home Title");
@@ -927,7 +927,7 @@ mod tests {
                 beside: false
             }
         );
-        let backups = load_pin_backups(&dir);
+        let backups = load_pin_backups(&dir).unwrap();
         assert_eq!(backups[0].dropped.get(default_profile.as_str()), Some(&2));
     }
 
@@ -1052,7 +1052,7 @@ mod tests {
                 "case {i}"
             );
             assert_eq!(dir.list("pins-backup-").len(), 1, "case {i}");
-            let loaded = load_pin_backups(&dir);
+            let loaded = load_pin_backups(&dir).unwrap();
             assert!(
                 loaded.iter().any(|entry| entry.at == now),
                 "case {i}: load_pin_backups returns beside-written entry"
@@ -1173,7 +1173,7 @@ mod tests {
             }
         );
         assert!(dir.list("pins-backup-").is_empty());
-        let backups = load_pin_backups(&dir);
+        let backups = load_pin_backups(&dir).unwrap();
         assert_eq!(backups.len(), 2);
         assert_eq!(
             backups[0].pins[default_profile.as_str()]

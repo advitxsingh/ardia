@@ -1,0 +1,10 @@
+id: unreported-folder-listing
+valid:
+  - "fn f(dir: &DataDir) -> io::Result<Vec<String>> { dir.try_list(DAILY_BACKUP) }"
+  - "impl DataDir { pub fn list(&self, prefix: &str) -> Vec<String> { Vec::new() } }"
+  - "#[cfg(test)] mod tests { fn f(dir: &DataDir) { dir.list(DAILY_BACKUP); } }"
+  - "#[test] fn counts() { assert_eq!(data_dir.list(DAILY_BACKUP).len(), 1); }"
+invalid:
+  - "fn f(dir: &DataDir) -> Vec<String> { dir.list(DAILY_BACKUP) }"
+  - "impl SessionFiles { fn f(&self) -> usize { self.dir.list(prefix).into_iter().count() } }"
+  - "fn f(dir: &DataDir) -> Vec<String> { DataDir::list(dir, DAILY_BACKUP) }"

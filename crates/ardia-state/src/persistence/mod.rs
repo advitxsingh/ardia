@@ -534,16 +534,32 @@ impl DataDir {
     }
 
     pub fn list(&self, prefix: &str) -> Vec<String> {
-        let Ok(entries) = fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
-        let mut names: Vec<String> = entries
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|n| n.starts_with(prefix))
-            .collect();
-        names.sort();
-        names
+        fs::read_dir(&self.root).map_or_else(
+            |_| Vec::new(),
+            |entries| names_starting_with(prefix, entries.filter_map(Result::ok)),
+        )
     }
+
+    pub fn try_list(&self, prefix: &str) -> io::Result<Vec<String>> {
+        let entries = match fs::read_dir(&self.root) {
+            Err(problem) if problem.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?.collect::<io::Result<Vec<_>>>()?,
+        };
+        Ok(names_starting_with(prefix, entries))
+    }
+}
+
+fn names_starting_with(
+    prefix: &str,
+    entries: impl IntoIterator<Item = fs::DirEntry>,
+) -> Vec<String> {
+    let mut names: Vec<String> = entries
+        .into_iter()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with(prefix))
+        .collect();
+    names.sort();
+    names
 }
 
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;

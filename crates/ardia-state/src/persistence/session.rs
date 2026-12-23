@@ -114,6 +114,7 @@ pub struct LoadReport {
     pub from_version: Option<u64>,
     pub dropped_rows: usize,
     pub problem: Option<&'static str>,
+    pub backups_unlisted: Option<String>,
     pub newer_build: bool,
     pub windows_realigned_to_auto_hide_tabs: usize,
 }
@@ -471,10 +472,10 @@ fn backup_stamp(dir: &DataDir, name: &str) -> Option<Millis> {
     stamp.backup_at.as_ref().and_then(crate::json::as_millis)
 }
 
-fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> Option<Millis> {
+fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> std::io::Result<Option<Millis>> {
     let recent = |at: Millis| (now - at).abs() < BACKUP_EVERY_MS;
     let mut candidates: Vec<(Millis, u64, String, bool)> = dir
-        .list(prefix)
+        .try_list(prefix)?
         .into_iter()
         .filter_map(|name| {
             let seq = backup_seq(prefix, &name)?;
@@ -486,7 +487,7 @@ fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> Option<Millis>
         })
         .collect();
     candidates.sort_by_key(|(at, seq, _, _)| std::cmp::Reverse((*at, *seq)));
-    candidates
+    Ok(candidates
         .into_iter()
         .find_map(|(at, _, name, read_in_full)| {
             if read_in_full {
@@ -495,7 +496,7 @@ fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> Option<Millis>
             backup_session(dir, &name)
                 .map(|(_, at)| (now - at).abs())
                 .filter(|age| *age < BACKUP_EVERY_MS)
-        })
+        }))
 }
 
 fn backup_seq(prefix: &str, name: &str) -> Option<u64> {
@@ -515,18 +516,36 @@ struct Backup {
     doc: Map<String, Value>,
 }
 
-fn backups(dir: &DataDir, prefixes: &[&str], now: Millis) -> Vec<Backup> {
-    let mut found: Vec<Backup> = prefixes
-        .iter()
-        .flat_map(|prefix| {
-            dir.list(prefix).into_iter().filter_map(move |name| {
-                let seq = backup_seq(prefix, &name)?;
-                backup_session(dir, &name).map(|(doc, at)| Backup { name, seq, at, doc })
-            })
-        })
-        .collect();
-    found.sort_by_key(|b| std::cmp::Reverse((plausible(b.at, now), b.at, b.seq)));
-    found
+struct Backups {
+    parsed: Vec<Backup>,
+    malformed: Vec<(u64, String)>,
+}
+
+fn backups(dir: &DataDir, prefixes: &[&str], now: Millis) -> std::io::Result<Backups> {
+    let mut parsed: Vec<Backup> = Vec::new();
+    let mut malformed: Vec<(u64, String)> = Vec::new();
+    for name in dir.try_list("")? {
+        let Some(seq) = prefixes.iter().find_map(|prefix| backup_seq(prefix, &name)) else {
+            continue;
+        };
+        match backup_session(dir, &name) {
+            Some((doc, at)) => parsed.push(Backup { name, seq, at, doc }),
+            None => malformed.push((seq, name)),
+        }
+    }
+    parsed.sort_by_key(|b| std::cmp::Reverse((plausible(b.at, now), b.at, b.seq)));
+    malformed.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
+    Ok(Backups { parsed, malformed })
+}
+
+fn next_seq(used: &HashSet<u64>) -> u64 {
+    let after_newest = used.iter().max().map_or(1, |m| m.saturating_add(1));
+    if after_newest <= MAX_BACKUP_SEQ {
+        return after_newest;
+    }
+    (1..=MAX_BACKUP_SEQ)
+        .find(|seq| !used.contains(seq))
+        .unwrap_or(after_newest)
 }
 
 enum Found {
@@ -570,6 +589,7 @@ pub fn load<T>(
         from_version: None,
         dropped_rows: 0,
         problem: None,
+        backups_unlisted: None,
         newer_build: false,
         windows_realigned_to_auto_hide_tabs: 0,
     };
@@ -653,7 +673,14 @@ pub fn load<T>(
             partial = Some((value, source, lost, realigned));
         }
         if report.problem.is_some() || report.newer_build {
-            for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
+            let found = match backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
+                Ok(found) => found.parsed,
+                Err(problem) => {
+                    report.backups_unlisted = Some(problem.to_string());
+                    Vec::new()
+                }
+            };
+            for backup in found {
                 let (value, lost, realigned) = prepared(backup.doc);
                 let source = SessionSource::Backup {
                     name: backup.name,
@@ -737,21 +764,9 @@ impl SessionFiles {
         self.keep_aside
     }
 
-    fn next_seq(&self, prefix: &str, tried: &HashSet<u64>) -> u64 {
-        let used: HashSet<u64> = self
-            .dir
-            .list(prefix)
-            .iter()
-            .filter_map(|n| backup_seq(prefix, n))
-            .chain(tried.iter().copied())
-            .collect();
-        let after_newest = used.iter().max().map_or(1, |m| m.saturating_add(1));
-        if after_newest <= MAX_BACKUP_SEQ {
-            return after_newest;
-        }
-        (1..=MAX_BACKUP_SEQ)
-            .find(|seq| !used.contains(seq))
-            .unwrap_or(after_newest)
+    fn used_seqs(&self, prefix: &str) -> std::io::Result<HashSet<u64>> {
+        let names = self.dir.try_list(prefix)?;
+        Ok(names.iter().filter_map(|n| backup_seq(prefix, n)).collect())
     }
 
     fn create_backup(
@@ -759,16 +774,16 @@ impl SessionFiles {
         prefix: &str,
         at: Millis,
         session: &str,
+        mut used: HashSet<u64>,
     ) -> Result<String, PersistError> {
         let body = format!("{{\"backupAt\":{at},\"session\":{session}}}");
-        let mut tried = HashSet::new();
         for _ in 0..5 {
-            let seq = self.next_seq(prefix, &tried);
+            let seq = next_seq(&used);
             let name = format!("{prefix}{seq}.json");
             if backup_seq(prefix, &name).is_some() && self.dir.create_new(&name, body.as_bytes())? {
                 return Ok(name);
             }
-            tried.insert(seq);
+            used.insert(seq);
         }
         Err(PersistError::Io(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
@@ -776,24 +791,16 @@ impl SessionFiles {
         )))
     }
 
-    fn prune(&self, prefix: &str, kept: usize, written: &str, now: Millis) {
+    fn prune(&self, prefix: &str, kept: usize, written: &str, now: Millis) -> std::io::Result<()> {
         if self.recovering {
-            return;
+            return Ok(());
         }
-        let parsed = backups(&self.dir, &[prefix], now);
+        let Backups { parsed, malformed } = backups(&self.dir, &[prefix], now)?;
         let newest_whole = parsed
             .iter()
             .find(|b| plausible(b.at, now))
             .or_else(|| parsed.first())
             .map(|b| b.name.clone());
-        let mut malformed: Vec<(u64, String)> = self
-            .dir
-            .list(prefix)
-            .into_iter()
-            .filter(|n| !parsed.iter().any(|b| b.name == *n))
-            .filter_map(|n| backup_seq(prefix, &n).map(|seq| (seq, n)))
-            .collect();
-        malformed.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
         let order = parsed
             .into_iter()
             .map(|b| b.name)
@@ -803,6 +810,7 @@ impl SessionFiles {
                 let _ = self.dir.remove(&name);
             }
         }
+        Ok(())
     }
 
     fn write_session_with<F, W>(
@@ -838,9 +846,10 @@ impl SessionFiles {
             }
         }
         if let Some(original) = &self.premigration {
-            let name = self.create_backup(MIGRATION_BACKUP, now, original)?;
+            let used = self.used_seqs(MIGRATION_BACKUP).unwrap_or_default();
+            let name = self.create_backup(MIGRATION_BACKUP, now, original, used)?;
             self.premigration = None;
-            self.prune(MIGRATION_BACKUP, MIGRATION_BACKUPS_KEPT, &name, now);
+            let _ = self.prune(MIGRATION_BACKUP, MIGRATION_BACKUPS_KEPT, &name, now);
         }
         write_primary(&self.dir, &self.target, json.as_bytes())?;
         self.written.wrote(json.as_bytes());
@@ -860,15 +869,17 @@ impl SessionFiles {
             return Ok(());
         }
         if self.target == SESSION && now >= self.next_daily_check {
-            if let Some(age) = recent_backup_age(&self.dir, DAILY_BACKUP, now) {
+            if let Some(age) = recent_backup_age(&self.dir, DAILY_BACKUP, now)? {
                 self.next_daily_check = now + BACKUP_EVERY_MS - age;
                 self.recovering = false;
                 return Ok(());
             }
-            let name = self.create_backup(DAILY_BACKUP, now, json)?;
-            self.prune(DAILY_BACKUP, DAILY_BACKUPS_KEPT, &name, now);
+            let used = self.used_seqs(DAILY_BACKUP)?;
+            let name = self.create_backup(DAILY_BACKUP, now, json, used)?;
+            let pruned = self.prune(DAILY_BACKUP, DAILY_BACKUPS_KEPT, &name, now);
             self.recovering = false;
             self.next_daily_check = now + BACKUP_EVERY_MS;
+            pruned?;
         }
         Ok(())
     }
@@ -882,6 +893,7 @@ impl SessionFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persistence::documents::load_pin_backups;
     use serde_json::json;
 
     const NOW: Millis = 1_795_656_501_578;
@@ -1483,12 +1495,93 @@ mod tests {
             .filter(|n| backup_seq(MIGRATION_BACKUP, n).is_some())
             .count();
         assert_eq!(written, 1);
-        let fresh = SessionFiles::new(
-            DataDir::new(tempfile::tempdir().unwrap().path()),
-            SESSION.to_owned(),
+        assert_eq!(next_seq(&HashSet::from([1, 2])), 3);
+    }
+
+    #[test]
+    fn a_missing_folder_has_no_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path().join("missing"));
+        assert!(data_dir.try_list("").unwrap().is_empty());
+        assert_eq!(
+            recent_backup_age(&data_dir, DAILY_BACKUP, NOW).unwrap(),
+            None
         );
-        let tried: HashSet<u64> = [1, 2].into();
-        assert_eq!(fresh.next_seq(MIGRATION_BACKUP, &tried), 3);
+        assert!(load_pin_backups(&data_dir).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    fn while_unlistable<T>(dir: &DataDir, act: impl FnOnce() -> T) -> Option<T> {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return None;
+        }
+        let mode = |m: u32| {
+            std::fs::set_permissions(dir.root(), std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o300);
+        let seen = act();
+        mode(0o700);
+        Some(seen)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unlistable_folder_is_an_error_and_loses_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        for day in 1..=9 {
+            let at = NOW - (12 - day) * BACKUP_EVERY_MS;
+            put_backup(
+                &data_dir,
+                &format!("{DAILY_BACKUP}{day}.json"),
+                at,
+                &sample(),
+            );
+        }
+        let mut files = SessionFiles::new(data_dir.clone(), SESSION.to_owned());
+        let Some((refused, daily)) = while_unlistable(&data_dir, || {
+            let refused = [
+                recent_backup_age(&data_dir, DAILY_BACKUP, NOW).map(|_| ()),
+                backups(&data_dir, &[DAILY_BACKUP], NOW).map(|_| ()),
+                files.used_seqs(DAILY_BACKUP).map(|_| ()),
+                load_pin_backups(&data_dir).map(|_| ()),
+                files.prune(
+                    DAILY_BACKUP,
+                    DAILY_BACKUPS_KEPT,
+                    "session-backup-9.json",
+                    NOW,
+                ),
+            ];
+            (refused, files.write_daily_backup("{}", NOW))
+        }) else {
+            return;
+        };
+        let denied = std::io::ErrorKind::PermissionDenied;
+        for (i, outcome) in refused.into_iter().enumerate() {
+            assert_eq!(outcome.map_err(|e| e.kind()), Err(denied), "case {i}");
+        }
+        assert!(matches!(daily, Err(PersistError::Io(e)) if e.kind() == denied));
+        assert_eq!(data_dir.list(DAILY_BACKUP).len(), 9);
+        assert_eq!(files.next_daily_check, 0, "the backup is still due");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_session_reports_backups_that_can_t_be_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        data_dir.write_atomic(SESSION, b"{broken").unwrap();
+        put_backup(&data_dir, "session-backup-1.json", NOW, &sample());
+        let Some((_, report, _)) = while_unlistable(&data_dir, || load_plain(&data_dir)) else {
+            return;
+        };
+        assert_eq!(report.source, SessionSource::Fresh);
+        assert!(report.problem.is_some());
+        assert!(report.backups_unlisted.is_some());
+        let (_, listed, _) = load_plain(&data_dir);
+        assert!(matches!(listed.source, SessionSource::Backup { .. }));
+        assert_eq!(listed.backups_unlisted, None);
     }
 
     #[test]

@@ -606,10 +606,10 @@ fn pin_backups_in_file(dir: &DataDir, name: &str) -> Vec<PinBackup> {
         .unwrap_or_default()
 }
 
-pub fn load_pin_backups(dir: &DataDir) -> Vec<PinBackup> {
+pub fn load_pin_backups(dir: &DataDir) -> std::io::Result<Vec<PinBackup>> {
     let mut backups = pin_backups_in_file(dir, PINS_BACKUP);
     let mut beside: Vec<String> = dir
-        .list("pins-backup-")
+        .try_list("pins-backup-")?
         .into_iter()
         .filter(|name| name.ends_with(".json"))
         .collect();
@@ -618,7 +618,7 @@ pub fn load_pin_backups(dir: &DataDir) -> Vec<PinBackup> {
         backups.extend(pin_backups_in_file(dir, &name));
     }
     backups.sort_by_key(|backup| backup.at);
-    backups
+    Ok(backups)
 }
 
 pub fn append_pin_backup(dir: &DataDir, backup: PinBackup) -> Result<bool, PersistError> {
@@ -884,7 +884,7 @@ mod tests {
         assert!(load_recent_apps(&data).is_empty());
         assert!(load_bookmarks(&data, 0).is_empty());
         assert!(load_shared_folders(&data).is_empty());
-        assert!(load_pin_backups(&data).is_empty());
+        assert!(load_pin_backups(&data).unwrap().is_empty());
         assert_eq!(load_onboarding(&data), None);
         data.write_atomic(LINK_SOURCES, br#"{"version": 1, "apps": [{"bundleId": "com.a", "name": "A"}, {"bundleId": "COM.A", "name": "A2"}, {"name": " "}]}"#).unwrap();
         assert_eq!(load_recent_apps(&data).len(), 1);
@@ -899,7 +899,7 @@ mod tests {
             )
             .unwrap();
         }
-        let backups = load_pin_backups(&data);
+        let backups = load_pin_backups(&data).unwrap();
         assert_eq!((backups.len(), backups[0].at), (MAX_PIN_BACKUPS, 5));
     }
 

@@ -28,7 +28,7 @@ fn launch(root: &Path) -> Opened {
         BrowserState::hydrate(data, NOW)
     });
     let in_session = pin_census(&loaded.value).into_values().flatten();
-    let backups = documents::load_pin_backups(&dir);
+    let backups = documents::load_pin_backups(&dir).unwrap();
     let in_backups = backups
         .iter()
         .flat_map(|backup| backup.pins.values())

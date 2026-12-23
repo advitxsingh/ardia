@@ -1245,7 +1245,7 @@ mod fence_tests {
             second.pin_backup,
             PinBackupOutcome::BackedUp { pins: 1, .. }
         ));
-        assert_eq!(documents::load_pin_backups(&fresh_data).len(), 1);
+        assert_eq!(documents::load_pin_backups(&fresh_data).unwrap().len(), 1);
     }
 
     #[test]

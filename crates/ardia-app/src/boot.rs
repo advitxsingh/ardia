@@ -185,10 +185,15 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         has_saved_session,
     );
     log::info!(
-        "session from {:?} ({} rows dropped{}), program control {}",
+        "session from {:?} ({} rows dropped{}{}), program control {}",
         report.source,
         report.dropped_rows,
         report.problem.map(|p| format!(", {p}")).unwrap_or_default(),
+        report
+            .backups_unlisted
+            .as_ref()
+            .map(|p| format!(", couldn't list the backups: {p}"))
+            .unwrap_or_default(),
         if store.snapshot().settings.cli_control {
             "on"
         } else {

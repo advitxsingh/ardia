@@ -1,0 +1,18 @@
+id: unreported-folder-listing
+language: rust
+severity: error
+message: "DataDir::list answers a folder it can't read with an empty list, so backups that are there count as missing"
+note: "Call DataDir::try_list and pass its error on: only a missing folder is empty."
+files:
+  - crates/ardia-state/src/persistence/**/*.rs
+ignores:
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/test_support.rs
+rule:
+  all:
+    - any:
+        - pattern: $DIR.list($PREFIX)
+        - pattern: DataDir::list
+    - not:
+        matches: in-test-code

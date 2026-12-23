@@ -58,7 +58,7 @@ fn dropping_pins_writes_pins_backup_json_before_session_json() {
     let store = open_store(&dir);
     let (_win, profile, tile, _row) = open_window_with_pins(&store);
     assert!(
-        load_pin_backups(&dir).is_empty(),
+        load_pin_backups(&dir).unwrap().is_empty(),
         "saving new pins creates no backup"
     );
 
@@ -70,7 +70,7 @@ fn dropping_pins_writes_pins_backup_json_before_session_json() {
         .unwrap();
     assert!(store.flush(Duration::from_secs(5)));
 
-    let backups = load_pin_backups(&dir);
+    let backups = load_pin_backups(&dir).unwrap();
     assert_eq!(backups.len(), 1, "dropping a pin writes one backup entry");
     assert_eq!(backups[0].dropped.get(profile.as_str()), Some(&1));
     let saved = backups[0]
@@ -95,7 +95,7 @@ fn closing_window_to_park_or_deleting_profile_writes_no_pin_backup() {
     store.dispatch(Action::CloseWindow { window: win }).unwrap();
     assert!(store.flush(Duration::from_secs(5)));
     assert!(
-        load_pin_backups(&dir).is_empty(),
+        load_pin_backups(&dir).unwrap().is_empty(),
         "closing the last window parks its pins instead of dropping them"
     );
 
@@ -131,7 +131,7 @@ fn closing_window_to_park_or_deleting_profile_writes_no_pin_backup() {
         .unwrap();
     assert!(store.flush(Duration::from_secs(5)));
     assert!(
-        load_pin_backups(&dir).is_empty(),
+        load_pin_backups(&dir).unwrap().is_empty(),
         "deleting a profile intentionally discards its pins without creating a backup"
     );
 }
@@ -210,7 +210,7 @@ fn backup_preserves_pinned_folders_splits_and_duplicate_url_pins() {
         .unwrap();
     assert!(store.flush(Duration::from_secs(5)));
 
-    let backups = load_pin_backups(&dir);
+    let backups = load_pin_backups(&dir).unwrap();
     assert_eq!(backups.len(), 1);
     let park = backups[0].pins.get(profile.as_str()).unwrap();
     let same_count = park
@@ -383,7 +383,7 @@ fn upgrade_from_0249_profile_keeps_all_pins_and_guards_subsequent_drops() {
         .unwrap();
     assert!(store.flush(Duration::from_secs(5)));
     assert!(
-        load_pin_backups(&dir).is_empty(),
+        load_pin_backups(&dir).unwrap().is_empty(),
         "adopting parked pins on switch drops nothing and writes no backup"
     );
 
@@ -423,7 +423,7 @@ fn upgrade_from_0249_profile_keeps_all_pins_and_guards_subsequent_drops() {
         })
         .unwrap();
     assert!(reloaded.flush(Duration::from_secs(5)));
-    let backups = load_pin_backups(&dir);
+    let backups = load_pin_backups(&dir).unwrap();
     assert_eq!(backups.len(), 1);
     assert_eq!(backups[0].dropped.get("work"), Some(&1));
     let saved_work = backups[0].pins.get("work").expect("work pins backed up");
