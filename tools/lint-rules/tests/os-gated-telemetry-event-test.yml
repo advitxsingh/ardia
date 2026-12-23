@@ -10,3 +10,5 @@ invalid:
   - "fn sample(props: Map<String, Value>) {\n    #[cfg(not(windows))]\n    ardia_telemetry::capture(\"perf_launch\", props);\n}"
   - "fn sample(props: Map<String, Value>) {\n    if cfg!(target_os = \"macos\") {\n        ardia_telemetry::capture(\"perf_launch\", props);\n    }\n}"
   - "#[cfg(any(target_os = \"linux\", windows))]\nimpl Reporter {\n    fn send(&self, props: Map<String, Value>) {\n        capture(\"page_process_gone\", props);\n    }\n}"
+  - "#[cfg(any(\n    target_os = \"linux\",\n    target_os = \"windows\",\n))]\nfn send_memory(props: Map<String, Value>) {\n    ardia_telemetry::capture(\"perf_memory\", props);\n}"
+  - "fn sample(props: Map<String, Value>) {\n    if cfg!(any(\n        target_os = \"linux\",\n        target_os = \"windows\",\n    )) {\n        ardia_telemetry::capture(\"perf_launch\", props);\n    }\n}"

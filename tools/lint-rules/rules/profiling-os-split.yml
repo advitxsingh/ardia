@@ -18,6 +18,6 @@ ignores:
 rule:
   any:
     - kind: attribute_item
-      regex: '^#\s*\[\s*cfg\s*\(.*\b(target_os|windows|unix|target_family)\b'
+      regex: '(?s)^#\s*\[\s*cfg\s*\(.*\b(target_os|windows|unix|target_family)\b'
     - kind: macro_invocation
-      regex: '^cfg!\s*\(.*\b(target_os|windows|unix|target_family)\b'
+      regex: '(?s)^cfg!\s*\(.*\b(target_os|windows|unix|target_family)\b'

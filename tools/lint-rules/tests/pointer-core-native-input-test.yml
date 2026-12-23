@@ -11,6 +11,7 @@ invalid:
   - "fn keys(flags: u64) -> bool {\n    flags & objc2_app_kit::NSEventModifierFlags::Shift.0 as u64 != 0\n}"
   - "#[cfg(windows)]\nfn install() {}"
   - "#[cfg(target_os = \"macos\")]\nfn install() {}"
+  - "#[cfg(any(\n    target_os = \"linux\",\n    target_os = \"windows\",\n))]\nfn install() {}"
   - "fn kind(message: u32) -> bool {\n    message == WM_XBUTTONDOWN\n}"
   - "fn held() -> bool {\n    unsafe { GetKeyState(VK_SHIFT as i32) < 0 }\n}"
   - "fn button(event: &NSEvent) -> i64 {\n    event.buttonNumber() as i64\n}"

@@ -1291,7 +1291,10 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   const rustSpecs = [...rustCatalog.matchAll(/\bspec\(\s*Command::(\w+),([\s\S]*?)(?=\bspec\(\s*Command::|^\];)/gm)];
   const nativeKeys = new Set(rustSpecs.flatMap(([, id, spec]) => matches(spec, /\.keys\(\s*&\[([\s\S]*?)\]\)/g).flatMap(quoted).map((key) => `${ids.get(id)} ${key}`)));
   const nativeMenus = production(read("crates/ardia-engine/src/macos/menu.rs"));
-  const actions = new Set(matches(nativeMenus, /\bcommand\(\s*(?:&?format!\([^\n]+?\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g));
+  const menuCommand = /\bcommand\(\s*(?:&?format!\((?:[^()]|\((?:[^()]|\([^()]*\))*\))+\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g;
+  assert.deepEqual(matches('command(\n    &format!(\n        "Quit {}",\n        title(app.name()),\n    ),\n    "quit",\n)', menuCommand), ["quit"]);
+  assert.deepEqual(matches('command(&format!("Open {app}"), id).item(),\nstandard(&format!("Hide {app}"), "hide:")', menuCommand), []);
+  const actions = new Set(matches(nativeMenus, menuCommand));
   for (const id of matches(nativeMenus, /\bentries\(\s*&context\.\w+\s*,\s*"([^"]+)"/g)) actions.add(id);
   const menuBridge = production(read(`${app}/menu_bridge.rs`));
   const appMenuActions = matches(menuBridge, /^\s*"([^"]+)"(?:\s*\|\s*"[^"]+")*\s*=>/gm);
@@ -1302,6 +1305,17 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   }
   assert.ok(baseline.defaultShortcuts.some((key) => key.startsWith("tabSwitcher:")), "the baseline declares tab switcher keys");
   requireParity(baseline.defaultShortcuts, nativeKeys);
+});
+
+test("lint rules that read a cfg see one wrapped over several lines", () => {
+  const stopsAtNewline = (regex) => /cfg/.test(regex) && !/^\(\?[a-zA-Z]*s[a-zA-Z]*\)/.test(regex)
+    && /\.[*+]/.test(regex.replace(/\\./g, "_").replace(/\[[^\]]*\]/g, "_"));
+  const found = files("tools/lint-rules", (path) => path.endsWith(".yml")).flatMap((path) => read(path).split("\n").flatMap((line, at) => {
+    const value = line.match(/\bregex:\s*(.+)/)?.[1] ?? "";
+    const regex = value.replace(/^'|'$/g, "").replace(/^"(.*)"$/, (_, text) => text.replaceAll("\\\\", "\\"));
+    return stopsAtNewline(regex) ? [`${path}:${at + 1}`] : [];
+  }));
+  assert.deepEqual(found, [], "start the regex with (?s): `.` stops at the line break rustfmt puts in a long cfg");
 });
 
 function expressionAt(source, start) {
