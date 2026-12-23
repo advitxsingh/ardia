@@ -8,7 +8,7 @@ UBO_VERSION="1.77.4-5"
 UBO_ASSET_ID="850907705"
 UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
-UBO_PATCH="54"
+UBO_PATCH="55"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 py="$(command -v python3 || command -v python)"
@@ -1551,6 +1551,424 @@ const ardiaCompileUntil = (steps, deadline) => {
     }
 };
 """)
+def add(rel, source):
+    path = os.path.join(ext, rel)
+    if os.path.exists(path):
+        sys.exit(f"ubo.sh: {rel} already exists")
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(source)
+add("js/ardia-engine-worker.js", r"""const inert = (known = {}) => new Proxy(function() {}, {
+    get(_, key) {
+        if ( Object.hasOwn(known, key) ) { return known[key]; }
+        if ( key === Symbol.toPrimitive ) { return ( ) => ''; }
+        return key === 'then' ? undefined : inert();
+    },
+    apply: ( ) => inert(),
+    construct: ( ) => inert(),
+});
+
+const hints = {};
+let engine;
+let built;
+
+const load = async ( ) => {
+    Object.assign(self, {
+        browser: inert(),
+        chrome: inert(),
+        vAPI: inert({
+            localStorage: {
+                getItem: ( ) => null,
+                setItem(key, value) { hints[key] = value; },
+            },
+            webextFlavor: { env: [], soup: new Set() },
+        }),
+    });
+    const [ { CompiledListReader }, network, extended ] = await Promise.all([
+        import('./static-filtering-io.js'),
+        import('./static-net-filtering.js'),
+        import('./static-ext-filtering.js'),
+    ]);
+    return { CompiledListReader, network: network.default, extended: extended.default };
+};
+
+const jobs = {
+    async apply({ content, options }) {
+        engine ??= await load();
+        const { CompiledListReader, network, extended } = engine;
+        const accepted = network.acceptedCount + extended.acceptedCount;
+        const discarded = network.discardedCount + extended.discardedCount;
+        if ( content !== '' ) {
+            const reader = new CompiledListReader(content);
+            network.fromCompiled(reader);
+            extended.fromCompiledContent(reader, options);
+        }
+        const entryCount = network.acceptedCount + extended.acceptedCount - accepted;
+        const entryUsedCount = entryCount -
+            (network.discardedCount + extended.discardedCount - discarded);
+        return { entryCount, entryUsedCount };
+    },
+    async finish() {
+        engine ??= await load();
+        engine.network.freeze();
+        engine.extended.freeze();
+        built = { network: engine.network.toSelfie(), extended: engine.extended.toSelfie() };
+        return { ...built, hints };
+    },
+    async serialize({ data, options }) {
+        const { serialize } = await import('./s14e-serializer.js');
+        return serialize(data, options);
+    },
+    async save({ options }) {
+        const network = await jobs.serialize({ data: built.network, options });
+        const extended = await jobs.serialize({ data: built.extended, options });
+        return { ...built, texts: { network, extended } };
+    },
+};
+
+self.onmessage = async ({ data }) => {
+    try {
+        self.postMessage({ result: await jobs[data.what](data) });
+    } catch (reason) {
+        self.postMessage({ error: `${reason}` });
+    }
+};
+""")
+add("js/ardia-engine.js", r"""const answerWithinMs = 60000;
+
+export const openArdiaWorker = ( ) => {
+    const worker = new Worker('js/ardia-engine-worker.js', { type: 'module' });
+    let failure;
+    let settle = ( ) => {};
+    const fail = error => {
+        failure ??= error;
+        settle({ error });
+    };
+    worker.onmessage = ({ data }) => settle(data);
+    worker.onmessageerror = ( ) => fail('unreadable answer');
+    worker.onerror = ({ message }) => fail(message || 'worker error');
+    return {
+        ask: (what, details) => new Promise((resolve, reject) => {
+            const timer = setTimeout(( ) => fail(`no answer to ${what}`), answerWithinMs);
+            settle = ({ error, result }) => {
+                clearTimeout(timer);
+                if ( error === undefined ) { return resolve(result); }
+                reject(new Error(`Engine worker: ${error}`));
+            };
+            if ( failure !== undefined ) { return fail(failure); }
+            worker.postMessage({ what, ...details });
+        }),
+        close() {
+            worker.terminate();
+            fail('closed');
+        },
+    };
+};
+
+export const serializeInWorker = async (data, options) => {
+    const worker = openArdiaWorker();
+    try {
+        return await worker.ask('serialize', { data, options });
+    } finally {
+        worker.close();
+    }
+};
+""")
+patch("js/assets.js",
+      "    await cacheStorage.set({ [`cache/${assetKey}`]: content });\n",
+      r"""    await cacheStorage.set(
+        { [`cache/${assetKey}`]: content },
+        { [`cache/${assetKey}`]: options.serialized }
+    );
+""")
+patch("js/assets.js",
+      "assets.toCache = async function(assetKey, content) {\n    return assetCacheWrite(assetKey, content);\n",
+      "assets.toCache = async function(assetKey, content, serialized) {\n    return assetCacheWrite(assetKey, content, { serialized });\n")
+patch("js/cachestorage.js",
+      "import { ubolog } from './console.js';\n",
+      "import { serializeInWorker } from './ardia-engine.js';\nimport { ubolog } from './console.js';\n")
+patch("js/cachestorage.js",
+      "const pendingWrite = new Map();\n",
+      r"""const pendingWrite = new Map();
+const latestWrite = new Map();
+const forgetWrite = key => {
+    pendingWrite.delete(key);
+    latestWrite.delete(key);
+};
+""")
+patch("js/cachestorage.js",
+      r"""        const after = await s14e.serializeAsync(data, {
+            compress: µbhs.cacheStorageCompression,
+            compressThreshold: µbhs.cacheStorageCompressionThreshold,
+            multithreaded: µbhs.cacheStorageMultithread,
+        });
+        bin[key] = after;
+""",
+      r"""        const options = {
+            compress: µbhs.cacheStorageCompression,
+            compressThreshold: µbhs.cacheStorageCompressionThreshold,
+            multithreaded: µbhs.cacheStorageMultithread,
+        };
+        const isLarge = typeof data === 'string'
+            ? data.length >= 262144
+            : /^cache\/selfie\/static\w+FilteringEngine$/.test(key);
+        if ( isLarge && µb.readyToFilter ) {
+            bin[key] = await serializeInWorker(data, options).catch(ubolog);
+        }
+        bin[key] ??= await s14e.serializeAsync(data, options);
+""")
+patch("js/cachestorage.js",
+      "        async set(rawbin) {\n            const keys = Object.keys(rawbin);\n",
+      "        async set(bin, serialized = {}) {\n            const rawbin = { ...bin };\n            const keys = Object.keys(rawbin);\n            for ( const key of keys ) { latestWrite.set(key, rawbin); }\n")
+patch("js/cachestorage.js",
+      r"""                const serializedbin = {};
+                const promises = [];
+                for ( const key of keys ) {
+                    promises.push(compress(serializedbin, key, rawbin[key]));
+                }
+                await Promise.all(promises);
+""",
+      r"""                const serializedbin = {};
+                const promises = [];
+                for ( const key of keys ) {
+                    serializedbin[key] = serialized[key];
+                    if ( serialized[key] !== undefined ) { continue; }
+                    promises.push(compress(serializedbin, key, rawbin[key]));
+                }
+                await Promise.all(promises);
+                for ( const key of keys ) {
+                    if ( latestWrite.get(key) === rawbin ) { continue; }
+                    delete rawbin[key];
+                    delete serializedbin[key];
+                }
+""")
+patch("js/cachestorage.js",
+      "            for ( const key of keys ) {\n                pendingWrite.delete(key);\n            }\n",
+      r"""            for ( const key of keys ) {
+                if ( latestWrite.get(key) === rawbin ) { forgetWrite(key); }
+            }
+""")
+patch("js/cachestorage.js",
+      "        remove(...args) {\n            cacheAPIs[fastCache].remove(...args);\n",
+      r"""        remove(...args) {
+            keysFromGetArg(args[0]).forEach(forgetWrite);
+            cacheAPIs[fastCache].remove(...args);
+""")
+patch("js/cachestorage.js",
+      "        clear(...args) {\n            cacheAPIs[fastCache].clear(...args);\n",
+      "        clear(...args) {\n            Array.from(latestWrite.keys()).forEach(forgetWrite);\n            cacheAPIs[fastCache].clear(...args);\n")
+patch("js/storage.js",
+      "import logger from './logger.js';\n",
+      "import logger from './logger.js';\nimport { openArdiaWorker } from './ardia-engine.js';\n")
+patch("js/storage.js",
+      "µb.applyCompiledFilters = function(rawText, firstparty) {\n",
+      r"""µb.ardiaCosmeticOptions = firstparty => ({
+    skipGenericCosmetic: µb.userSettings.ignoreGenericCosmeticFilters,
+    skipCosmetic: !firstparty && !µb.userSettings.parseAllABPHideFilters
+});
+
+µb.applyCompiledFilters = function(rawText, firstparty) {
+""")
+patch("js/storage.js",
+      r"""    staticExtFilteringEngine.fromCompiledContent(reader, {
+        skipGenericCosmetic: this.userSettings.ignoreGenericCosmeticFilters,
+        skipCosmetic: !firstparty && !this.userSettings.parseAllABPHideFilters
+    });
+""",
+      "    staticExtFilteringEngine.fromCompiledContent(reader, this.ardiaCosmeticOptions(firstparty));\n")
+patch("js/storage.js",
+      "    const compiledContent = this.compileFilters(rawDetails.content, {\n",
+      r"""    const compile = this.readyToFilter ? this.ardiaCompileInSlices : this.compileFilters;
+    const compiledContent = await compile(rawDetails.content, {
+""")
+patch("js/storage.js",
+      "    await this.saveUserFilters(details.content.trim() + '\\n' + filters);\n",
+      "    await this.saveUserFilters(details.content.trim() + '\\n' + filters);\n    this.ardiaBuildAgain();\n")
+patch("js/storage.js",
+      "    µb.ardiaListUpdated = ( ) => {\n",
+      r"""    let builder;
+
+    µb.ardiaBuildAgain = ( ) => {
+        again = µb.readyToFilter;
+    };
+
+    const buildInWorker = async lists => {
+        let worker;
+        try {
+            worker = openArdiaWorker();
+            const apply = (content, firstparty) =>
+                worker.ask('apply', { content, options: µb.ardiaCosmeticOptions(firstparty) });
+            if ( µb.inMemoryFilters.length !== 0 ) {
+                µb.inMemoryFiltersCompiled ||= µb.compileFilters(µb.inMemoryFilters.join('\n'), {
+                    assetKey: 'in-memory',
+                    trustedSource: true,
+                });
+                await apply(µb.inMemoryFiltersCompiled, true);
+            }
+            const addList = async (assetKey, { content, error }) => {
+                if ( error !== undefined ) {
+                    missingListKeys.push(assetKey);
+                    ubolog(error);
+                }
+                if ( content === undefined || again ) { return; }
+                Object.assign(lists[assetKey], await apply(content, assetKey === µb.userFiltersPath));
+                loadedListKeys.push(assetKey);
+            };
+            const late = [];
+            for ( const assetKey of Object.keys(lists) ) {
+                if ( lists[assetKey].off ) { continue; }
+                const reading = µb.getCompiledFilterList(assetKey).catch(error => ({ error }));
+                const details = await Promise.race([
+                    reading,
+                    new Promise(resolve => { setTimeout(resolve, 1000); }),
+                ]);
+                if ( again ) { return false; }
+                if ( details === undefined ) {
+                    late.push([ assetKey, reading ]);
+                } else {
+                    await addList(assetKey, details);
+                }
+            }
+            for ( const [ assetKey, reading ] of late ) {
+                await addList(assetKey, await reading);
+            }
+            if ( again ) { return false; }
+            const { network, extended, hints } = await worker.ask('finish');
+            if ( again ) { return false; }
+            for ( const [ key, value ] of Object.entries(hints) ) {
+                vAPI.localStorage.setItem(key, value);
+            }
+            if ( vAPI.Net.canSuspend() ) {
+                vAPI.net.suspend();
+                suspended = true;
+            }
+            staticExtFilteringEngine.reset();
+            if (
+                await staticExtFilteringEngine.fromSelfie(extended) !== true ||
+                staticNetFilteringEngine.fromSelfie(network) !== true
+            ) {
+                throw new Error('The engine built in the worker is not valid');
+            }
+            builder = worker;
+            return true;
+        } catch (reason) {
+            ubolog(reason);
+        } finally {
+            if ( builder === undefined ) { worker?.close(); }
+        }
+    };
+
+    µb.ardiaListUpdated = ( ) => {
+""")
+patch("js/storage.js",
+      "        staticNetFilteringEngine.freeze();\n        staticExtFilteringEngine.freeze();\n        redirectEngine.freeze();\n        if",
+      r"""        if ( builder === undefined ) {
+            staticNetFilteringEngine.freeze();
+            staticExtFilteringEngine.freeze();
+        }
+        redirectEngine.freeze();
+        if""")
+patch("js/storage.js",
+      "        µb.selfieManager.destroy();\n        µb.compiledFormatChanged = false;\n",
+      r"""        if ( builder === undefined ) {
+            µb.selfieManager.destroy();
+        } else {
+            µb.selfieManager.saveBuilt(builder);
+            builder = undefined;
+        }
+        µb.compiledFormatChanged = false;
+""")
+patch("js/storage.js", "    const onFilterListsReady = lists => {\n", "    const onFilterListsReady = async lists => {\n")
+patch("js/storage.js",
+      "        if ( vAPI.Net.canSuspend() && µb.readyToFilter ) {\n",
+      r"""        if ( µb.readyToFilter ) {
+            µb.selfieManager.destroy();
+            staticFilteringReverseLookup.resetLists();
+            const built = await buildInWorker(lists);
+            if ( built !== undefined ) { return built; }
+            loadedListKeys.length = 0;
+            missingListKeys = [];
+        }
+
+        if ( vAPI.Net.canSuspend() && µb.readyToFilter && suspended === false ) {
+""")
+patch("js/storage.js",
+      "                await onFilterListsReady(await µb.getAvailableLists());\n                onDone();\n",
+      "                if ( await onFilterListsReady(await µb.getAvailableLists()) !== false ) { onDone(); }\n")
+patch("js/storage.js", "            again = µb.readyToFilter;\n            return", "            µb.ardiaBuildAgain();\n            return")
+patch("js/storage.js",
+      "    const create = async function() {\n",
+      r"""    let edits = 0;
+    let saving = Promise.resolve();
+
+    const write = async (edit, network, extended, texts = {}) => {
+        if ( edit !== edits || µb.ardiaBuiltFrom === undefined ) { return; }
+        await Promise.all([
+            io.toCache('selfie/staticArdia2Main', {
+                magic: µb.systemSettings.selfieMagic,
+                availableFilterLists: µb.availableFilterLists,
+                builtFrom: µb.ardiaBuiltFrom,
+            }),
+            io.toCache('selfie/staticArdia2ExtFilteringEngine', extended, texts.extended),
+            io.toCache('selfie/staticArdia2NetFilteringEngine', network, texts.network),
+        ]);
+        if ( edit !== edits ) { return io.remove(/^selfie\/static/); }
+        µb.selfieIsInvalid = false;
+        ubolog('Filtering engine selfie created');
+    };
+
+    const save = (...args) => {
+        saving = saving.then(( ) => write(...args)).catch(ubolog);
+        return saving;
+    };
+
+    const saveBuilt = async worker => {
+        vAPI.alarms.clear('createSelfie');
+        createTimer.off();
+        const edit = edits;
+        try {
+            if ( µb.ardiaBuiltFrom === undefined ) { return; }
+            if ( µb.inMemoryFilters.length !== 0 ) { return; }
+            const { network, extended, texts } = await worker.ask('save', {
+                options: {
+                    compress: µb.hiddenSettings.cacheStorageCompression,
+                    compressThreshold: µb.hiddenSettings.cacheStorageCompressionThreshold,
+                },
+            });
+            save(edit, network, extended, texts);
+        } catch (reason) {
+            ubolog(reason);
+            destroy();
+        } finally {
+            worker.close();
+        }
+    };
+
+    const create = async function() {
+""")
+patch("js/storage.js",
+      r"""        await Promise.all([
+            io.toCache('selfie/staticArdia2Main', {
+                magic: µb.systemSettings.selfieMagic,
+                availableFilterLists: µb.availableFilterLists,
+                builtFrom: µb.ardiaBuiltFrom,
+            }),
+            io.toCache('selfie/staticArdia2ExtFilteringEngine',
+                staticExtFilteringEngine.toSelfie()
+            ),
+            io.toCache('selfie/staticArdia2NetFilteringEngine',
+                staticNetFilteringEngine.toSelfie()
+            ),
+        ]);
+        µb.selfieIsInvalid = false;
+        ubolog('Filtering engine selfie created');
+""",
+      "        await save(edits, staticNetFilteringEngine.toSelfie(), staticExtFilteringEngine.toSelfie());\n")
+patch("js/storage.js",
+      "    const destroy = function(options = {}) {\n",
+      "    const destroy = function(options = {}) {\n        edits += 1;\n")
+patch("js/storage.js",
+      "    µb.selfieManager = { load, create, destroy };\n",
+      "    µb.selfieManager = { load, create, destroy, saveBuilt };\n")
 PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
