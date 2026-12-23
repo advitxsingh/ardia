@@ -165,6 +165,27 @@ pub fn import_unlock_copy(
     }
 }
 
+pub const fn import_unlock_quiet(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac => {
+            "Ardia is still waiting for macOS, which may be asking about “{service}” in your keychain. The question can be behind another window. There's no hurry. To go on without this data, choose Skip Encrypted Data."
+        }
+        Platform::Linux => {
+            "Ardia is still waiting for your keyring, which may be asking you to unlock it. The question can be behind another window. To go on without this data, choose Skip Encrypted Data."
+        }
+        Platform::Windows => {
+            "Ardia is still waiting to read {name}'s folder, which may be on a slow or disconnected drive. To go on without this data, choose Skip Encrypted Data."
+        }
+    }
+}
+
+pub const fn import_unlock_waiting(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Mac | Platform::Linux => "Waiting for password…",
+        Platform::Windows => "Waiting for key…",
+    }
+}
+
 pub const fn os_name(platform: Platform) -> &'static str {
     match platform {
         Platform::Mac => "macOS",
@@ -314,6 +335,8 @@ mod tests {
                 copy.synced_folder_examples,
                 &unlock_lead,
                 &unlock_detail,
+                import_unlock_quiet(platform),
+                import_unlock_waiting(platform),
                 &format!("this {}", copy.computer),
                 &format!("This {}", copy.computer_title),
             ] {
@@ -324,6 +347,16 @@ mod tests {
                 );
                 assert!(!text.contains("Mac"), "{platform:?}: {text}");
             }
+        }
+    }
+
+    #[test]
+    fn a_slow_key_on_windows_never_asks_for_a_password() {
+        for text in [
+            import_unlock_quiet(Platform::Windows),
+            import_unlock_waiting(Platform::Windows),
+        ] {
+            assert!(!text.to_lowercase().contains("password"), "{text}");
         }
     }
 

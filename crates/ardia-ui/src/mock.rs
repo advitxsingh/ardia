@@ -35,6 +35,7 @@ mod find;
 mod new_tab;
 mod plugins;
 mod profiles;
+mod unlocks;
 
 pub const ZOOM_LEVELS: [f64; 17] = [
     0.25,
@@ -482,7 +483,7 @@ pub struct MockUiHost {
     media: Mutex<crate::media::session::MediaBook>,
     display: Mutex<HashMap<TabId, crate::media::share::DisplayRequest>>,
     shares: Mutex<HashMap<TabId, (TabId, crate::media::share::TabShare)>>,
-    unlock_refused: Mutex<bool>,
+    unlocks: Mutex<unlocks::Unlocks>,
     native_popovers: Mutex<bool>,
 }
 
@@ -746,13 +747,9 @@ impl MockUiHost {
             media: Mutex::new(crate::media::session::MediaBook::default()),
             display: Mutex::new(HashMap::new()),
             shares: Mutex::new(HashMap::new()),
-            unlock_refused: Mutex::new(false),
+            unlocks: Mutex::default(),
             native_popovers: Mutex::new(false),
         })
-    }
-
-    pub fn refuse_unlock(&self, refused: bool) {
-        *self.unlock_refused.lock() = refused;
     }
 
     pub fn set_display_request(&self, tab: &TabId, request: crate::media::share::DisplayRequest) {
@@ -1714,19 +1711,10 @@ impl UiHost for MockUiHost {
 
     fn unlock_import(
         &self,
-        _browser_id: String,
+        browser_id: String,
         browser_name: String,
     ) -> futures::channel::oneshot::Receiver<Result<(), String>> {
-        let (answer, reply) = futures::channel::oneshot::channel();
-        let outcome = if *self.unlock_refused.lock() {
-            Err(format!(
-                "macOS didn't allow access to {browser_name}'s keychain item. Try again, or skip the encrypted data."
-            ))
-        } else {
-            Ok(())
-        };
-        let _ = answer.send(outcome);
-        reply
+        self.ask_for_key(browser_id, browser_name)
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {

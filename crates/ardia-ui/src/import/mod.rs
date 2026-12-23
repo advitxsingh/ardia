@@ -1,5 +1,6 @@
 pub mod engine_offer;
 pub mod steps;
+mod unlock;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
 
@@ -90,7 +91,7 @@ pub struct ImportWindowView {
     pub(crate) done_pending: bool,
     pub(crate) done_ready: bool,
     pub(crate) safari_cookies: bool,
-    pub(crate) unlocking: bool,
+    pub(crate) key_reads: std::collections::HashMap<String, unlock::KeyRead>,
     pub(crate) plan_source: Option<String>,
     pub(crate) preferred: Option<PreferredSource>,
     pub(crate) first_setup: bool,
@@ -145,7 +146,7 @@ impl ImportWindowView {
             done_pending: false,
             done_ready: false,
             safari_cookies: true,
-            unlocking: false,
+            key_reads: Default::default(),
             plan_source: None,
             preferred: None,
             first_setup: cx.try_global::<FirstSetupOpen>().is_some_and(|open| open.0),
@@ -413,41 +414,16 @@ impl ImportWindowView {
         }
     }
 
-    fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(browser) = self.chosen().cloned() else {
-            return;
-        };
-        if self.unlocking {
-            return;
-        }
-        self.unlocking = true;
-        self.stage = Stage::Unlock { error: None };
-        let answer = self.host.unlock_import(browser.id.clone(), browser.name);
-        cx.spawn_in(window, async move |view, cx| {
-            let outcome = answer.await.unwrap_or_else(|_| Err("cancelled".into()));
-            let _ = view.update(cx, |view, cx| {
-                view.unlocking = false;
-                if !matches!(view.stage, Stage::Unlock { .. }) {
-                    return;
-                }
-                match outcome {
-                    Ok(()) => {
-                        if let Some(plan) = view.plan() {
-                            view.start(plan);
-                        }
-                    }
-                    Err(error) => view.stage = Stage::Unlock { error: Some(error) },
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn start(&mut self, mut plan: ImportPlan) {
         plan.first_setup = self.first_setup;
         self.preferred = None;
         self.plan_source = Some(plan.source_id.clone());
+        if matches!(
+            self.key_reads.get(&plan.source_id),
+            Some(unlock::KeyRead::Held)
+        ) {
+            self.key_reads.remove(&plan.source_id);
+        }
         let after_run = self.host.import_progress().map(|progress| progress.run);
         self.stage = Stage::Started {
             source: plan.source_name.clone(),
@@ -1858,13 +1834,13 @@ impl Render for ImportWindowView {
                 ),
                 footer_button(
                     "import-unlock",
-                    if self.unlocking {
-                        "Waiting for password…"
+                    if self.key_wait_is_quiet().is_some() {
+                        crate::platform_copy::import_unlock_waiting(crate::platform_copy::PLATFORM)
                     } else {
                         "Continue"
                     },
                     true,
-                    self.unlocking,
+                    self.key_wait_is_quiet().is_some(),
                     "import:start",
                     self,
                 ),

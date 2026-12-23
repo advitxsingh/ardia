@@ -802,3 +802,171 @@ fn a_refused_engine_offer_stays_answered_when_the_run_reports_more_progress(
         "the offer button stays gone, so the failure counts once"
     );
 }
+
+fn open_with_held_keys(
+    cx: &mut TestAppContext,
+) -> (Arc<MockUiHost>, WindowHandle<ImportWindowView>) {
+    let (host, handle) = open(cx, chrome());
+    host.set_import_browsers(Some(vec![chrome(), listed("brave", "Brave")]));
+    host.hold_unlocks();
+    cx.run_until_parked();
+    ask_for_key(cx, handle, "chrome");
+    assert_eq!(host.unanswered_unlocks(), ["chrome"]);
+    (host, handle)
+}
+
+fn show_unlock(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>, browser: &str) {
+    send(cx, handle, &format!("import:source:{browser}"));
+    click(cx, handle, "import-start");
+    assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+}
+
+fn ask_for_key(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>, browser: &str) {
+    show_unlock(cx, handle, browser);
+    send(cx, handle, "import:start");
+}
+
+fn pass(cx: &mut TestAppContext, seconds: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+fn quiet(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>) -> bool {
+    shows(cx, handle, "import-unlock-quiet")
+}
+
+fn ran(host: &MockUiHost) -> bool {
+    host.calls()
+        .iter()
+        .any(|call| matches!(call, HostCall::RunImport(_)))
+}
+
+#[gpui::test]
+fn a_key_that_never_comes_says_so_after_ten_seconds_and_keeps_waiting(cx: &mut TestAppContext) {
+    let (host, handle) = open_with_held_keys(cx);
+    pass(cx, 9);
+    assert!(!quiet(cx, handle));
+    pass(cx, 1);
+    assert!(quiet(cx, handle));
+    pass(cx, 3600);
+    assert!(quiet(cx, handle));
+    assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+    send(cx, handle, "import:start");
+    assert_eq!(host.unanswered_unlocks(), ["chrome"]);
+    assert!(!ran(&host));
+    host.answer_unlock("chrome", Ok(()));
+    cx.run_until_parked();
+    assert!(last_plan(&host).kinds.contains(&"passwords".to_owned()));
+}
+
+#[gpui::test]
+fn skipping_a_quiet_key_imports_the_rest_and_its_late_answer_changes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (host, handle) = open_with_held_keys(cx);
+    pass(cx, 10);
+    click(cx, handle, "import-skip-encrypted");
+    assert_eq!(last_plan(&host).kinds, ["bookmarks"]);
+    host.take_calls();
+    let started = stage(cx, handle);
+    assert!(matches!(started, Stage::Started { .. }));
+    host.answer_unlock("chrome", Ok(()));
+    cx.run_until_parked();
+    assert_eq!(stage(cx, handle), started);
+    assert!(!ran(&host));
+}
+
+#[gpui::test]
+fn going_back_to_the_same_browser_keeps_its_question_and_its_clock(cx: &mut TestAppContext) {
+    let (host, handle) = open_with_held_keys(cx);
+    pass(cx, 6);
+    click(cx, handle, "import-back");
+    show_unlock(cx, handle, "chrome");
+    send(cx, handle, "import:start");
+    assert_eq!(host.unanswered_unlocks(), ["chrome"]);
+    pass(cx, 3);
+    assert!(!quiet(cx, handle));
+    pass(cx, 1);
+    assert!(quiet(cx, handle));
+}
+
+#[gpui::test]
+fn a_second_browser_unlocks_while_the_first_is_stuck(cx: &mut TestAppContext) {
+    let (host, handle) = open_with_held_keys(cx);
+    pass(cx, 6);
+    click(cx, handle, "import-back");
+    ask_for_key(cx, handle, "brave");
+    assert_eq!(host.unanswered_unlocks(), ["chrome", "brave"]);
+    pass(cx, 4);
+    assert!(
+        !quiet(cx, handle),
+        "the first browser's clock stays its own"
+    );
+    host.answer_unlock("chrome", Err("Chrome refused".into()));
+    cx.run_until_parked();
+    assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+    pass(cx, 6);
+    assert!(quiet(cx, handle));
+    host.answer_unlock("brave", Ok(()));
+    cx.run_until_parked();
+    assert_eq!(last_plan(&host).source_id, "brave");
+}
+
+#[gpui::test]
+fn a_key_that_came_while_away_waits_for_continue(cx: &mut TestAppContext) {
+    let (host, handle) = open_with_held_keys(cx);
+    click(cx, handle, "import-back");
+    ask_for_key(cx, handle, "brave");
+    host.answer_unlock("chrome", Ok(()));
+    cx.run_until_parked();
+    assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+    click(cx, handle, "import-back");
+    assert_eq!(stage(cx, handle), Stage::Choosing);
+    assert!(!ran(&host));
+    ask_for_key(cx, handle, "chrome");
+    assert_eq!(host.unanswered_unlocks(), ["brave"]);
+    assert_eq!(last_plan(&host).source_id, "chrome");
+    send(cx, handle, "import:again");
+    ask_for_key(cx, handle, "chrome");
+    assert_eq!(host.unanswered_unlocks(), ["brave", "chrome"]);
+}
+
+#[gpui::test]
+fn a_refused_key_can_be_tried_again_with_a_fresh_clock(cx: &mut TestAppContext) {
+    let (host, handle) = open_with_held_keys(cx);
+    pass(cx, 6);
+    host.answer_unlock("chrome", Err("Chrome refused".into()));
+    cx.run_until_parked();
+    let refused = Stage::Unlock {
+        error: Some("Chrome refused".into()),
+    };
+    assert_eq!(stage(cx, handle), refused);
+    send(cx, handle, "import:start");
+    assert_eq!(stage(cx, handle), Stage::Unlock { error: None });
+    pass(cx, 9);
+    assert!(!quiet(cx, handle), "the refused try's clock is gone");
+    pass(cx, 1);
+    assert!(quiet(cx, handle));
+    host.answer_unlock("chrome", Err("Chrome refused".into()));
+    cx.run_until_parked();
+    assert_eq!(stage(cx, handle), refused);
+    assert!(!quiet(cx, handle));
+}
+
+#[test]
+fn the_quiet_key_copy_is_translated_and_filled_on_every_platform() {
+    use crate::platform_copy::{Platform, import_unlock_quiet, import_unlock_waiting};
+    for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        for text in [
+            import_unlock_quiet(platform),
+            import_unlock_waiting(platform),
+        ] {
+            let [_, chinese] = crate::i18n::both(text);
+            assert!(!chinese.is_empty(), "{platform:?}: {text}");
+        }
+        let note = crate::import::steps::unlock_quiet_note(platform, "Brave Safe Storage", "Brave");
+        assert!(!note.contains('{'), "{platform:?}: {note}");
+        assert!(note.contains("Skip Encrypted Data"), "{platform:?}: {note}");
+    }
+}

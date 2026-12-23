@@ -5,7 +5,9 @@ use gpui::{IntoElement, ParentElement, SharedString, Styled, div, prelude::*};
 use crate::host_data::{ExtensionListing, source_notes};
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::msg::Msg;
-use crate::primitives::controls::{Badge, BadgeSize, BadgeTone, ButtonKind, PushButton};
+use crate::primitives::controls::{
+    Badge, BadgeSize, BadgeTone, ButtonKind, Notice, NoticeTone, PushButton,
+};
 use crate::scale::px;
 
 use super::{ImportWindowView, title_block};
@@ -335,6 +337,17 @@ pub fn unlock_copy_on(
     crate::platform_copy::import_unlock_copy(platform, APP, service, browser_name, many)
 }
 
+pub fn unlock_quiet_note(
+    platform: crate::platform_copy::Platform,
+    service: &str,
+    browser_name: &str,
+) -> String {
+    crate::i18n::tf(
+        crate::platform_copy::import_unlock_quiet(platform),
+        &[("service", service), ("name", browser_name)],
+    )
+}
+
 pub fn unlock_body(
     view: &ImportWindowView,
     browser_id: &str,
@@ -387,6 +400,14 @@ pub fn unlock_body(
                         .child(SharedString::from(detail)),
                 ),
         )
+        .when(view.key_wait_is_quiet() == Some(true), |this| {
+            this.child(div().mt(px(space::L)).child(Notice::new(
+                "import-unlock-quiet",
+                NoticeTone::Info,
+                unlock_quiet_note(crate::platform_copy::PLATFORM, service, browser_name),
+                &p,
+            )))
+        })
         .children(error_text(error, &p))
         .into_any_element()
 }
