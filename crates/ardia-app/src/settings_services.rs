@@ -1315,7 +1315,7 @@ mod tests {
         use futures::FutureExt;
         let engine = ardia_engine::MockBrowserEngine::started();
         engine.set_service_handler("ac_passwords_add", |_, _| Ok(json!({ "ok": true })));
-        let file = crate::path_picker::slow_file_tests::SlowFile::holding(
+        let mut file = crate::path_picker::slow_file_tests::SlowFile::holding(
             "url,username,password\nhttps://a.example/,alex,pw\n",
         );
         let (answer, chosen) = oneshot::channel();

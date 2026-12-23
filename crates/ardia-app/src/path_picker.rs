@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use futures::channel::oneshot;
 
+use crate::control_scope::PerScope;
 use crate::coordinator::AppCoordinator;
 
 pub type Picked = Result<Option<PathBuf>, String>;
@@ -66,8 +68,19 @@ pub fn save_folder() -> PathBuf {
 
 const STOPPED: &str = "the work stopped";
 
+static WRITING: PerScope<HashMap<PathBuf, oneshot::Receiver<()>>> = PerScope::new();
+
 pub(crate) async fn write_picked(path: PathBuf, text: String) -> Result<PathBuf, String> {
+    let (written, writing) = oneshot::channel::<()>();
+    let earlier = WRITING.with(|paths| {
+        paths.retain(|_, writing| matches!(writing.try_recv(), Ok(None)));
+        paths.insert(path.clone(), writing)
+    });
+    if let Some(earlier) = earlier {
+        let _ = earlier.await;
+    }
     crate::counted::prepare_in_background(None, "ardia-picked-write", move || {
+        let _written = written;
         std::fs::write(&path, text).map_err(|problem| problem.to_string())?;
         Ok(path)
     })

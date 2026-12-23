@@ -234,7 +234,7 @@ fn a_bookmark_export_to_a_slow_drive_never_holds_the_main_thread() {
         };
         app.poll_parked();
         let (id, _) = asked_paths(&app).remove(0);
-        let file = SlowFile::empty();
+        let mut file = SlowFile::empty();
         let path = file.path();
         app.answer_path_picker(id, Ok(Some(path.clone())));
         app.poll_parked();
