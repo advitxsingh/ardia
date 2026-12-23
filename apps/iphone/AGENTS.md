@@ -99,6 +99,8 @@ node apps/browser/src/conventions.test.mjs
   xcframework fails the build with a message to run `build-core.sh`. On a machine without `rustc` it only warns.
 - Only arm64 slices are built. Intel simulators and `x86_64` are not supported, so always pass `ARCHS=arm64`.
 - `swift test` covers the `ArdiaUI` modules that build on macOS. Some views compile only for iOS (`#if os(iOS)`).
+- Tests keep their store in memory with `ScratchDefaults` (`ArdiaTestSupport`), because every `UserDefaults(suiteName:)` name leaves a plist in
+  the Mac's `~/Library/Preferences`.
 - `ArdiaRuntime` and `ArdiaCoreKit` link the static library, so their tests run only on an iOS simulator.
 - Sync changes must keep `packages/sync` (the TypeScript side, still used by Android) in step. Regenerate vectors with
   `node scripts/mobile/sync-vectors.mjs` and run the `packages/sync` tests.
