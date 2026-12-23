@@ -12,8 +12,8 @@ extension SystemIntegration {
       throw .spaceGone
     }
     _ = hooks.select(id)
-    model?.isIncognito = false
     hooks.showTabs()
+    model?.isIncognito = false
   }
 
   func pageTarget(_ tab: TabEntity?) throws(IntentFailure) -> String {
@@ -29,9 +29,9 @@ extension SystemIntegration {
 
   func bring(tabID: String) {
     guard let model else { return }
-    model.isIncognito = false
     model.send(.dismissAll)
-    if model.selectedTab?.id != tabID { model.selectTab(id: tabID) }
+    guard model.selectedTab?.id == tabID || model.selectTab(id: tabID) else { return }
+    model.isIncognito = false
   }
 
   func load(_ url: URL, inTab tab: TabEntity) throws(IntentFailure) {

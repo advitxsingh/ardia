@@ -25,7 +25,6 @@ extension SystemIntegration {
       router.route(isPrivate ? .incognito : .open(url: page.url))
       return nil
     }
-    model.isIncognito = isPrivate
     model.send(.dismissAll)
     model.openPage(page, isPrivate: isPrivate)
     guard !isPrivate, let opened = model.selectedTab, !opened.isPrivate, opened.url == page.url else { return nil }
@@ -65,7 +64,6 @@ extension SystemIntegration {
       router.route(.open(url: page.url))
       return
     }
-    model.isIncognito = false
     model.send(.dismissAll)
     if let tab, let tabID = openTabIDs(for: [tab]).first {
       model.selectTab(id: tabID)

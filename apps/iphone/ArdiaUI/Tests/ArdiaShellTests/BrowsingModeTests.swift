@@ -166,6 +166,21 @@ struct BrowsingModeTests {
     #expect(model.isIncognito == incognito)
   }
 
+  @Test(
+    arguments: ["regular", "private"],
+    ["https://linked.example/", "ardiarust://search?q=swift&sig=secret", "ardiarust://tab/regular?sig=secret"])
+  func `a link that fails to open during a search goes back to the page's mode`(tab: String, link: String) async throws {
+    let model = model(on: tab)
+    let incognito = model.isIncognito
+    #expect(incognito == (tab == "private"))
+    model.openSearch(SearchSession(anchor: nil, incognito: !incognito))
+    await core.close()
+    model.receive(url: try #require(URL(string: link)))
+    #expect(model.shell.search == nil)
+    #expect(model.selectedTab?.id == tab)
+    #expect(model.isIncognito == incognito)
+  }
+
   @Test func `picking the page you're on from an Incognito search leaves Incognito`() {
     let model = model(on: "regular")
     model.openSearch(SearchSession(anchor: nil, incognito: true))

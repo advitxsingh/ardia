@@ -167,6 +167,16 @@ struct IntentActionTests {
     #expect(model.isIncognito)
   }
 
+  @Test func aNewTabThatFailsToSaveKeepsThePagesMode() async throws {
+    let (integration, model) = try integration()
+    model.selectTab(id: "priv")
+    model.openSearch(SearchSession(anchor: nil, incognito: false))
+    await model.core.close()
+    _ = try integration.createTab(url: try #require(URL(string: "https://docs.example/")), isPrivate: false)
+    #expect(model.selectedTab?.id == "priv")
+    #expect(model.isIncognito)
+  }
+
   @Test func bookmarksOpenFromTheCatalogNotFromTheirEntity() async throws {
     let (integration, model) = try integration()
     integration.installBookmarks { _ in

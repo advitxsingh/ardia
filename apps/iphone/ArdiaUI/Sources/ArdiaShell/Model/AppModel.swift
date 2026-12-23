@@ -402,7 +402,6 @@ public final class AppModel {
     guard let omnibox = core.omnibox else { return false }
     let resolved = omnibox.resolve("?" + query)
     guard !resolved.isEmpty, let url = try? core.validateExternalUrl(resolved, source: .deepLinkSigned), url.kind == .web else { return false }
-    isIncognito = false
     send(.dismissAll)
     openPage(url)
     return true
@@ -414,9 +413,8 @@ public final class AppModel {
         lastRefusal = .badParameter
         return
       }
-      isIncognito = open.isPrivate
       send(.dismissAll)
-      selectTab(id: open.id)
+      if selectTab(id: open.id) { isIncognito = open.isPrivate }
       return
     }
     guard origin.actsForThePerson else {
@@ -440,8 +438,8 @@ public final class AppModel {
     }
     guard let stored, restoreArchivedTab(stored, stillHere) else { return }
     guard stillHere else { return refreshTabs() }
-    isIncognito = false
     send(.dismissAll)
+    isIncognito = false
     refreshTabs()
     send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
   }
@@ -490,9 +488,9 @@ public final class AppModel {
 
   public func forgetSession() {
     tabs = core.tabsSnapshot()
-    isIncognito = false
     restoredSurface = nil
     send(.dismissAll)
+    isIncognito = false
     send(.showSelectedTab(hasPage: false))
   }
 
