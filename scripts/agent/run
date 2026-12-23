@@ -2,7 +2,8 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|macos-15|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-blacksmith|macos-26|macos-15|ubuntu|windows|windows-arm]
+#                     [--download RUN_ID/NAME]… [--timeout SECS]
 #                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -16,15 +17,22 @@
 # scripts/agent/run. For another Mac or CI the working tree (tracked changes and new files that aren't ignored,
 # secrets-like names and files over 5 MB left out) is committed as a snapshot. For CI it is pushed to
 # agent-check/<nonce>, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
-# workflow is main's) runs the command from the repository root on GitHub's macos-26. That run restores the Cargo cache
+# workflow is main's) runs the command from the repository root on GitHub's macos-26 when a free GitHub Mac slot is
+# open, or automatically falls back to Blacksmith's blacksmith-6vcpu-macos-27 when all AC_RUN_FREE_MACOS_SLOTS (default
+# 5) free Macs are busy or a dispatched macos-26 run waits in the queue past AC_RUN_MACOS_QUEUE_WAIT (default 180)
+# seconds (cancelling only our own waiting run). That run restores the Cargo cache
 # the GPUI workflow saved on main for the same runner, never writes one, and deletes the branch when it ends. To reuse
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
 #   --local          never go to CI or another Mac: wait for a slot here up to --wait (default 500 with --local), even
 #                    on battery or a short disk.
 #   --ci             go straight to CI.
 #   --runner ubuntu  run it on GitHub's ubuntu-24.04 instead; this always goes to CI and can't take --local.
-#   --runner macos-15  run it on GitHub's oldest free Mac, to try something on an older macOS; always on CI, without the
-#                    Cargo cache, which was built on macOS 26.
+#   --runner macos-blacksmith  run it directly on Blacksmith's blacksmith-6vcpu-macos-27 (macOS 27, 6 vCPU, warm
+#                    gpui-macos-v3 Cargo cache); always on CI.
+#   --runner macos-26  pin to GitHub's free macos-26 (macOS 26); always on CI, never falls back to Blacksmith, and waits
+#                    when all free Macs are busy.
+#   --runner macos-15  run it on GitHub's oldest free Mac (macOS 15), to try something on an older macOS; always on CI,
+#                    never falls back to Blacksmith, without the Cargo cache, which was built on macOS 26/27.
 #   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
 #                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
@@ -113,11 +121,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  macos-15 | ubuntu | windows | windows-arm)
+  macos-blacksmith | macos-26 | macos-15 | ubuntu | windows | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, macos-15, ubuntu, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-blacksmith, macos-26, macos-15, ubuntu, windows or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
@@ -684,22 +692,142 @@ list_what_goes_public() {
 }
 refuse_private_work
 branch="agent-check/$nonce"
+branches=("$branch")
 say "$blocked; sending it to CI"
 list_what_goes_public
 [[ ! -x "$here/ci-lane" ]] || "$here/ci-lane" wait || say "couldn't check whether a release holds CI; going on"
-push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
-if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
+
+runner_label() {
+  case "$1" in
+    macos | macos-26) echo "GitHub macos-26" ;;
+    macos-15) echo "GitHub macos-15" ;;
+    macos-blacksmith) echo "Blacksmith blacksmith-6vcpu-macos-27" ;;
+    ubuntu) echo "GitHub ubuntu-24.04" ;;
+    windows) echo "GitHub windows-latest" ;;
+    windows-arm) echo "GitHub windows-11-arm" ;;
+    *) echo "$1" ;;
+  esac
+}
+
+count_busy_free_macos() {
+  local limit=$1
+  python3 -I - "$limit" <<'PY'
+import datetime, json, subprocess, sys
+
+limit = int(sys.argv[1])
+free_labels = {"macos-26", "macos-15", "macos-latest"}
+mac_workflows = {
+    ".github/workflows/agent-check.yml",
+    ".github/workflows/gpui.yml",
+    ".github/workflows/release.yml",
+    ".github/workflows/ios-release.yml",
+    ".github/workflows/rust.yml",
+    ".github/workflows/perf-gate.yml",
+    ".github/workflows/engine-pgo.yml",
+}
+active_states = {"in_progress", "queued", "waiting", "pending", "requested"}
+cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=6)
+
+def api(path):
+    res = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    if res.returncode != 0:
+        return None
+    try:
+        return json.loads(res.stdout)
+    except Exception:
+        return None
+
+def fresh(run):
+    stamp = run.get("created_at") or ""
+    if not stamp:
+        return True
+    try:
+        created = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        return created >= cutoff
+    except Exception:
+        return True
+
+seen = set()
+priority = []
+other = []
+any_ok = False
+for status in ("in_progress", "queued"):
+    data = api(f"repos/{{owner}}/{{repo}}/actions/runs?status={status}&per_page=100")
+    if data is None:
+        continue
+    any_ok = True
+    for run in data.get("workflow_runs") or []:
+        rid = run.get("id")
+        if not rid or rid in seen or not fresh(run):
+            continue
+        seen.add(rid)
+        if (run.get("path") or "") in mac_workflows:
+            priority.append(rid)
+        else:
+            other.append(rid)
+if not any_ok:
+    sys.exit(1)
+
+busy = 0
+inspected = 0
+for rid in priority + other:
+    if busy >= limit or inspected >= 15:
+        break
+    inspected += 1
+    data = api(f"repos/{{owner}}/{{repo}}/actions/runs/{rid}/jobs?per_page=100")
+    if not data:
+        continue
+    for job in data.get("jobs") or []:
+        if (job.get("status") or "") not in active_states:
+            continue
+        labels = {str(label) for label in (job.get("labels") or [])}
+        if labels & free_labels:
+            busy += 1
+            if busy >= limit:
+                break
+print(busy)
+PY
+}
+
+push_branch() { git push -q --no-verify origin "$commit:refs/heads/$1" 2>&1; }
+delete_branches() {
+  local b
+  for b in "${branches[@]}"; do
+    git push -q --no-verify origin --delete "$b" >/dev/null 2>&1 || true
+  done
+}
+
+dispatch_runner=$runner
+free_macos_slots=${AC_RUN_FREE_MACOS_SLOTS:-5}
+queue_wait=${AC_RUN_MACOS_QUEUE_WAIT:-180}
+[[ "$free_macos_slots" =~ ^[1-9][0-9]*$ ]] || free_macos_slots=5
+[[ "$queue_wait" =~ ^[0-9]+$ ]] || queue_wait=180
+if [[ "$runner" == macos || "$runner" == macos-26 || "$runner" == macos-15 ]]; then
+  if busy_macos=$(count_busy_free_macos "$free_macos_slots" 2>/dev/null) && [[ "$busy_macos" =~ ^[0-9]+$ ]]; then
+    if ((busy_macos >= free_macos_slots)); then
+      if [[ "$runner" == macos ]]; then
+        dispatch_runner=macos-blacksmith
+        say "all ${free_macos_slots} free GitHub Macs are busy (${busy_macos} active/queued); using $(runner_label "$dispatch_runner") instead of $(runner_label macos)"
+      else
+        say "all ${free_macos_slots} free GitHub Macs are busy (${busy_macos} active/queued); keeping $(runner_label "$dispatch_runner") as requested and waiting"
+      fi
+    else
+      say "free GitHub Mac slot open (${busy_macos}/${free_macos_slots} busy); using $(runner_label "$dispatch_runner")"
+    fi
+  fi
+fi
+
+if ! push_error=$(push_branch "$branch") && ! push_error=$(push_branch "$branch"); then
   say "couldn't push $branch to origin after two tries; CI can't take it. git said: ${push_error:-nothing}"
   exit 75
 fi
-delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
 
 dispatch_downloads=()
 [[ -n "$downloads" ]] && dispatch_downloads=(-f "inputs[downloads]=$downloads")
 start_run() {
   gh api -i -X POST "repos/{owner}/{repo}/actions/workflows/agent-check.yml/dispatches" \
-    -f ref=main -f "inputs[sha]=$commit" -f "inputs[nonce]=$nonce" -f "inputs[command]=$command_line" \
-    -f "inputs[artifact]=$artifact" -f "inputs[runner]=$runner" ${dispatch_downloads[@]+"${dispatch_downloads[@]}"} -F return_run_details=true 2>&1
+    -f ref=main -f "inputs[sha]=$commit" -f "inputs[nonce]=$1" -f "inputs[command]=$command_line" \
+    -f "inputs[artifact]=$artifact" -f "inputs[runner]=$2" ${dispatch_downloads[@]+"${dispatch_downloads[@]}"} -F return_run_details=true 2>&1
 }
 limited_until() {
   printf '%s\n' "$1" | tr -d '\r' | awk -v now="$(date +%s)" -F ': ' '
@@ -710,65 +838,138 @@ limited_until() {
     END { if (refused && retry) print retry; else if (refused && left == "0") print reset }'
 }
 clock() { date -r "$1" +%H:%M 2>/dev/null || date -d "@$1" +%H:%M; }
-limit_deadline=$(($(date +%s) + timeout))
-shortest=1
-while :; do
-  dispatch=$(start_run)
-  until_s=$(limited_until "$dispatch")
-  [[ "$until_s" =~ ^[0-9]+$ ]] || break
-  soonest=$(($(date +%s) + shortest))
-  shortest=$((shortest * 2))
-  ((until_s >= soonest)) || until_s=$soonest
-  ((until_s < limit_deadline)) || break
-  say "GitHub's rate limit is used up until $(clock "$until_s"); the CI run starts then"
-  while (($(date +%s) <= until_s)); do sleep 1; done
-done
-dispatch=$(printf '%s\n' "$dispatch" | tr -d '\r' | awk '/^HTTP\// { head = 1 } !head { print } /^$/ { head = 0 }')
-run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk 'NR == 1')
-if [[ -z "$run_id" && -z "$until_s" ]]; then
-  for _ in $(seq 1 20); do
-    run_id=$(gh api "repos/{owner}/{repo}/actions/workflows/agent-check.yml/runs?event=workflow_dispatch&per_page=30" \
-      --jq ".workflow_runs[] | select(.display_title | contains(\"$nonce\")) | .id" 2>/dev/null | awk 'NR == 1')
-    [[ -n "$run_id" ]] && break
-    sleep 3
+dispatch_ci_run() {
+  local run_nonce=$1 run_target=$2 limit_deadline shortest until_s soonest
+  limit_deadline=$(($(date +%s) + timeout))
+  shortest=1
+  while :; do
+    dispatch=$(start_run "$run_nonce" "$run_target")
+    until_s=$(limited_until "$dispatch")
+    [[ "$until_s" =~ ^[0-9]+$ ]] || break
+    soonest=$(($(date +%s) + shortest))
+    shortest=$((shortest * 2))
+    ((until_s >= soonest)) || until_s=$soonest
+    ((until_s < limit_deadline)) || break
+    say "GitHub's rate limit is used up until $(clock "$until_s"); the CI run starts then"
+    while (($(date +%s) <= until_s)); do sleep 1; done
   done
-fi
-if [[ -z "$run_id" ]]; then
+  dispatch=$(printf '%s\n' "$dispatch" | tr -d '\r' | awk '/^HTTP\// { head = 1 } !head { print } /^$/ { head = 0 }')
+  dispatch_run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk 'NR == 1')
+  if [[ -z "$dispatch_run_id" && -z "$until_s" ]]; then
+    for _ in $(seq 1 20); do
+      dispatch_run_id=$(gh api "repos/{owner}/{repo}/actions/workflows/agent-check.yml/runs?event=workflow_dispatch&per_page=30" \
+        --jq ".workflow_runs[] | select(.display_title | contains(\"$run_nonce\")) | .id" 2>/dev/null | awk 'NR == 1')
+      [[ -n "$dispatch_run_id" ]] && break
+      sleep 3
+    done
+  fi
+  [[ -n "$dispatch_run_id" ]] || return 1
+  dispatch_url=$(printf '%s' "$dispatch" | sed -n 's/.*"html_url":[[:space:]]*"\(https:[^"]*\)".*/\1/p' | awk 'NR == 1')
+  [[ -n "$dispatch_url" ]] || dispatch_url="https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)/actions/runs/$dispatch_run_id"
+  return 0
+}
+if ! dispatch_ci_run "$nonce" "$dispatch_runner"; then
   say "the Agent check workflow didn't start: $dispatch"
-  delete_branch
+  delete_branches
   exit 75
 fi
-url=$(printf '%s' "$dispatch" | sed -n 's/.*"html_url":[[:space:]]*"\(https:[^"]*\)".*/\1/p' | awk 'NR == 1')
-[[ -n "$url" ]] || url="https://github.com/$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)/actions/runs/$run_id"
-say "CI run $url (commit ${commit:0:12}, $command_line)"
+run_id=$dispatch_run_id
+url=$dispatch_url
+dispatched_at=$(date +%s)
+say "CI run $url on $(runner_label "$dispatch_runner") (commit ${commit:0:12}, $command_line)"
 
 deadline=$(($(date +%s) + timeout))
+queue_fallback=0
+queue_deadline=0
+if [[ "$runner" == macos && "$dispatch_runner" == macos && "$queue_wait" -gt 0 ]]; then
+  queue_fallback=1
+  queue_deadline=$((dispatched_at + queue_wait))
+fi
 conclusion=""
 pause=${AC_RUN_FIRST_POLL:-60}
 still_going() {
   say "the CI run is still going after ${timeout}s; it keeps going at $url"
   exit 75
 }
+switch_to_blacksmith() {
+  local old_run_id=$run_id old_url=$url waited_s=$(($(date +%s) - dispatched_at))
+  local fb_nonce="${nonce}-bs" fb_branch="agent-check/${nonce}-bs" fb_push_error
+  queue_fallback=0
+  if ! fb_push_error=$(push_branch "$fb_branch") && ! fb_push_error=$(push_branch "$fb_branch"); then
+    say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s, but couldn't push $fb_branch (${fb_push_error:-nothing}); keeping $old_url"
+    return 1
+  fi
+  branches+=("$fb_branch")
+  if ! dispatch_ci_run "$fb_nonce" "macos-blacksmith"; then
+    git push -q --no-verify origin --delete "$fb_branch" >/dev/null 2>&1 || true
+    say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s, but couldn't start Blacksmith fallback; keeping $old_url"
+    return 1
+  fi
+  gh api -X POST "repos/{owner}/{repo}/actions/runs/$old_run_id/cancel" >/dev/null 2>&1 || true
+  nonce=$fb_nonce
+  branch=$fb_branch
+  dispatch_runner=macos-blacksmith
+  run_id=$dispatch_run_id
+  url=$dispatch_url
+  say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s; switched to $(runner_label "$dispatch_runner") at $url and cancelled $old_url"
+  return 0
+}
 while :; do
-  left=$((deadline - $(date +%s)))
+  now_s=$(date +%s)
+  left=$((deadline - now_s))
+  wait_for=$((left > 0 ? left : 0))
+  capped_for_queue=0
+  if ((queue_fallback == 1 && left > 0)); then
+    qleft=$((queue_deadline - now_s))
+    if ((qleft <= 0)); then
+      wait_for=0
+      capped_for_queue=1
+    elif ((qleft < wait_for)); then
+      wait_for=$qleft
+      capped_for_queue=1
+    fi
+  fi
   waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
-  "$here/ci-status" --run "$run_id" --wait --deadline "$((left > 0 ? left : 0))" --json >"$waited" 2>/dev/null
+  "$here/ci-status" --run "$run_id" --wait --deadline "$wait_for" --json >"$waited" 2>/dev/null
   answered=$?
   ((answered > 1)) || conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null)
   rm -f "$waited"
   [[ -z "$conclusion" ]] || break
-  ((answered != 124)) || still_going
+  if ((answered == 124 && capped_for_queue == 0)); then
+    still_going
+  fi
   state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null)
   if [[ "$state" == completed* ]]; then
     conclusion=${state#completed }
     break
   fi
+  if ((queue_fallback == 1)); then
+    case "$state" in
+      queued* | waiting* | requested* | pending*)
+        now_s=$(date +%s)
+        if ((now_s >= queue_deadline && now_s < deadline)); then
+          if switch_to_blacksmith; then
+            continue
+          fi
+        fi
+        ;;
+      in_progress*)
+        queue_fallback=0
+        ((answered == 124)) && continue
+        ;;
+    esac
+  fi
   left=$((deadline - $(date +%s)))
   ((left > 0)) || still_going
-  sleep "$((pause < left ? pause : left))"
+  sleep_for=$((pause < left ? pause : left))
+  if ((queue_fallback == 1)); then
+    qleft=$((queue_deadline - $(date +%s)))
+    ((qleft > 0 && qleft < sleep_for)) && sleep_for=$qleft
+  fi
+  sleep "$sleep_for"
   pause=$((pause * 2 < 300 ? pause * 2 : 300))
 done
-delete_branch
+delete_branches
 
 gh run view "$run_id" --log 2>/dev/null |
   awk -F '\t' '$1 == "Command" && $2 == "Run" { sub(/^[0-9T:.Z-]+ /, "", $3); print $3 }' | tail -n 120

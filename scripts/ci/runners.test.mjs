@@ -11,6 +11,7 @@ const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const WORKFLOWS = join(REPO, ".github/workflows");
 const GITHUB_FREE = new Set(["ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "macos-15", "windows-latest", "windows-11-arm"]);
 const BLACKSMITH_ALLOWED = {
+  "agent-check.yml": { run: "blacksmith-6vcpu-macos-27" },
   "android-release.yml": { release: "blacksmith-16vcpu-ubuntu-2404" },
   "engine-ci.yml": {
     "pr-tree": "blacksmith-32vcpu-ubuntu-2404",
@@ -192,8 +193,12 @@ test("iOS release builds on 6-vCPU Blacksmith and offloads App Store Connect upl
 });
 
 test("the land gate and the bots never run on a paid runner", () => {
-  const cheap = ["land.yml", "vouch-check-pr.yml", "vouch-manage.yml", "stale.yml", "cla.yml", "pr-shepherd.yml", "caches.yml", "conventions.yml", "checks.yml", "agent-check.yml"];
+  const cheap = ["land.yml", "vouch-check-pr.yml", "vouch-manage.yml", "stale.yml", "cla.yml", "pr-shepherd.yml", "caches.yml", "conventions.yml", "checks.yml"];
   for (const name of cheap) assert.equal(BLACKSMITH_ALLOWED[name], undefined, `${name} is allowlisted for Blacksmith`);
+  const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "agent-check.yml"), "utf8"));
+  assert.deepEqual(allowedLabels(BLACKSMITH_ALLOWED, "agent-check.yml", "run"), ["blacksmith-6vcpu-macos-27"]);
+  assert.deepEqual(runnerLabels(jobs.cleanup), ["ubuntu-24.04"]);
+  assert.deepEqual(allowedLabels(BLACKSMITH_ALLOWED, "agent-check.yml", "cleanup"), []);
 });
 
 test("a runner chosen by an expression is read as each label it can pick", () => {

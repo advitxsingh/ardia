@@ -66,14 +66,39 @@ case "$*" in
       sed -i.old 1d "$FAKE_GH_LIMITS"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
     fi
     printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 4102444800\\r\\n\\r\\n'
-    echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
+    if [ -n "$FAKE_GH_DISPATCH_IDS" ] && [ -s "$FAKE_GH_DISPATCH_IDS" ]; then
+      id=$(head -n 1 "$FAKE_GH_DISPATCH_IDS")
+      sed -i.old 1d "$FAKE_GH_DISPATCH_IDS"
+      echo '{"workflow_run_id": '"$id"', "html_url": "https://example.invalid/runs/'"$id"'"}'
+    else
+      echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}'
+    fi ;;
   "api graphql"*) { [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ]; } && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
-  *"actions/runs?status="*) [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"workflow_runs":[]}' ;;
-  *"actions/runs/5150 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
+  *"actions/runs?status="*)
+    [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1
+    if [ -n "$FAKE_GH_ACTIVE_RUNS" ] && [ -f "$FAKE_GH_ACTIVE_RUNS" ]; then
+      case "$*" in
+        *status=in_progress*) cat "$FAKE_GH_ACTIVE_RUNS" ;;
+        *) echo '{"workflow_runs":[]}' ;;
+      esac
+    else
+      echo '{"workflow_runs":[]}'
+    fi ;;
+  *"actions/runs/"*"/jobs"*)
+    if [ -n "$FAKE_GH_JOBS_DIR" ]; then
+      rid=$(printf '%s' "$*" | sed -n 's/.*actions\\/runs\\/\\([0-9]*\\)\\/jobs.*/\\1/p')
+      [ -f "$FAKE_GH_JOBS_DIR/$rid.json" ] && cat "$FAKE_GH_JOBS_DIR/$rid.json"
+    fi ;;
+  *"actions/runs/"*"/cancel"*) echo '{}' ;;
+  *"actions/runs/5150 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"'"\${FAKE_GH_5150_STATUS:-completed}"'","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
+  *"actions/runs/5151 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5151,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
-  *"actions/runs/5150 --jq"*) [ -z "$FAKE_GH_CACHE_BACK" ] || { : > "$FAKE_GH_CACHE_BACK"; echo "in_progress "; exit 0; }; echo "completed $FAKE_GH_CONCLUSION" ;;
-  *"actions/runs/5150/jobs"*) ;;
-  "run download 5150 "*) [ -f "$FAKE_GH_ARTIFACT" ] && cp "$FAKE_GH_ARTIFACT" "\${!#}/artifact.tgz" ;;
+  *"actions/runs/5151 --jq .html_url") echo https://example.invalid/runs/5151 ;;
+  *"actions/runs/5150 --jq"*)
+    [ -z "$FAKE_GH_CACHE_BACK" ] || { : > "$FAKE_GH_CACHE_BACK"; echo "in_progress "; exit 0; }
+    if [ -n "$FAKE_GH_5150_STATUS" ] && [ "$FAKE_GH_5150_STATUS" != completed ]; then echo "$FAKE_GH_5150_STATUS "; else echo "completed $FAKE_GH_CONCLUSION"; fi ;;
+  *"actions/runs/5151 --jq"*) echo "completed $FAKE_GH_CONCLUSION" ;;
+  "run download 5150 "* | "run download 5151 "*) [ -f "$FAKE_GH_ARTIFACT" ] && cp "$FAKE_GH_ARTIFACT" "\${!#}/artifact.tgz" ;;
   *) exit 1 ;;
 esac
 `,
@@ -932,23 +957,137 @@ test("--runner keeps macos as the default and ubuntu as a choice", () => {
   assert.match(ubuntu.dispatch, /inputs\[runner\]=ubuntu /);
 });
 
-test("--runner macos-15 goes to CI even with a free slot here, and never to --local or another Mac", { skip: !canLock && "needs lockf or flock" }, () => {
-  const older = dispatchOf(["--wait", "1", "--runner", "macos-15", "--", "bash", "-c", "echo RAN_HERE"]);
-  assert.equal(older.result.status, 0, older.result.stderr);
-  assert.doesNotMatch(older.result.stdout, /RAN_HERE/);
-  assert.match(older.dispatch, /inputs\[runner\]=macos-15 /);
-  for (const args of [["--local"], ["--host", "mini9"]]) {
-    const { result, dispatch } = dispatchOf([...args, "--runner", "macos-15", "--", "echo", "RAN_HERE"]);
-    assert.equal(result.status, 64, result.stderr);
-    assert.equal(dispatch, undefined);
+for (const runner of ["macos-blacksmith", "macos-26", "macos-15"]) {
+  test(`--runner ${runner} goes to CI even with a free slot here, and never to --local or another Mac`, { skip: !canLock && "needs lockf or flock" }, () => {
+    const pinned = dispatchOf(["--wait", "1", "--runner", runner, "--", "bash", "-c", "echo RAN_HERE"]);
+    assert.equal(pinned.result.status, 0, pinned.result.stderr);
+    assert.doesNotMatch(pinned.result.stdout, /RAN_HERE/);
+    assert.match(pinned.dispatch, new RegExp(`inputs\\[runner\\]=${runner} `));
+    for (const args of [["--local"], ["--host", "mini9"]]) {
+      const { result, dispatch } = dispatchOf([...args, "--runner", runner, "--", "echo", "RAN_HERE"]);
+      assert.equal(result.status, 64, result.stderr);
+      assert.equal(dispatch, undefined);
+    }
+  });
+}
+
+test("--runner macos falls back to Blacksmith when all 5 free GitHub Macs are busy, while macos-26 and macos-15 keep waiting", () => {
+  const jobsDir = join(scratch, "busy-mac-jobs");
+  const activeRuns = join(scratch, "busy-mac-runs.json");
+  mkdirSync(jobsDir, { recursive: true });
+  const recent = new Date().toISOString();
+  const stale = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+  writeFileSync(
+    activeRuns,
+    JSON.stringify({
+      workflow_runs: [
+        { id: 8001, path: ".github/workflows/gpui.yml", created_at: recent },
+        { id: 8002, path: ".github/workflows/agent-check.yml", created_at: recent },
+        { id: 8003, path: ".github/workflows/release.yml", created_at: recent },
+        { id: 8004, path: ".github/workflows/agent-check.yml", created_at: stale },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(jobsDir, "8001.json"),
+    JSON.stringify({
+      jobs: [
+        { status: "in_progress", labels: ["macos-26"] },
+        { status: "in_progress", labels: ["blacksmith-6vcpu-macos-27"] },
+        { status: "in_progress", labels: ["ubuntu-24.04"] },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(jobsDir, "8002.json"),
+    JSON.stringify({
+      jobs: [
+        { status: "in_progress", labels: ["macos-15"] },
+        { status: "queued", labels: ["macos-26"] },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(jobsDir, "8003.json"),
+    JSON.stringify({
+      jobs: [{ status: "in_progress", labels: ["macos-26"] }],
+    }),
+  );
+  writeFileSync(
+    join(jobsDir, "8004.json"),
+    JSON.stringify({
+      jobs: [{ status: "queued", labels: ["macos-26"] }],
+    }),
+  );
+  const fourBusy = dispatchOf(["--ci", "--runner", "macos", "--", "true"], { FAKE_GH_ACTIVE_RUNS: activeRuns, FAKE_GH_JOBS_DIR: jobsDir });
+  assert.equal(fourBusy.result.status, 0, fourBusy.result.stderr);
+  assert.match(fourBusy.dispatch, /inputs\[runner\]=macos /, "4 busy free Macs + Blacksmith + stale run still leave 1 free Mac slot");
+  assert.match(fourBusy.result.stderr, /free GitHub Mac slot open \(4\/5 busy\); using GitHub macos-26/);
+
+  writeFileSync(
+    join(jobsDir, "8003.json"),
+    JSON.stringify({
+      jobs: [
+        { status: "in_progress", labels: ["macos-26"] },
+        { status: "queued", labels: ["macos-15"] },
+      ],
+    }),
+  );
+  const allBusy = dispatchOf(["--ci", "--runner", "macos", "--", "true"], { FAKE_GH_ACTIVE_RUNS: activeRuns, FAKE_GH_JOBS_DIR: jobsDir });
+  assert.equal(allBusy.result.status, 0, allBusy.result.stderr);
+  assert.match(allBusy.dispatch, /inputs\[runner\]=macos-blacksmith /, "5 busy free Macs immediately switch --runner macos to Blacksmith");
+  assert.match(allBusy.result.stderr, /all 5 free GitHub Macs are busy \(5 active\/queued\); using Blacksmith blacksmith-6vcpu-macos-27 instead of GitHub macos-26/);
+
+  for (const [pinned, label] of [["macos-26", "GitHub macos-26"], ["macos-15", "GitHub macos-15"]]) {
+    const kept = dispatchOf(["--ci", "--runner", pinned, "--", "true"], { FAKE_GH_ACTIVE_RUNS: activeRuns, FAKE_GH_JOBS_DIR: jobsDir });
+    assert.equal(kept.result.status, 0, kept.result.stderr);
+    assert.match(kept.dispatch, new RegExp(`inputs\\[runner\\]=${pinned} `), `${pinned} stays pinned on GitHub`);
+    assert.match(kept.result.stderr, new RegExp(`all 5 free GitHub Macs are busy \\(5 active/queued\\); keeping ${label} as requested and waiting`));
   }
 });
 
+test("a macos CI run that stays queued past the fallback wait starts on Blacksmith and cancels only its own waiting run", () => {
+  const dispatchIds = join(scratch, "fallback-dispatch-ids");
+  const made = join(scratch, "fallback-artifact");
+  const packed = join(scratch, "fallback-artifact.tgz");
+  mkdirSync(made, { recursive: true });
+  writeFileSync(join(made, "result.txt"), "from-blacksmith\n");
+  execFileSync("tar", ["-czf", packed, "-C", made, "."]);
+  writeFileSync(dispatchIds, "5150\n5151\n");
+  const before = existsSync(ghLog) ? readFileSync(ghLog, "utf8").length : 0;
+  const result = spawnSync(runScript, ["--ci", "--runner", "macos", "--artifact", "fb-out", "--", "true"], {
+    cwd: repo,
+    env: env({
+      FAKE_GH_SIGNED_IN: "1",
+      FAKE_GH_CONCLUSION: "success",
+      FAKE_GH_DISPATCH_IDS: dispatchIds,
+      FAKE_GH_5150_STATUS: "queued",
+      FAKE_GH_ARTIFACT: packed,
+      AC_RUN_MACOS_QUEUE_WAIT: "1",
+      AC_CI_POLL: "0.2",
+    }),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const calls = readFileSync(ghLog, "utf8").slice(before).split("\n");
+  const dispatches = calls.filter((line) => line.includes("dispatches"));
+  assert.equal(dispatches.length, 2, dispatches.join("\n"));
+  assert.match(dispatches[0], /inputs\[runner\]=macos /);
+  assert.match(dispatches[1], /inputs\[runner\]=macos-blacksmith /);
+  const cancels = calls.filter((line) => line.includes("/cancel"));
+  assert.equal(cancels.length, 1, cancels.join("\n"));
+  assert.match(cancels[0], /actions\/runs\/5150\/cancel/, "cancels only our own waiting run");
+  assert.match(result.stderr, /GitHub macos-26 run https:\/\/example\.invalid\/runs\/5150 stayed queued for \d+s; switched to Blacksmith blacksmith-6vcpu-macos-27 at https:\/\/example\.invalid\/runs\/5151 and cancelled https:\/\/example\.invalid\/runs\/5150/);
+  assert.equal(readFileSync(join(repo, "fb-out", "result.txt"), "utf8"), "from-blacksmith\n");
+  assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "both scratch branches are deleted");
+});
+
 test("an unknown --runner is refused before anything is pushed or dispatched", () => {
-  for (const runner of ["win", "macos-14", "macos-26", "macos-15-large", "windows-x64", "Windows", "windows-latest", "windows-11-arm", ""]) {
+  for (const runner of ["win", "macos-14", "macos-27", "macos-15-large", "windows-x64", "Windows", "windows-latest", "windows-11-arm", ""]) {
     const { result, dispatch } = dispatchOf(["--ci", "--runner", runner, "--", "true"]);
     assert.equal(result.status, 64, `${JSON.stringify(runner)}: ${result.stderr}`);
-    assert.match(result.stderr, /--runner is macos, macos-15, ubuntu, windows or windows-arm/, JSON.stringify(runner));
+    assert.match(result.stderr, /--runner is macos, macos-blacksmith, macos-26, macos-15, ubuntu, windows or windows-arm/, JSON.stringify(runner));
     assert.equal(dispatch, undefined, JSON.stringify(runner));
   }
 });
@@ -956,7 +1095,7 @@ test("an unknown --runner is refused before anything is pushed or dispatched", (
 test("--help names every runner", () => {
   const result = spawnSync(runScript, ["--help"], { cwd: repo, env: env(), encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /--runner macos\|macos-15\|ubuntu\|windows\|windows-arm/);
+  assert.match(result.stdout, /--runner macos\|macos-blacksmith\|macos-26\|macos-15\|ubuntu\|windows\|windows-arm/);
   assert.match(result.stdout, /windows-latest \(x64\) or windows-11-arm \(Arm64\)/);
   assert.match(result.stdout, /--artifact target\/captures -- bash -c/);
   assert.match(result.stdout, /GPUI_ATTACHED_CAPTURE_DIR="\$\(cygpath -w "\$PWD\/target\/captures"\)" scripts\/gpui-checks\.sh attached/);
@@ -974,16 +1113,18 @@ test("the Agent check workflow offers exactly the runners scripts/agent/run acce
   const options = workflowText.match(/^        options: \[([^\]]*)\]$/m)[1].split(",").map((name) => name.trim());
   const accepted = readFileSync(runScript, "utf8").match(/^  \*\) say "--runner is ([^"]+)"/m)[1].replace(" or ", ", ").split(", ");
   assert.deepEqual(options.toSorted(), accepted.toSorted());
-  assert.deepEqual(options, ["macos", "macos-15", "ubuntu", "windows", "windows-arm"]);
+  assert.deepEqual(options, ["macos", "macos-blacksmith", "macos-26", "macos-15", "ubuntu", "windows", "windows-arm"]);
 });
 
-test("the Agent check workflow runs each runner on the free GitHub runner gpui.yml saves that cache from", () => {
+test("the Agent check workflow runs each runner on the expected GitHub or Blacksmith label", () => {
   const runsOn = workflowText.match(/^  run:\n(?:.*\n)*?    runs-on: (.+)$/m)[1];
   const pick = (runner) => {
     for (const [, name, label] of runsOn.matchAll(/inputs\.runner == '([a-z0-9-]+)' && '([^']+)'/g)) if (name === runner) return label;
     return runsOn.match(/\|\| '([^']+)' \}\}$/)[1];
   };
   assert.equal(pick("macos-15"), "macos-15");
+  assert.equal(pick("macos-26"), "macos-26");
+  assert.equal(pick("macos-blacksmith"), "blacksmith-6vcpu-macos-27");
   assert.match(stepWith(/actions\/cache\/restore@[^]*path: \|[^]*target\n/), /if: runner\.os != 'Windows' && inputs\.runner != 'macos-15'\n/, "macOS 15 can't use what was built on macOS 26");
   assert.equal(pick("windows"), "windows-latest");
   assert.equal(pick("windows-arm"), "windows-11-arm");
