@@ -277,7 +277,9 @@ Security (every external input is untrusted)
   `link-signing-key`. The old bare `key=` file is deleted on load, so links signed with it count as unsigned.
 - Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the
   iPhone is locked.
-- Site icons come from the site itself (`FaviconLoader`), never a third party. `Favicon` takes `isPrivate` with no
+- Site icons come from the site itself (`FaviconLoader`), never a third party. The one exception is Google Docs,
+  Sheets, Slides, Forms and Drawings: they share `docs.google.com`, so their icons come from Google's own image host,
+  `ssl.gstatic.com`, without cookies (`shared_hosts.rs` in `ardia-browsing-core`). `Favicon` takes `isPrivate` with no
   default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. The core sends
   `IconsUnlisted` after every history delete, and both phones then drop the stored icons `History.listed_icons` no
   longer lists. It must list every row that draws a `Favicon`, so add new kinds of rows there. Icons and
