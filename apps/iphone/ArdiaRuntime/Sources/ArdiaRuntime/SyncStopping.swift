@@ -9,6 +9,8 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
   public var version: Int
   public var pending: SyncPairing?
   public var ghosts: [String]
+  var savedAt: Int64?
+  var landed: String?
 
   public init(pending: SyncPairing?, ghosts: [String]) {
     version = Self.currentVersion
@@ -28,28 +30,39 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
     var list: SyncStopping?
     var writable: [URL] = []
     var problem: (any Error)?
+    var stored = 0
 
-    func save(_ next: SyncStopping) throws {
-      guard next.pending != nil || !next.ghosts.isEmpty else { return clear() }
+    func save(_ list: SyncStopping) throws {
+      var next = list
+      next.savedAt = max(Int64(Date.now.timeIntervalSince1970 * 1_000_000), (self.list?.savedAt ?? 0) + 1)
+      next.landed = next.landed ?? self.list?.landed
+      let finished = next.pending == nil && next.ghosts.isEmpty
+      if finished, stored < 2 { return clear() }
       if let problem, writable.isEmpty { throw problem }
       try FileManager.default.createDirectory(at: writable[0].deletingLastPathComponent(), withIntermediateDirectories: true)
       try JSONEncoder().encode(next).write(to: writable[0], options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-      for spare in writable.dropFirst() { try? FileManager.default.removeItem(at: spare) }
+      let removed = writable.dropFirst().map(Self.remove)
+      if finished, removed.allSatisfy({ $0 }) { _ = Self.remove(writable[0]) }
     }
 
     func clear() {
-      for file in writable { try? FileManager.default.removeItem(at: file) }
+      for file in writable { _ = Self.remove(file) }
+    }
+
+    private static func remove(_ file: URL) -> Bool {
+      try? FileManager.default.removeItem(at: file)
+      return !FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
     }
   }
 
   static func read(directory: URL) -> Slots {
     var slots = Slots()
+    var found: [SyncStopping] = []
     for file in files.map({ directory.appending(path: $0) }) {
       do {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
-        let stored = decode(try handle.read(upToCount: SyncPairing.largest + 1))
-        slots.list = stored.map { $0.merged(over: slots.list) } ?? slots.list
+        if let stored = decode(try handle.read(upToCount: SyncPairing.largest + 1)) { found.append(stored) }
         slots.writable.append(file)
       } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
         slots.writable.append(file)
@@ -57,6 +70,9 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
         slots.problem = error
       }
     }
+    if found.count == 2, found[0].savedAt ?? 0 > found[1].savedAt ?? 0 { found.swapAt(0, 1) }
+    slots.stored = found.count
+    slots.list = found.reduce(nil) { older, newer in newer.merged(over: older) }
     return slots
   }
 
@@ -65,12 +81,19 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
       let stored = try? JSONDecoder().decode(SyncStopping.self, from: data), stored.version == currentVersion
     else { return nil }
     let pending = stored.pending.flatMap { LegacySyncPairing.isDeviceId($0.deviceId) ? $0 : nil }
-    return SyncStopping(pending: pending, ghosts: stored.ghosts)
+    var list = SyncStopping(pending: pending, ghosts: stored.ghosts)
+    list.savedAt = stored.savedAt
+    list.landed = stored.landed
+    return list
   }
 
   private func merged(over older: SyncStopping?) -> SyncStopping {
     guard let older else { return self }
-    return SyncStopping(pending: pending ?? older.pending, ghosts: older.deviceIds + ghosts)
+    let waiting = older.pending?.deviceId == landed ? nil : older.pending
+    var list = SyncStopping(pending: pending ?? waiting, ghosts: older.deviceIds.filter { $0 != landed } + ghosts)
+    list.savedAt = savedAt
+    list.landed = landed
+    return list
   }
 
   public static func load(directory: URL) -> SyncStopping? { read(directory: directory).list }
@@ -89,6 +112,8 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
   public static func landed(_ deviceId: String, directory: URL) throws {
     let slots = read(directory: directory)
     guard let list = slots.list, list.pending?.deviceId == deviceId else { return }
-    try slots.save(SyncStopping(pending: nil, ghosts: list.ghosts))
+    var next = SyncStopping(pending: nil, ghosts: list.ghosts)
+    next.landed = deviceId
+    try slots.save(next)
   }
 }

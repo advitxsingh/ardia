@@ -82,8 +82,8 @@ struct SyncStoppingTests {
     #expect(stopping.ghosts == ["ok"])
   }
 
-  func setReadable(_ readable: Bool) throws {
-    let file = sync.appending(path: SyncStopping.file).path(percentEncoded: false)
+  func setReadable(_ readable: Bool, file name: String = SyncStopping.file) throws {
+    let file = sync.appending(path: name).path(percentEncoded: false)
     try FileManager.default.setAttributes([.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: file)
   }
 
@@ -112,6 +112,40 @@ struct SyncStoppingTests {
     #expect(SyncStopping.load(directory: sync) == nil)
     try setReadable(true)
     #expect(SyncStopping.load(directory: sync)?.pending?.deviceId == "first")
+  }
+
+  @Test("The newest stop stays pending whichever file it was written to")
+  func newestStopStaysPending() throws {
+    defer { scratch.remove() }
+    try SyncStopping.record(pairing("first"), directory: sync)
+    try setReadable(false)
+    try SyncStopping.record(pairing("second"), directory: sync)
+    try setReadable(true)
+    try setReadable(false, file: SyncStopping.files[1])
+    try SyncStopping.record(pairing("third"), directory: sync)
+    try setReadable(true, file: SyncStopping.files[1])
+    #expect(SyncStopping.load(directory: sync)?.pending?.deviceId == "third")
+    #expect(SyncStopping.load(directory: sync)?.deviceIds == ["third", "second", "first"])
+    try SyncStopping.landed("third", directory: sync)
+    #expect(SyncStopping.load(directory: sync)?.deviceIds == ["second", "first"])
+  }
+
+  @Test("A landed stop doesn't come back from a second file that wasn't removed", arguments: [[], ["old"]])
+  func landedStopStaysLanded(ghosts: [String]) throws {
+    defer { scratch.remove() }
+    try SyncStopping.record(pairing("only", ghosts: ghosts), directory: sync)
+    let second = sync.appending(path: SyncStopping.files[1])
+    try FileManager.default.copyItem(at: sync.appending(path: SyncStopping.file), to: second)
+    let left = try Data(contentsOf: second)
+    try SyncStopping.landed("only", directory: sync)
+    #expect(!FileManager.default.fileExists(atPath: second.path(percentEncoded: false)))
+    var marker = SyncStopping(pending: nil, ghosts: ghosts)
+    marker.landed = "only"
+    marker.savedAt = .max - 1
+    try JSONEncoder().encode(marker).write(to: sync.appending(path: SyncStopping.file))
+    try left.write(to: second)
+    #expect(SyncStopping.load(directory: sync)?.pending == nil)
+    #expect(SyncStopping.load(directory: sync)?.deviceIds == ghosts)
   }
 
   @Test("Connecting while the list can't be read works, and the next connect passes its devices on")

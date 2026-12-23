@@ -1061,6 +1061,31 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 let (was, action) = &asked;
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
+                if let Action::ClearUnpinned { window } = action
+                    && was.cleared.get(window) != w.state.cleared.get(window)
+                    && let Some(cleared) = w.state.cleared.get(window)
+                    && cleared.entries.iter().any(|e| e.tab_id == cleared.selected)
+                    && let Some(replacement) = &cleared.replacement
+                {
+                    let mut undone = World {
+                        state: w.state.clone(),
+                        ids: IdGen::with_launch("undo"),
+                        now: w.now,
+                    };
+                    if undone
+                        .try_act(Action::UndoClear {
+                            window: window.clone(),
+                        })
+                        .is_ok()
+                    {
+                        check_invariants(&undone.state);
+                        prop_assert!(
+                            !undone.state.tabs.contains_key(replacement),
+                            "undoing {} left its New Tab open",
+                            shown
+                        );
+                    }
+                }
                 if let Action::Rearrange { to, .. } = action
                     && !w.state.settings.share_tabs_across_windows
                     && !arranges_a_split_across_groups(&w.state, to)
