@@ -357,7 +357,7 @@ internal fun StyleThumb(choice: ThemeChoice, scheme: ColorScheme, swatch: Color)
             ) {
                 if (!choice.material) Box(Modifier.size(14.dp).then(barPiece()))
                 Box(Modifier.weight(1f).height(14.dp).then(barPiece()).clip(CircleShape).background(barFieldFill()))
-                if (!choice.material) Box(Modifier.size(14.dp).then(barPiece()))
+                if (!choice.material) Box(Modifier.size(14.dp).then(barPiece()).then(newTabPlate()))
             }
         }
     }

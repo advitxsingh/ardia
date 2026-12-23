@@ -78,7 +78,12 @@ class AppearancePictureTest {
 
     private fun thumb(choice: ThemeChoice): Pair<BarColors, Int> {
         val picture = drawn { ArdiaRustTheme(choice) { StyleThumb(choice, MaterialTheme.colorScheme, Color.Red) } }
-        return BarColors(picture.at(WIDTH / 2, 48f).hex(), picture.at(WIDTH / 2, 57f).hex(), null) to picture.at(WIDTH / 2, 3f)
+        val colors = BarColors(
+            bar = picture.at(WIDTH / 2, 48f).hex(),
+            field = picture.at(WIDTH / 2, 57f).hex(),
+            newTab = picture.at(WIDTH - 12f, 57f).hex().takeIf { !choice.material },
+        )
+        return colors to picture.at(WIDTH / 2, 3f)
     }
 
     private val classicChoices = listOf("light", "dark").flatMap { scheme ->
@@ -105,7 +110,8 @@ class AppearancePictureTest {
     fun theStylePicturesShowTheBarInTheColoursTheBrowserDraws() {
         for (choice in choices) {
             val (picture, page) = thumb(choice)
-            assertEquals("$choice", realBar(choice, page).copy(newTab = null), picture)
+            val real = realBar(choice, page)
+            assertEquals("$choice", if (choice.material) real.copy(newTab = null) else real, picture)
         }
     }
 
