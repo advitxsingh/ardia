@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_state::model::PageEngine;
 use ardia_telemetry::{Consent, PeriodTally};
@@ -16,7 +15,6 @@ static TALLY: Mutex<PeriodTally<Tallies>> = Mutex::new(PeriodTally::new(Tallies 
     counts: BTreeMap::new(),
     faults: BTreeMap::new(),
 }));
-static ALLOWED: AtomicBool = AtomicBool::new(false);
 
 pub const WEBKIT_COUNTS: &[(&str, &str)] = &[
     ("autofillFill", "webkit_autofill_fills"),
@@ -249,14 +247,14 @@ pub struct EngineSwap {
 }
 
 pub fn set_allowed(allowed: bool) {
-    let was = ALLOWED.swap(allowed, Ordering::Relaxed);
+    let was = ardia_telemetry::scope::swap_webkit_counts_allowed(allowed);
     if was != allowed {
         TALLY.lock().clear();
     }
 }
 
 pub fn allowed() -> bool {
-    ALLOWED.load(Ordering::Relaxed)
+    ardia_telemetry::scope::webkit_counts_allowed()
 }
 
 fn counted(change: impl FnOnce(&mut BTreeMap<&'static str, u64>)) {

@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use parking_lot::{Mutex, RwLock};
@@ -21,6 +21,7 @@ pub struct Scope {
     pub(crate) period_since_ms: AtomicI64,
     pub(crate) client: RwLock<Option<Arc<Client>>>,
     pub(crate) journeys: Mutex<Option<crate::journeys::Book>>,
+    webkit_counts_allowed: AtomicBool,
 }
 
 impl Scope {
@@ -31,6 +32,7 @@ impl Scope {
             period_since_ms: AtomicI64::new(0),
             client: RwLock::new(None),
             journeys: Mutex::new(None),
+            webkit_counts_allowed: AtomicBool::new(false),
         }
     }
 
@@ -111,6 +113,14 @@ pub(crate) fn here<R>(run: impl FnOnce(&Scope) -> R) -> R {
         Some(scope) => run(&scope),
         None => run(&PROCESS),
     }
+}
+
+pub fn swap_webkit_counts_allowed(allowed: bool) -> bool {
+    here(|scope| scope.webkit_counts_allowed.swap(allowed, Ordering::Relaxed))
+}
+
+pub fn webkit_counts_allowed() -> bool {
+    here(|scope| scope.webkit_counts_allowed.load(Ordering::Relaxed))
 }
 
 pub(crate) fn live_periods() -> Vec<Consent> {

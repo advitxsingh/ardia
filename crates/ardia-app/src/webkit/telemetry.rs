@@ -56,4 +56,15 @@ mod tests {
         assert_eq!(media_fault_reasons().len(), 42);
         set_allowed(false);
     }
+
+    #[test]
+    fn another_scope_turning_counts_off_leaves_this_one_counting() {
+        let _started = crate::telemetry::test_client::start(true);
+        let take = || take_for(ardia_telemetry::consent_now().as_ref());
+        set_allowed(true);
+        let _ = take();
+        std::thread::spawn(|| set_allowed(false)).join().unwrap();
+        note_webkit_count("savePageFailure");
+        assert_eq!(take()["webkit_save_page_failures"], 1);
+    }
 }
