@@ -3560,10 +3560,11 @@ test("Rust files stay within 600 production lines and structs within three bool 
 });
 
 function viewsByAppearance(sources) {
+  const builtLook = /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/g;
   const codes = sources.map((text) => blankLiterals(production(text)));
   const inherent = new Map();
   for (const code of codes) {
-    for (const match of code.matchAll(/\bimpl (\w+) \{/g)) {
+    for (const match of code.matchAll(/\bimpl(?:<[^{}]*?>)?\s+(\w+)(?:<(?:(?!\sfor\s)[^{}])*>)?\s*(?:where\b[^{}]*)?\{/g)) {
       const body = code.slice(match.index, closingBrace(code, match.index) + 1);
       inherent.set(match[1], (inherent.get(match[1]) ?? "") + body);
     }
@@ -3573,17 +3574,20 @@ function viewsByAppearance(sources) {
     return open >= 0 && /[\s{]\w+\s*:\s*(?:crate::look::)?Look\s*[,}]/.test(code.slice(open, closingBrace(code, open) + 1));
   };
   const views = codes.flatMap((code) => [...code.matchAll(/\bstruct (\w+)/g)].filter((match) => keepsLook(code, match)).map(([, name]) => name))
-    .filter((name) => /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/.test(inherent.get(name) ?? ""));
+    .filter((name) => (inherent.get(name) ?? "").search(builtLook) >= 0);
   const follows = (name) => {
     const code = inherent.get(name);
-    const seen = new Set();
-    const refreshes = (body) => /\blook\s*\.\s*refresh\(/.test(body) || matches(body, /\b(?:this|view|self|Self)\s*(?:\.|::)\s*(\w+)/g).some((callee) => {
+    const reaches = (body, found, seen = new Set()) => found(body) || matches(body, new RegExp(`\\b(?:this|view|self|Self|${name})\\s*(?:\\.|::)\\s*(\\w+)`, "g")).some((callee) => {
       if (seen.has(callee)) return false;
       seen.add(callee);
-      return refreshes(functionBody(code, callee) ?? "");
+      return reaches(functionBody(code, callee) ?? "", found, seen);
     });
-    return [...code.matchAll(/\bobserve_window_appearance\(/g)]
-      .some((match) => refreshes(code.slice(match.index, closingParen(code, match.index + match[0].length - 1))));
+    const refreshes = (body) => /\blook\s*\.\s*refresh\(/.test(body);
+    const observes = (body) => [...body.matchAll(/\bobserve_window_appearance\(/g)]
+      .some((match) => reaches(body.slice(match.index, closingParen(body, match.index + match[0].length - 1)), refreshes));
+    const constructors = [...code.matchAll(builtLook)].map((match) => code.slice(code.lastIndexOf("fn ", match.index)))
+      .filter((from) => !/\bself\b/.test(from.slice(0, from.indexOf("{"))));
+    return constructors.length > 0 && constructors.every((from) => reaches(from.slice(0, closingBrace(from, 0) + 1), observes));
   };
   return { views, stale: views.filter((name) => !follows(name)) };
 }
@@ -3595,6 +3599,11 @@ test("every view that keeps a Look refreshes it when the system switches between
   ];
   assert.deepEqual(viewsByAppearance(view("view.sync(window, cx)")), { views: ["Card"], stale: [] });
   assert.deepEqual(viewsByAppearance(view("cx.notify()")).stale, ["Card"]);
+  const uncalled = view("view.sync(window, cx)").map((text) => text.replace("Self::follow(window, cx);", ""));
+  assert.deepEqual(viewsByAppearance(uncalled).stale, ["Card"]);
+  const borrowed = (handler) => view(handler).map((text, at) => text.replace("struct Card", "struct Card<'a>").replace("impl Card", at ? "impl Card<'_>" : "impl<'a> Card<'a>"));
+  assert.deepEqual(viewsByAppearance(borrowed("view.sync(window, cx)")), { views: ["Card"], stale: [] });
+  assert.deepEqual(viewsByAppearance(borrowed("cx.notify()")).stale, ["Card"]);
   const { views, stale } = viewsByAppearance(rust(ui).map(read));
   assert.ok(views.length > 5, `found only ${views}`);
   assert.deepEqual(stale, [], "observe_window_appearance must reach look.refresh, or the open window keeps its old colours");

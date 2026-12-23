@@ -571,12 +571,14 @@ fn the_open_window_follows_a_system_appearance_change(cx: &mut TestAppContext) {
     let dark = |cx: &mut TestAppContext| handle.read_view(cx, |view, _| view.look.dark);
     assert!(!dark(cx), "the window starts light");
 
-    VisualTestContext::from_window(handle.into(), cx)
-        .simulate_appearance_change(gpui::WindowAppearance::Dark);
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_appearance_change(gpui::WindowAppearance::Dark);
     assert!(
         dark(cx),
         "the look follows the system without a store change"
     );
+    visual.simulate_appearance_change(gpui::WindowAppearance::Light);
+    assert!(!dark(cx), "the look follows the system back to light");
 }
 
 #[gpui::test]
