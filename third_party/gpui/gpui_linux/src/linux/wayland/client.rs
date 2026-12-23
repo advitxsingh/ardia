@@ -2961,6 +2961,52 @@ fn get_keyboard_window(
     })
 }
 
+fn caught_page_click(
+    state: &mut RefMut<WaylandClientState>,
+    views: &super::WaylandNativeViews,
+    id: gpui::NativeViewId,
+    local: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    let position = views.window_position(id, local)?;
+    let window = get_window(state, &views.parent_surface())?;
+    window
+        .catches_page_click(position)
+        .then_some((window, position))
+}
+
+fn caught_page_tap(
+    state: &mut RefMut<WaylandClientState>,
+    surface: &ObjectId,
+    local: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    if state.mouse_held() {
+        return None;
+    }
+    let (views, id) = super::native_view_of_surface(surface)?;
+    caught_page_click(state, &views, id, local)
+}
+
+fn send_page_click(
+    window: &WaylandWindowStatePtr,
+    button: MouseButton,
+    position: Point<Pixels>,
+    modifiers: Modifiers,
+) {
+    window.handle_input(PlatformInput::MouseDown(MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    }));
+    window.handle_input(PlatformInput::MouseUp(MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+    }));
+}
+
 impl Dispatch<wl_surface::WlSurface, ()> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
@@ -3822,30 +3868,12 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     {
                         let caught = state
                             .pointer_native_location
-                            .and_then(|local| views.window_position(id, local))
-                            .and_then(|position| {
-                                let window = get_window(&mut state, &views.parent_surface())?;
-                                window
-                                    .catches_page_click(position)
-                                    .then_some((window, position))
-                            });
+                            .and_then(|local| caught_page_click(&mut state, &views, id, local));
                         let modifiers = state.modifiers;
                         drop(state);
                         views.notify_focused(id);
                         if let Some((window, position)) = caught {
-                            window.handle_input(PlatformInput::MouseDown(MouseDownEvent {
-                                button,
-                                position,
-                                modifiers,
-                                click_count: 1,
-                                first_mouse: false,
-                            }));
-                            window.handle_input(PlatformInput::MouseUp(MouseUpEvent {
-                                button,
-                                position,
-                                modifiers,
-                                click_count: 1,
-                            }));
+                            send_page_click(&window, button, position, modifiers);
                         }
                     }
                     return;
@@ -4076,8 +4104,12 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                         target.as_ref().map(|(window, _)| window.surface()),
                     );
                 }
-                let target = target.map(|(window, position)| (surface, window, position));
+                let page_caught = caught_page_tap(&mut state, &surface, local(x, y)).is_some();
+                let target = target.map(|(window, position)| (surface.clone(), window, position));
                 let landed = state.touches.down(id, target);
+                if page_caught {
+                    state.touches.may_tap_page(id, surface, local(x, y));
+                }
                 drop(state);
                 if let Some(touch) = landed.lost {
                     touch
@@ -4091,6 +4123,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
             }
             wl_touch::Event::Motion { id, x, y, .. } => {
                 let Some(surface) = state.touches.surface(id) else {
+                    state.touches.moved_on_page(id, local(x, y));
                     return;
                 };
                 let Some((_, position)) = crate::fast::composition::wayland::touch_target(
@@ -4108,6 +4141,16 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
             }
             wl_touch::Event::Up { id, .. } => {
                 let Some(touch) = state.touches.up(id) else {
+                    let tapped = state.touches.tapped_page(id);
+                    if let Some((window, position)) = tapped
+                        .and_then(|(surface, local)| caught_page_tap(&mut state, &surface, local))
+                    {
+                        let modifiers = state.modifiers;
+                        state.lifting_touch = true;
+                        drop(state);
+                        send_page_click(&window, MouseButton::Left, position, modifiers);
+                        client.borrow_mut().lifting_touch = false;
+                    }
                     return;
                 };
                 let surface_shown = crate::fast::composition::wayland::get_pointer_window(
