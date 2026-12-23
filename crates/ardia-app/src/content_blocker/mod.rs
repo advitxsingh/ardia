@@ -923,11 +923,11 @@ impl AppCoordinator {
         self.spawn(async move {
             let there = match grants {
                 Some(grants) => match select(Box::pin(grants), Box::pin(too_late)).await {
-                    Either::Left((Ok(answer), _)) => names_extension(&answer, &extension),
-                    Either::Left((Err(problem), _)) => cannot_say(&problem),
-                    Either::Right(_) => false,
+                    Either::Left((Ok(answer), _)) => Some(names_extension(&answer, &extension)),
+                    Either::Left((Err(problem), _)) if cannot_say(&problem) => None,
+                    _ => Some(false),
                 },
-                None => false,
+                None => Some(false),
             };
             let Some(me) = me.upgrade() else {
                 return;
@@ -938,14 +938,14 @@ impl AppCoordinator {
                     return;
                 }
                 bridge.blocker.starting.remove(&id);
-                if profile_has_page(&bridge, id) {
+                if there.is_none() || profile_has_page(&bridge, id) {
                     bridge.blocker.maybe_lost.remove(&id);
                 }
-                if !there {
+                if there != Some(true) {
                     bridge.blocker.loaded.remove(&id);
                 }
             }
-            if there {
+            if there == Some(true) {
                 me.finish_blocker_hold(id, generation, Ok(()));
             } else {
                 log::info!("[blocker] {owner} is back without the content blocker, loading it");
@@ -2719,6 +2719,15 @@ mod tests {
             window
         }
 
+        fn cannot_say(&self) {
+            let engine = &self.world.engine;
+            engine.set_service_handler("ac_extension_grants_get", |_, _| {
+                Err(EngineError::MissingService(
+                    "ac_extension_grants_get".into(),
+                ))
+            });
+        }
+
         fn times_opened(&self, url: &str) -> usize {
             let requests = self.world.engine.requests();
             requests.iter().filter(|one| one.url == url).count()
@@ -2828,19 +2837,172 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_that_cannot_say_keeps_the_blocker_it_has() {
+    fn an_engine_that_cannot_say_has_the_blocker_loaded_again_before_the_next_page() {
+        for came_back in [true, false] {
+            let (world, id) = BlockerWorld::blocked_and_idle();
+            let (app, engine) = (&world.world.app, &world.world.engine);
+            world.cannot_say();
+            world.close_the_last_window();
+            if came_back {
+                engine.reopen_without_extensions(id);
+            } else {
+                engine.close_profile(id);
+            }
+            world.open_window_while_it_loads(WindowKind::Main, AFTER);
+            let now = app.engine_profile(&world.personal).unwrap();
+            assert_eq!(now == id, came_back);
+            world.wait("the blocker never came back", || world.has_blocker(now));
+            assert_eq!(world.times_opened(AFTER), 1);
+            world.wait_until_idle(now);
+        }
+    }
+
+    #[test]
+    fn an_engine_that_cannot_say_starts_a_running_blocker_only_once_more() {
         let (world, id) = BlockerWorld::blocked_and_idle();
         let engine = &world.world.engine;
-        engine.set_service_handler("ac_extension_grants_get", |_, _| {
-            Err(EngineError::MissingService(
-                "ac_extension_grants_get".into(),
-            ))
-        });
+        world.cannot_say();
         world.close_the_last_window();
         let asked = engine.component_loads_asked(id);
-        world.open_window(WindowKind::Main, AFTER);
-        world.wait("its page still waits", || !engine.holds_navigations(id));
-        assert_eq!(engine.component_loads_asked(id), asked);
+        world.open_window_while_it_loads(WindowKind::Main, AFTER);
+        world.wait_until_idle(id);
+        world.open_window(WindowKind::Main, "https://second.example/");
+        assert_eq!(world.request("https://second.example/"), Some(false));
+        assert_eq!(engine.component_loads_asked(id), asked + 1);
+        assert!(world.has_blocker(id));
+    }
+
+    #[test]
+    fn a_blocker_started_again_with_no_page_after_it_is_started_again_later() {
+        let (world, id) = BlockerWorld::blocked_and_idle();
+        let (app, engine) = (&world.world.app, &world.world.engine);
+        world.cannot_say();
+        world.close_the_last_window();
+        assert!(app.blocker_ready_for_page(&world.personal));
+        world.wait_until_idle(id);
+        engine.reopen_without_extensions(id);
+        world.open_window_while_it_loads(WindowKind::Main, AFTER);
+        world.wait("the blocker never came back", || world.has_blocker(id));
+    }
+
+    #[test]
+    fn a_running_blocker_started_again_keeps_its_lists_rules_and_sites() {
+        let (world, id) = BlockerWorld::blocked_and_idle();
+        let engine = &world.world.engine;
+        let ran = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let noted = Arc::clone(&ran);
+        engine.set_evaluator(move |_, code| {
+            noted.lock().push(code.to_owned());
+            Ok(Some(
+                json!({"value": {"lists": ["easylist"], "whitelist": []}}),
+            ))
+        });
+        world.cannot_say();
+        world.close_the_last_window();
+        world.open_window_while_it_loads(WindowKind::Main, AFTER);
+        world.wait_until_idle(id);
+        let ran = ran.lock();
+        let own: Vec<_> = (ran.iter())
+            .filter(|code| code.contains("const offDirective"))
+            .collect();
+        assert!(!own.is_empty(), "the blocker's page was never asked");
+        let reads = [scripts::LISTS_SETTLED, scripts::READ, scripts::STATE];
+        for code in own {
+            assert!(reads.iter().any(|read| code.contains(read)), "ran {code}");
+        }
+    }
+
+    type Ran = Arc<parking_lot::Mutex<Vec<(EngineProfileId, String)>>>;
+
+    impl BlockerWorld {
+        fn note_blocker_scripts(&self, sites: &[(EngineProfileId, &str)]) -> Ran {
+            use ardia_engine::BrowserEngine as _;
+            let ran = Ran::default();
+            let (noted, engine) = (Arc::clone(&ran), Arc::downgrade(&self.world.engine));
+            let sites: HashMap<EngineProfileId, String> = sites
+                .iter()
+                .map(|(id, site)| (*id, (*site).into()))
+                .collect();
+            self.world.engine.set_evaluator(move |tab, code| {
+                let engine = engine.upgrade().unwrap();
+                let profile = engine.tab_info(tab).unwrap().profile.unwrap();
+                noted.lock().push((profile, code.to_owned()));
+                Ok(Some(json!({"value": {
+                    "lists": ["easylist"], "imported": [], "whitelist": sites.get(&profile),
+                }})))
+            });
+            ran
+        }
+
+        fn empty_and_reopen_work(&self, id: EngineProfileId) {
+            let app = &self.world.app;
+            self.show(&self.personal);
+            let state = app.store().snapshot();
+            for tab in (state.tabs.values()).filter(|tab| tab.profile_id == self.work) {
+                app.unbind_tab(&tab.id);
+            }
+            assert!(app.bridge.lock().blocker.maybe_lost.contains(&id));
+            self.show(&self.work);
+            self.open("https://second.example/");
+            self.wait_until_idle(id);
+        }
+    }
+
+    fn copies(ran: &Ran) -> Vec<(EngineProfileId, String)> {
+        let copies = |(_, code): &&(_, String)| code.contains("no settings to copy");
+        ran.lock().iter().filter(copies).cloned().collect()
+    }
+
+    #[test]
+    fn a_further_profile_started_again_keeps_the_sites_it_shares_with_the_default() {
+        let (world, default) = BlockerWorld::blocked_and_idle();
+        let id = world.load();
+        world.show(&world.work);
+        world.open("https://first.example/");
+        world.wait_until_idle(id);
+        world.cannot_say();
+        let ran =
+            world.note_blocker_scripts(&[(default, "allowed.example"), (id, "allowed.example")]);
+        world.empty_and_reopen_work(id);
+        let copies = copies(&ran);
+        assert!(
+            copies.iter().all(|(to, _)| *to == id),
+            "the default changed"
+        );
+        assert!(
+            copies
+                .iter()
+                .all(|(_, code)| code.contains("allowed.example"))
+        );
+        assert!(world.has_blocker(id) && world.has_blocker(default));
+    }
+
+    #[test]
+    fn a_start_that_fails_or_hangs_lets_the_page_go_in_time() {
+        for hangs in [false, true] {
+            let (world, id) = BlockerWorld::blocked_and_idle();
+            let (app, engine) = (&world.world.app, &world.world.engine);
+            let passed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let reading = Arc::clone(&passed);
+            app.clock()
+                .set(move || Instant::now() + Duration::from_secs(reading.load(Ordering::Relaxed)));
+            world.cannot_say();
+            world.close_the_last_window();
+            engine.reopen_without_extensions(id);
+            if hangs {
+                engine.defer_component_loads(true);
+            } else {
+                engine.fail_component_loads(usize::MAX);
+            }
+            world.open_window(WindowKind::Main, AFTER);
+            if hangs {
+                assert!(engine.holds_navigations(id), "nothing waited");
+                passed.store(NAVIGATION_HOLD_FOR.as_secs(), Ordering::Relaxed);
+                app.clock().moved();
+            }
+            world.wait("the page still waits", || !engine.holds_navigations(id));
+            assert_eq!(world.times_opened(AFTER), 1);
+        }
     }
 
     #[test]
