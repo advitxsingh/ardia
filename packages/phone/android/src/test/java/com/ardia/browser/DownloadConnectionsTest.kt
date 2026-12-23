@@ -10,9 +10,12 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -202,6 +205,49 @@ class DownloadConnectionsTest {
         Thread.sleep(300)
         assertEquals(0, served.requestsTo("/held"))
         assertEquals(0, transport.connectAttempts.get())
+    }
+
+    @Test
+    fun endingASessionNeverWaitsForItsFirstConnectionToBeSetUp() {
+        val served = server { ok }
+        val settingUp = CountDownLatch(1)
+        val setUp = CountDownLatch(1)
+        val slow = HttpDownloadTransport(timeoutMillis = 10_000) {
+            settingUp.countDown()
+            setUp.await(30, TimeUnit.SECONDS)
+            OkHttpClient.Builder()
+        }
+        val outcome = AtomicReference<Result<DownloadResponse>?>()
+        val worker = thread { outcome.set(runCatching { slow.open(served.url + "/held", emptyMap(), slow.newCall("session-a")) }) }
+        try {
+            assertTrue(settingUp.await(5, TimeUnit.SECONDS))
+            val ending = thread { slow.endConnectionScope("session-a") }
+            ending.join(5_000)
+            assertFalse("ending the session waited for the connection", ending.isAlive)
+        } finally {
+            setUp.countDown()
+        }
+        worker.join(5_000)
+        val error = outcome.get()?.exceptionOrNull()
+        assertTrue("$error", error is DownloadRefused && error.failure == DownloadFailure.PrivateSessionEnded)
+        assertEquals(0, served.requestsTo("/held"))
+        assertEquals(0, slow.connectAttempts.get())
+    }
+
+    @Test
+    fun downloadsStartingTogetherSetUpTheirSessionOnce() {
+        val served = server { ok }
+        val setUps = AtomicInteger()
+        val shared = HttpDownloadTransport(timeoutMillis = 10_000) {
+            setUps.incrementAndGet()
+            Thread.sleep(200)
+            OkHttpClient.Builder()
+        }
+        val statuses = Collections.synchronizedList(ArrayList<Int>())
+        val workers = List(4) { index -> thread { shared.open(served.url + "/$index", emptyMap(), shared.newCall("session-a")).use { statuses += it.status } } }
+        workers.forEach { it.join(10_000) }
+        assertEquals(List(4) { 200 }, statuses.toList())
+        assertEquals(1, setUps.get())
     }
 
     @Test
