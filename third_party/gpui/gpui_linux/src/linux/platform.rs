@@ -161,10 +161,14 @@ impl LinuxCommon {
         let (power_sender, power_receiver) = calloop::channel::channel();
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let text_system = Arc::new(crate::linux::CosmicTextSystem::with_font_system(
-            crate::linux::font_index::font_system(),
-            &crate::linux::desktop_font::desktop_ui_family(),
-        ));
+        let text_system = {
+            let ui_family = crate::linux::desktop_font::desktop_ui_family();
+            let (fonts, late_fonts) = crate::linux::font_index::font_system(&ui_family);
+            Arc::new(
+                crate::linux::CosmicTextSystem::with_font_system(fonts, &ui_family)
+                    .with_late_fonts(late_fonts),
+            )
+        };
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let text_system = Arc::new(gpui::NoopTextSystem::new());
 
