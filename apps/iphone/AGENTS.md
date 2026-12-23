@@ -131,7 +131,9 @@ Storage
   again too, with Connect still on screen in case it never can be. The same goes for the old Expo `sync.json`,
   `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
   launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
-  it is, and the next launch adds the old device ids unless sync was connected again before that.
+  it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
+  deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
+  because the Rust core takes old device ids only when a new pairing first starts.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 

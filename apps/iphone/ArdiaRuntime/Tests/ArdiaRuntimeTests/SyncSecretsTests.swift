@@ -485,6 +485,36 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("Connecting again keeps the old Expo device ids when their list couldn't be read at launch", arguments: [true, false])
+  func unreadRetireList(readableAgain: Bool) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
+    items.delete(.expoSyncEntropy(deviceId: device))
+    let earlier = "phoneoldexpo00000000000000"
+    let list = scratch.paths.sync.appending(path: LegacySyncPairing.retireFile)
+    try JSONEncoder().encode(LegacySyncPairing.RetireList(deviceIds: [earlier])).write(to: list)
+    try setReadable(false, LegacySyncPairing.retireFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .pairingLost)
+    if readableAgain { try setReadable(true, LegacySyncPairing.retireFile, scratch) }
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    #expect(await sync.useFolder(folder))
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.ghosts == (readableAgain ? [earlier, device] : [device]))
+    #expect(FileManager.default.fileExists(atPath: list.path(percentEncoded: false)) == !readableAgain)
+    if !readableAgain {
+      try setReadable(true, LegacySyncPairing.retireFile, scratch)
+      #expect(try LegacySyncPairing.retiring(directory: scratch.paths.sync) == [earlier])
+    }
+    await runtime.close()
+  }
+
   func startHeldBeforeItsSession(_ scratch: Scratch) async throws -> (CoreRuntime, SyncCoordinator, Task<Void, Never>) {
     _ = try pair(scratch)
     try syncPrepareFresh(store: ProtectedLocalStore(directory: scratch.paths.sync), deviceId: device, ghosts: [])

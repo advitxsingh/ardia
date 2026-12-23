@@ -46,6 +46,7 @@ public final class SyncCoordinator {
   @ObservationIgnored private var folderUnavailable = false
   @ObservationIgnored private var replacedSession: SyncClient?
   @ObservationIgnored private var pairingUnread = false
+  @ObservationIgnored private var lostExpoDeviceIds: [String] = []
   @ObservationIgnored private var pendingEntropy: Data?
   @ObservationIgnored private var cycleTask: Task<Void, Never>?
   @ObservationIgnored private var cycleAgain = false
@@ -182,9 +183,11 @@ public final class SyncCoordinator {
   }
 
   private func migrateLegacy() throws -> LegacySyncPairing.Outcome {
-    try LegacySyncPairing.migrate(directory: paths.sync, defaultDeviceName: defaultDeviceName) { deviceId throws(KeychainProblem) in
+    let outcome = try LegacySyncPairing.migrate(directory: paths.sync, defaultDeviceName: defaultDeviceName) { deviceId throws(KeychainProblem) in
       try secrets.items.read(.expoSyncEntropy(deviceId: deviceId))
     }
+    if case .lost(let deviceIds) = outcome { lostExpoDeviceIds = deviceIds }
+    return outcome
   }
 
   private func migrateExpo() throws -> SyncPairing? {
@@ -837,8 +840,8 @@ public final class SyncCoordinator {
       guard !Task.isCancelled else { return false }
       let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
-      let retiring = (try? LegacySyncPairing.retiring(directory: paths.sync)) ?? []
-      let ghosts = SyncStopping.unique(replaced + retiring, excluding: deviceId)
+      let retiring = try? LegacySyncPairing.retiring(directory: paths.sync)
+      let ghosts = SyncStopping.unique(replaced + (retiring ?? []) + lostExpoDeviceIds, excluding: deviceId)
       try syncPrepareFresh(store: ProtectedLocalStore(directory: paths.sync), deviceId: deviceId, ghosts: ghosts)
       let pairing = SyncPairing(
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,
@@ -847,7 +850,8 @@ public final class SyncCoordinator {
       pairingUnread = false
       for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
       SyncStopping.clear(directory: paths.sync)
-      LegacySyncPairing.clearRetiring(directory: paths.sync)
+      if retiring != nil { LegacySyncPairing.clearRetiring(directory: paths.sync) }
+      lostExpoDeviceIds = []
       self.pairing = pairing
       installed = true
       clearPendingEntropy()
