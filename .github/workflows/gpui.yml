@@ -408,7 +408,7 @@ jobs:
             cp -a "$HOME/.rustup/." "$RUSTUP_HOME/"
           fi
           echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
-          NEED_MOLD=0 scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt"
+          scripts/ci/gpui-linux-dev-packages.sh "$sticky/gpui-apt"
       - id: env
         uses: ./.github/actions/rust-env
         with:
@@ -418,6 +418,7 @@ jobs:
           restore_times: "false"
           times_file: /home/runner/.gpui-cache/lint/target/gpui-source-times.json
           components: clippy rustfmt
+          use_mold: "true"
       - &finish-linux-sources
         name: Finish Linux checkout and restore source timestamps
         run: |

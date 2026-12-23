@@ -677,8 +677,8 @@ test("gpui.yml builds GPUI Linux once on an 8-vCPU Blacksmith runner with mold a
   assert.match(linuxTest, /^          name: gpui-report-linux-\$\{\{ matrix\.shard \}\}$/m);
   const lint = text.match(/^  lint:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.match(lint, /^    runs-on: blacksmith-4vcpu-ubuntu-2404$/m);
-  assert.doesNotMatch(lint, /^          use_mold: "true"$/m);
-  assert.match(lint, /NEED_MOLD=0 scripts\/ci\/gpui-linux-dev-packages\.sh "\$sticky\/gpui-apt"/);
+  assert.match(lint, /^          use_mold: "true"$/m);
+  assert.doesNotMatch(lint, /NEED_MOLD=0/);
   assert.match(text, /^    name: GPUI Linux shards\n    needs: \[plan, linux, linux-test\]$/m);
   assert.match(text, /verify-linux "\$RUNNER_TEMP"\/gpui-linux-reports\/linux-\*\.json/);
   assert.match(text, /^    name: GPUI crates\n    needs: \[plan, planner-tests, lint, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-shards\]$/m);
@@ -5334,11 +5334,7 @@ test("GPUI Linux sticky jobs store rustup, apt caches, and sources.pack on their
     const prep = jobs[id].steps.find((step) => step.run?.includes("gpui-linux-dev-packages.sh"));
     assert.ok(prep, `${id} installs dev packages from sticky disk`);
     assert.match(prep.run, /gpui-linux-dev-packages\.sh "\$sticky\/gpui-apt"/);
-    if (id === "lint") {
-      assert.match(prep.run, /NEED_MOLD=0 scripts\/ci\/gpui-linux-dev-packages\.sh "\$sticky\/gpui-apt"/);
-    } else {
-      assert.doesNotMatch(prep.run, /NEED_MOLD=0/);
-    }
+    assert.doesNotMatch(prep.run, /NEED_MOLD=0/);
   }
   const xwin = jobs["windows-lint"].steps.find((step) => step.name === "Start cross-compile tools install for cargo-xwin");
   assert.equal(xwin.env.ARDIA_APT_CACHE, "/home/runner/.gpui-cache/windows-lint/xwin-apt");
