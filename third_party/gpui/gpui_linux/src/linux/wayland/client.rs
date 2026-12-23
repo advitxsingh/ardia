@@ -86,6 +86,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
+    hyprland::Hyprland,
     window::{ImeInput, WaylandWindowStatePtr},
 };
 
@@ -273,6 +274,7 @@ pub struct Globals {
     pub gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
     pub dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
+    pub(crate) hyprland: Option<Hyprland>,
     pub executor: ForegroundExecutor,
     pub frame_ping: Ping,
 }
@@ -281,6 +283,7 @@ impl Globals {
     fn new(
         globals: GlobalList,
         executor: ForegroundExecutor,
+        background: gpui::BackgroundExecutor,
         qh: QueueHandle<WaylandClientStatePtr>,
         seat: CurrentSeat,
         frame_ping: Ping,
@@ -327,6 +330,7 @@ impl Globals {
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
+            hyprland: Hyprland::bind(&globals, &qh, background),
             executor,
             qh,
             frame_ping,
@@ -2103,6 +2107,7 @@ impl WaylandConnection {
         let globals = Globals::new(
             globals,
             foreground_executor,
+            background_executor.clone(),
             qh.clone(),
             CurrentSeat::new(Some(seat.clone())),
             frame_ping,

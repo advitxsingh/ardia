@@ -1759,6 +1759,14 @@ longer reached from the GPUI app.
   hold takes at most 512 events and lasts at most 10 s.
 - **Wayland placement.** Wayland gives clients no global window position. `windowFrame` returns null there, only
   sizes are saved, and the compositor places windows.
+  Hyprland sends `maximized` and all four tiled edges to every window, so GPUI asks it which windows really are
+  (`gpui_linux/src/linux/wayland/hyprland.rs`, #15509): each toplevel gets an `xdg_toplevel_tag_v1` tag (`window-<n>`),
+  and 50 ms after the last maximized configure one `j/clients` request on Hyprland's socket, off the main thread and
+  limited to 250 ms and 1 MiB, finds the window by tag and process. A floating window saves its real size, a tile keeps
+  the last normal size, and neither is saved as maximized. Only `window_bounds()` uses the answer: `is_maximized()`, the
+  window controls, insets and corners still follow xdg-shell. A question without an answer
+  leaves the last one standing. Without the socket (a Flatpak) or the tag protocol, xdg-shell's state stands, as on every
+  other compositor.
 - **Wayland focus.** Activation uses `xdg_activation_v1` and the compositor may refuse it (Hyprland may mark the
   window urgent instead). A Wayland client can't refuse focus when it maps, so `ARDIA_BACKGROUND=1` keeps focus only on
   X11.

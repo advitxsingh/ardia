@@ -261,6 +261,16 @@ test("a Wayland frame sent to a lost device isn't shown, and a recovered device 
   assert.match(draw, /let drew = present_frame\([\s\S]*?\n        \);\s*if renderer\.device_lost\(\) \{\s*state\.redraw_requested = true;\s*self\.0\.frame_loop\.set\(FrameLoop::RescheduleRequested\);\s*return false;\s*\}/, `${window}: a frame the device lost isn't presented, and its retry doesn't wait for the compositor`);
 });
 
+test("a Wayland window is saved as maximized only when Hyprland, which calls every window maximized, doesn't say otherwise (#15509)", () => {
+  const path = "third_party/gpui/gpui_linux/src/linux/wayland/window.rs";
+  const window = production(withoutComments(read(path)));
+  const answers = [...window.matchAll(/if ([^{}]*)\{\s*WindowBounds::Maximized\(/g)].map(([, condition]) => condition.trim());
+  assert.equal(answers.length, (window.match(/WindowBounds::Maximized\(/g) ?? []).length, `${path}: every WindowBounds::Maximized answer has its own condition`);
+  assert.deepEqual([...new Set(answers)], ["state.is_placed_maximized()"], `${path}: xdg-shell's maximized state alone doesn't tell a maximized window from a floating or tiled one`);
+  const configure = block(window, /fn handle_xdg_surface_event\([\s\S]*?\{([\s\S]*?)\n    \}\n/, "handle_xdg_surface_event");
+  assert.match(configure, /drop\(state\);\s*self\.ask_hyprland_for_placement\(\);/, `${path}: every applied configure asks again and cancels the older question, with no borrow held`);
+});
+
 test("a window that gets its graphics device back keeps its own transparency, whatever blending the driver offers (#13872)", () => {
   const path = "third_party/gpui/gpui_wgpu/src/wgpu_renderer.rs";
   const fns = rustFns(withoutComments(read(path)));

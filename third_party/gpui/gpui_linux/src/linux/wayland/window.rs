@@ -33,7 +33,7 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
-use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
+use crate::linux::wayland::{display::WaylandDisplay, hyprland::Placement, serial::SerialKind};
 use crate::linux::{
     Globals, Output, PendingActivation, WaylandClientStatePtr, WindowMoveStart, get_window,
 };
@@ -41,7 +41,7 @@ use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Task, Tiling,
     TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
     WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
@@ -160,6 +160,9 @@ pub struct WaylandWindowState {
     visibility: WindowVisibility,
     tiling: Tiling,
     window_bounds: Bounds<Pixels>,
+    hyprland_tag: Option<String>,
+    hyprland_query: Option<Task<()>>,
+    windowed_on_hyprland: bool,
     pub(crate) client: WaylandClientStatePtr,
     handle: AnyWindowHandle,
     active: bool,
@@ -650,6 +653,11 @@ impl WaylandWindowState {
                 .set_max_size(max_texture_size, max_texture_size);
         }
 
+        let hyprland_tag = surface_state
+            .toplevel()
+            .zip(globals.hyprland.as_ref())
+            .map(|(toplevel, hyprland)| hyprland.tag(toplevel));
+
         Ok(Self {
             fast_composition: crate::fast::composition::wayland::Composition::new(
                 &globals,
@@ -680,6 +688,9 @@ impl WaylandWindowState {
             visibility: WindowVisibility::Visible,
             tiling: Tiling::default(),
             window_bounds: options.bounds,
+            hyprland_tag,
+            hyprland_query: None,
+            windowed_on_hyprland: false,
             in_progress_configure: None,
             resize_throttle: false,
             interactive_resize: false,
@@ -740,6 +751,19 @@ impl WaylandWindowState {
         }
         self.display = current_output;
         scale
+    }
+
+    fn is_placed_maximized(&self) -> bool {
+        self.maximized && !self.windowed_on_hyprland
+    }
+
+    fn place_on_hyprland(&mut self, placement: Placement) -> bool {
+        let before = (self.windowed_on_hyprland, self.window_bounds);
+        self.windowed_on_hyprland = placement != Placement::Maximized;
+        if let Placement::Floating(size) = placement {
+            self.window_bounds = Bounds::new(Point::default(), size);
+        }
+        before != (self.windowed_on_hyprland, self.window_bounds)
     }
 
     pub fn inset(&self) -> Pixels {
@@ -1687,6 +1711,36 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    fn ask_hyprland_for_placement(&self) {
+        let mut state = self.state.borrow_mut();
+        state.hyprland_query = None;
+        if !state.maximized || state.fullscreen {
+            return;
+        }
+        let tag = state.hyprland_tag.clone();
+        let Some((hyprland, tag)) = state.globals.hyprland.as_ref().zip(tag) else {
+            return;
+        };
+        let placement = hyprland.placement(tag);
+        let window = Rc::downgrade(&self.state);
+        let callbacks = Rc::downgrade(&self.callbacks);
+        let query = state.globals.executor.spawn(async move {
+            let Some(placement) = placement.await else {
+                return;
+            };
+            let Some((window, callbacks)) = window.upgrade().zip(callbacks.upgrade()) else {
+                return;
+            };
+            let changed = window.borrow_mut().place_on_hyprland(placement);
+            let callback = callbacks.borrow_mut().moved.take_if(|_| changed);
+            if let Some(mut fun) = callback {
+                fun();
+                callbacks.borrow_mut().moved = Some(fun);
+            }
+        });
+        state.hyprland_query = Some(query);
+    }
+
     pub fn handle_xdg_surface_event(&self, event: xdg_surface::Event) {
         if let xdg_surface::Event::Configure { serial } = event {
             {
@@ -1734,6 +1788,7 @@ impl WaylandWindowStatePtr {
                     }
                     let resized = configure.size.is_some_and(|size| size != state.bounds.size);
                     drop(state);
+                    self.ask_hyprland_for_placement();
                     if visibility_changed {
                         self.report_visibility(configure.visibility);
                     }
@@ -2378,7 +2433,7 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
         if state.fullscreen {
             WindowBounds::Fullscreen(state.window_bounds)
-        } else if state.maximized {
+        } else if state.is_placed_maximized() {
             WindowBounds::Maximized(state.window_bounds)
         } else if state.tiling.is_tiled() {
             WindowBounds::Windowed(state.window_bounds)
@@ -2391,7 +2446,7 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
         if state.fullscreen {
             WindowBounds::Fullscreen(state.window_bounds)
-        } else if state.maximized {
+        } else if state.is_placed_maximized() {
             WindowBounds::Maximized(state.window_bounds)
         } else {
             let inset = state.inset();
