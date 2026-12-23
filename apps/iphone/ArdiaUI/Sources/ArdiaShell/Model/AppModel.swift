@@ -57,6 +57,7 @@ public final class AppModel {
   @ObservationIgnored private(set) var personMoves = 0
   @ObservationIgnored private var restoredSurface: Surface?
   @ObservationIgnored private(set) var modeBeforeDetour: Bool?
+  @ObservationIgnored private var detourHidesCover = false
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
   @ObservationIgnored public var refreshSpaceScope: () -> Void = {}
@@ -155,6 +156,7 @@ public final class AppModel {
   }
 
   private func enterDetour(incognito: Bool) {
+    detourHidesCover = shell.cover != nil && isShowingPrivate
     modeBeforeDetour = modeBeforeDetour ?? isIncognito
     isIncognito = incognito
   }
@@ -201,7 +203,8 @@ public final class AppModel {
     let wasOnboarding = shell.isOnboarding
     let surface = shell.surface
     let hadCover = shell.cover != nil
-    let wasPrivate = isShowingPrivate
+    let wasPrivate = isShowingPrivate || detourHidesCover
+    detourHidesCover = false
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
@@ -359,7 +362,7 @@ public final class AppModel {
   }
 
   private func openRegularSearch(query: String = "") {
-    if let current = shell.search, current.incognito || isIncognito { _ = beginSearchClose() }
+    if shell.search != nil, isIncognito { _ = beginSearchClose() }
     openSearch(SearchSession(anchor: nil, query: query, incognito: false))
   }
 
