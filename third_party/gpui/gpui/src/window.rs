@@ -5594,7 +5594,7 @@ impl Window {
 
     /// Determine the display on which the window is visible.
     pub fn display(&self, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
-        cx.platform.find_display(self.display_id?)
+        cx.platform.known_display(self.display_id?)
     }
 
     /// Show the platform character palette.

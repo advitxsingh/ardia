@@ -843,8 +843,8 @@ impl Platform for MacPlatform {
             .collect()
     }
 
-    fn find_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
-        MacDisplay::find_by_id(id).map(|screen| Rc::new(screen) as Rc<_>)
+    fn known_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
+        MacDisplay::known(id).map(|screen| Rc::new(screen) as Rc<_>)
     }
 
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
