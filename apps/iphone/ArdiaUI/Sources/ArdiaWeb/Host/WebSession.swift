@@ -346,6 +346,7 @@ public final class WebSession {
     configuration.allowsPictureInPictureMediaPlayback = true
     configuration.allowsAirPlayForMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = .audio
+    configuration.ignoresViewportScaleLimits = true
     configuration.upgradeKnownHostsToHTTPS = true
     configuration.preferences = preferences
     configuration.dataDetectorTypes = [.phoneNumber, .address, .calendarEvent, .trackingNumber, .flightNumber]
