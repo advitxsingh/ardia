@@ -4,7 +4,7 @@ use gpui::{Context, Window};
 
 use super::{ImportWindowView, Stage};
 
-const KEY_QUIET_AFTER: Duration = Duration::from_secs(10);
+const KEY_QUIET: Duration = Duration::from_secs(10);
 
 pub(crate) enum KeyRead {
     Asking { quiet: bool, _clock: gpui::Task<()> },
@@ -30,7 +30,7 @@ impl ImportWindowView {
         let id = browser.id;
         let timed = id.clone();
         let _clock = cx.spawn(async move |view, cx| {
-            cx.background_executor().timer(KEY_QUIET_AFTER).await;
+            cx.background_executor().timer(KEY_QUIET).await;
             let _ = view.update(cx, |view, cx| {
                 if let Some(KeyRead::Asking { quiet, .. }) = view.key_reads.get_mut(&timed) {
                     *quiet = true;
