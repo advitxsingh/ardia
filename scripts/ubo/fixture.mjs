@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { patchStart, SEED_PATH, UBO_SCRIPT } from "./seed.mjs";
+import { gzipSync } from "node:zlib";
+import { COMPILED_PATH, patchStart, SEED_PATH, UBO_SCRIPT } from "./seed.mjs";
 
 export const FIXTURE_ENV = ["chromium", "ipaddress", "native_css_has", "ublock", "webext"];
 export const FIXTURE_KEYS = ["Main", "NetFilteringEngine", "ExtFilteringEngine"].map((component) => `cache/selfie/staticArdia2${component}`);
@@ -13,13 +14,13 @@ export function fixtureSeed(overrides = {}) {
   const storage = {
     version: FIXTURE_APP_VERSION,
     selectedFilterLists: ["user-filters", "easylist"],
-    assetCacheRegistry: `UOSC_1 ${FIXTURE_KEYS.map((key) => key.slice("cache/".length)).join(" ")}`,
+    assetCacheRegistry: `UOSC_1 compiled/easylist ${FIXTURE_KEYS.map((key) => key.slice("cache/".length)).join(" ")}`,
   };
   for (const key of FIXTURE_KEYS) storage[key] = `selfie ${key} builtFrom`;
   return { env: FIXTURE_ENV, storage: { ...storage, ...overrides } };
 }
 
-export function writeSeededBlocker(dir, { seed = fixtureSeed(), loader = true } = {}) {
+export function writeSeededBlocker(dir, { seed = fixtureSeed(), compiled = { "cache/compiled/easylist": "174\n" }, loader = true } = {}) {
   mkdirSync(join(dir, "js"), { recursive: true });
   mkdirSync(join(dir, "assets"), { recursive: true });
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 2, key: "k", version: FIXTURE_MANIFEST_VERSION }));
@@ -29,6 +30,7 @@ export function writeSeededBlocker(dir, { seed = fixtureSeed(), loader = true } 
   if (seed) {
     mkdirSync(join(dir, "ardia-seed"), { recursive: true });
     writeFileSync(join(dir, SEED_PATH), typeof seed === "string" ? seed : JSON.stringify(seed));
+    if (compiled) writeFileSync(join(dir, COMPILED_PATH), gzipSync(JSON.stringify(compiled)));
   }
   return dir;
 }

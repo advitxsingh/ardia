@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
 import { FIXTURE_APP_VERSION, fixtureSeed, writeSeededBlocker } from "./fixture.mjs";
-import { blockerSeedProblems, browserArguments, launchPlan, testEngine, WINDOWS_TEST_BUILD_MARKER, defaultLists, envProblems, headfulUserAgent, loaderProblems, parse, patchStart, saved, seed, SEED_LOADER_CALL, SEED_PATH, seedDocument, seedLoaderPatch, seedProblems, seedStorage, selfieKeys, UBO_SCRIPT, uboAppVersion } from "./seed.mjs";
+import { blockerSeedProblems, browserArguments, launchPlan, testEngine, WINDOWS_TEST_BUILD_MARKER, COMPILED_PATH, defaultLists, envProblems, headfulUserAgent, loaderProblems, parse, patchStart, saved, seed, SEED_LOADER_CALL, SEED_PATH, seedDocument, seedLoaderPatch, seedProblems, seedStorage, selfieKeys, UBO_SCRIPT, uboAppVersion } from "./seed.mjs";
 
 const UBO_SCRIPTS = [UBO_SCRIPT, fileURLToPath(new URL("../../packages/ardiacore/scripts/ubo.sh", import.meta.url))];
 const UBO = readFileSync(UBO_SCRIPT, "utf8");
@@ -20,10 +21,11 @@ const ASSETS = {
 const VERSION = "1.76.0b25";
 const ENV = ["ublock", "webext", "ipaddress", "devbuild", "native_css_has", "chromium"];
 const SELFIE_KEYS = ["Main", "NetFilteringEngine", "ExtFilteringEngine"].map((component) => `cache/selfie/staticArdia2${component}`);
+const COMPILED = { "cache/compiled/ublock-filters": "174\nu", "cache/compiled/easylist": "174\ne" };
 const STORAGE_SOURCE = SELFIE_KEYS.map((key) => `io.toCache('${key.slice("cache/".length)}', {});`).join("\n");
 
 function storage(overrides = {}) {
-  const base = { version: VERSION, selectedFilterLists: ["user-filters", "ublock-filters", "easylist"], "cache/easylist": "raw", "cache/compiled/easylist": "compiled", "cache/compiled/ublock-filters": "compiled", "cache/assets.json": "{}", assetCacheRegistry: `UOSC_1 ${SELFIE_KEYS.map((key) => key.slice("cache/".length)).join(" ")}`, ardiaReloadPending: true };
+  const base = { version: VERSION, selectedFilterLists: ["user-filters", "ublock-filters", "easylist"], "cache/easylist": "raw", "cache/compiled/easylist": "compiled", "cache/compiled/ublock-filters": "compiled", "cache/assets.json": "{}", assetCacheRegistry: `UOSC_1 compiled/ublock-filters compiled/easylist ${SELFIE_KEYS.map((key) => key.slice("cache/".length)).join(" ")}`, ardiaReloadPending: true };
   for (const key of SELFIE_KEYS) base[key] = `selfie ${key} builtFrom`;
   return { ...base, ...overrides };
 }
@@ -32,11 +34,12 @@ function cachePatch(script) {
   return script.match(/"""( +async seedFilteringEngines\(storage\) \{[\s\S]*?\n        \},)\n/)[1];
 }
 
-async function runLoader({ failure, stored = {}, seed = { env: ENV, storage: storage() }, languages = ["en"], appVersion = VERSION, env = ENV, seedMissing = false } = {}) {
+async function runLoader({ failure, stored = {}, seed = { env: ENV, storage: storage() }, languages = ["en"], appVersion = VERSION, env = ENV, seedMissing = false, compiled = gzipSync(JSON.stringify(COMPILED)) } = {}) {
   const loader = patchStart(START, UBO).split("µb.isReadyPromise")[0];
   const writes = [];
   const fetched = [];
   const cached = [];
+  const lists = [];
   const cache = new Function("extensionStorage", "decompress", "idbStorage", `return { ${cachePatch(UBO)} }`);
   const cacheStorage = cache({
     async set(bin) {
@@ -52,20 +55,22 @@ async function runLoader({ failure, stored = {}, seed = { env: ENV, storage: sto
       cached.push(bin);
     },
   });
-  const vAPI = { T0: 0, app: { version: appVersion }, webextFlavor: { get env() { return [...env]; } }, storage: { get: async () => stored } };
-  const µb = { listMatchesEnvironment: (list) => typeof list.lang === "string" && list.lang.split(/\s+/).some((lang) => languages.includes(lang)) };
+  cacheStorage.set = async (bin) => void lists.push(bin);
+  const vAPI = { T0: 0, app: { version: appVersion }, webextFlavor: { get env() { return [...env]; } }, storage: { get: async () => stored, set: async (bin) => void writes.push(bin) } };
+  const µb = { userFiltersPath: "user-filters", listMatchesEnvironment: (list) => typeof list.lang === "string" && list.lang.split(/\s+/).some((lang) => languages.includes(lang)) };
   const fetch = async (path) => {
     fetched.push(path);
     if (path === `/${SEED_PATH}`) {
       if (seedMissing) throw new TypeError("Failed to fetch");
       return { ok: true, json: async () => seed };
     }
+    if (path === `/${COMPILED_PATH}` && compiled) return new Response(compiled);
     if (path === "/assets/assets.json") return { ok: true, json: async () => ASSETS };
     throw new Error(`unexpected fetch ${path}`);
   };
   const run = new Function("vAPI", "µb", "fetch", "ubolog", "cacheStorage", `${loader}\nreturn ardiaSeedFromPackage();`);
   await run(vAPI, µb, fetch, () => {}, cacheStorage);
-  return { writes, fetched, cached };
+  return { writes, fetched, cached, lists };
 }
 
 test("both ubo.sh copies patch the same seed loader into start.js, ahead of uBlock Origin's start sequence", () => {
@@ -82,8 +87,10 @@ test("both ubo.sh copies patch the same seed loader into start.js, ahead of uBlo
 });
 
 test("an empty profile in an English locale takes the seed", async () => {
-  const { writes } = await runLoader();
+  const { writes, fetched, lists } = await runLoader();
   assert.equal(writes.length, 1);
+  assert.ok(!fetched.includes(`/${COMPILED_PATH}`));
+  assert.deepEqual(lists, []);
   assert.equal(writes[0].version, VERSION);
   assert.equal(writes[0][SELFIE_KEYS[0]], storage()[SELFIE_KEYS[0]]);
 });
@@ -116,8 +123,16 @@ test("a profile uBlock Origin already started in keeps its own storage", async (
   assert.deepEqual(fetched, []);
 });
 
-test("a locale that selects a regional list the seed lacks compiles its own lists", async () => {
-  assert.deepEqual((await runLoader({ languages: ["de", "en"] })).writes, []);
+test("a locale that selects a regional list the seed lacks takes the compiled default lists, without the engine or its selection", async () => {
+  const { writes, cached, lists } = await runLoader({ languages: ["de", "en"] });
+  const { selectedFilterLists, ...kept } = storage();
+  for (const key of SELFIE_KEYS) delete kept[key];
+  assert.deepEqual([writes, cached, lists], [[kept], [], [COMPILED]]);
+  const { "cache/compiled/easylist": easylist, ...partial } = COMPILED;
+  for (const compiled of [null, "{", gzipSync("{"), gzipSync("null"), gzipSync(JSON.stringify(partial))]) {
+    const broken = await runLoader({ languages: ["de"], compiled });
+    assert.deepEqual([broken.writes, broken.cached, broken.lists], [[], [], []]);
+  }
   const withGerman = storage({ selectedFilterLists: ["user-filters", "ublock-filters", "easylist", "DEU-0"] });
   assert.equal((await runLoader({ languages: ["de"], seed: { env: ENV, storage: withGerman } })).writes.length, 1);
 });
@@ -155,7 +170,7 @@ test("a seed must hold a saved engine compiled from every default list and no ot
   assert.deepEqual(validate(storage({ selectedFilterLists: ["user-filters", "ublock-filters", "easylist", "DEU-0"], "cache/compiled/DEU-0": "x" })), ["selects lists beyond the defaults: DEU-0"]);
   assert.deepEqual(validate(storage({ selectedFilterLists: ["user-filters", "easylist"] })), ["misses default lists: ublock-filters"]);
   assert.deepEqual(validate(storage({ "cache/compiled/ublock-filters": undefined })), ["never compiled ublock-filters (no packaged copy?)"]);
-  assert.deepEqual(validate(storage({ assetCacheRegistry: "UOSC_1 selfie/staticArdia2Main" })), [`the asset cache registry doesn't list ${SELFIE_KEYS.slice(1).join(", ")}, so uBlock Origin would ignore it`]);
+  assert.deepEqual(validate(storage({ assetCacheRegistry: "UOSC_1 selfie/staticArdia2Main" })), [`the asset cache registry doesn't list ${[...SELFIE_KEYS.slice(1), ...Object.keys(COMPILED)].join(", ")}, so uBlock Origin would ignore it`]);
   assert.deepEqual(validate({}), ["no version", ...SELFIE_KEYS.map((key) => `no ${key}`), "no selectedFilterLists"]);
 });
 
@@ -218,12 +233,14 @@ function blockerDir(t, options) {
 
 test("a packaged blocker counts as seeded only with the loader and a seed the loader would take", async (t) => {
   assert.deepEqual(await blockerSeedProblems(blockerDir(t)), []);
-  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: null })), [`no readable ${SEED_PATH}`]);
+  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: null })), [`no readable ${SEED_PATH}`, `no readable ${COMPILED_PATH}`]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { loader: false })), ["js/start.js doesn't load the package seed (rebuild it with crates/ardia-app/resources/ubo.sh)"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ version: "1.77.4b46" }) })), [`the seed is for uBlock Origin 1.77.4b46, not ${FIXTURE_APP_VERSION}`]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: { ...fixtureSeed(), env: ["ublock", "webext"] } })), ["the environment lacks chromium (is the user agent still HeadlessChrome?)"]);
-  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ assetCacheRegistry: "UOSC_1" }) })), ["the asset cache registry doesn't list cache/selfie/staticArdia2Main, cache/selfie/staticArdia2NetFilteringEngine, cache/selfie/staticArdia2ExtFilteringEngine, so uBlock Origin would ignore it"]);
+  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ assetCacheRegistry: "UOSC_1" }) })), ["the asset cache registry doesn't list cache/selfie/staticArdia2Main, cache/selfie/staticArdia2NetFilteringEngine, cache/selfie/staticArdia2ExtFilteringEngine, cache/compiled/easylist, so uBlock Origin would ignore it"]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ selectedFilterLists: ["user-filters"] }) })), ["misses default lists: easylist"]);
+  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { compiled: null })), [`no readable ${COMPILED_PATH}`]);
+  assert.deepEqual(await blockerSeedProblems(blockerDir(t, { compiled: { "cache/compiled/user-filters": "174\n" } })), [`${COMPILED_PATH} lacks cache/compiled/easylist`, `${COMPILED_PATH} holds more than the default lists: cache/compiled/user-filters`]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: "{" })), [`no readable ${SEED_PATH}`]);
   assert.deepEqual(await blockerSeedProblems(blockerDir(t, { seed: fixtureSeed({ selectedFilterLists: "all" }) })), ["no selectedFilterLists"]);
 });
