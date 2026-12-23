@@ -4,6 +4,8 @@ use super::*;
 enum Event {
     Started,
     ProgressFilled,
+    LostByWebKit,
+    Reopened,
     Stop { still_loading: bool },
     Flush { still_loading: bool },
     Settled,
@@ -23,7 +25,7 @@ fn expected(history: &[Event]) -> (bool, bool) {
     let load = &history[start + 1..];
     let filled = load
         .iter()
-        .position(|event| *event == Event::ProgressFilled)
+        .position(|event| matches!(event, Event::ProgressFilled | Event::LostByWebKit))
         .unwrap_or(load.len());
     let lost = (filled..load.len()).find(|at| load[*at] == STILL);
     let over = load.iter().enumerate().any(|(at, event)| {
@@ -31,6 +33,18 @@ fn expected(history: &[Event]) -> (bool, bool) {
     });
     let owes = filled < load.len() && lost.is_none() && load[..filled].contains(&STILL);
     (!over && lost.is_some(), !over && owes)
+}
+
+fn reopens(history: &[Event]) -> bool {
+    let last = |wanted: Event| history.iter().rposition(|event| *event == wanted);
+    let Some(lost) = last(Event::LostByWebKit).filter(|lost| last(Event::Reopened) < Some(*lost))
+    else {
+        return false;
+    };
+    let ended = [Event::Settled, STILL, ENDED];
+    last(Event::Started).is_some_and(|start| {
+        start < lost && !history[start..].iter().any(|event| ended.contains(event))
+    })
 }
 
 fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usize) {
@@ -46,6 +60,7 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
     for event in [
         Event::Started,
         Event::ProgressFilled,
+        Event::LostByWebKit,
         STILL,
         ENDED,
         Event::Flush {
@@ -66,12 +81,25 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
                 assert_eq!(next.progress_filled(), next.owes_stop(), "{history:?}");
                 event
             }
+            Event::LostByWebKit => {
+                next.lost_by_webkit();
+                event
+            }
             Event::Settled => {
                 assert_eq!(next.settled(), load.dropped(), "{history:?}");
                 assert_eq!(next, StoppedLoad::default(), "{history:?}");
                 event
             }
-            Event::Flush { .. } if !load.owes_stop() => continue,
+            Event::Reopened => continue,
+            Event::Flush { .. } if !load.owes_stop() => {
+                let reopened = next.take_lost();
+                assert_eq!(reopened, reopens(history), "{history:?}");
+                if !reopened {
+                    continue;
+                }
+                assert!(!next.take_lost(), "{history:?}");
+                Event::Reopened
+            }
             Event::Stop { still_loading } | Event::Flush { still_loading } => {
                 if still_loading && load.dropped() {
                     continue;
@@ -90,8 +118,35 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
 }
 
 #[test]
-fn every_order_of_events_ends_only_a_stopped_load_whose_old_process_let_go() {
+fn every_order_of_events_ends_or_reopens_only_a_load_webkit_let_go_and_never_loads_after_stop() {
     let mut seen = 0;
     walk(StoppedLoad::default(), &mut Vec::new(), 7, &mut seen);
     assert!(seen > 50_000, "walked only {seen} histories");
+}
+
+#[test]
+fn only_a_history_step_back_at_its_own_address_after_a_redirect_is_lost() {
+    let (item, other) = ("https://a.test/item", "https://b.test/");
+    let asked = |url: &str, history, repeatable| Asked {
+        url: url.to_owned(),
+        history,
+        repeatable,
+    };
+    for (history, target, repeatable, lost) in [
+        (true, other, true, true),
+        (true, other, false, true),
+        (false, other, true, false),
+        (true, item, true, false),
+    ] {
+        let mut step = HistoryStep::default();
+        step.asked(asked(item, history, true));
+        step.started();
+        assert!(!step.returned_to(item));
+        step.asked(asked(target, history, repeatable));
+        assert!(!step.returned_to(other));
+        assert_eq!(step.returned_to(item), lost);
+        let redirect = step.take_redirect();
+        assert_eq!(redirect.as_deref(), repeatable.then_some(target));
+        assert!(!step.returned_to(item));
+    }
 }

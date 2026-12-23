@@ -158,6 +158,39 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     delegate.queue_navigation();
 }
 
+pub(super) fn note_policy(delegate: &PageDelegate, action: &WKNavigationAction, url: &str) {
+    let kind = unsafe { action.navigationType() };
+    let method = unsafe { action.request() }.HTTPMethod();
+    delegate.ivars().history_step.borrow_mut().asked(Asked {
+        url: url.to_owned(),
+        history: kind == WKNavigationType::BackForward || kind == WKNavigationType::FormResubmitted,
+        repeatable: method.is_none_or(|method| method.to_string() == "GET"),
+    });
+}
+
+pub(super) fn note_lost_redirect(delegate: &PageDelegate) {
+    let lost = delegate.web().is_some_and(|web| {
+        let step = delegate.ivars().history_step.borrow();
+        still_loading(&web) && step.returned_to(&current_url(&web))
+    });
+    if lost {
+        delegate.track_stop(StoppedLoad::lost_by_webkit);
+    }
+}
+
+pub(super) fn reopen_lost_redirect(delegate: &PageDelegate, web: &WKWebView) {
+    let redirect = delegate.ivars().history_step.borrow_mut().take_redirect();
+    let first_load = &delegate.ivars().first_load;
+    if first_load.waiting() || first_load.holding_page() {
+        return;
+    }
+    ardia_telemetry::counts::count("webkit_history_redirects_lost_by_webkit");
+    match redirect {
+        Some(url) => queue_delegate_load(delegate, url),
+        None => stop_load(delegate, web),
+    }
+}
+
 pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().own_navigations.borrow_mut().restoring();
 }

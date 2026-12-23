@@ -26,6 +26,7 @@ define_class!(
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
             unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
                 self.track_stop(StoppedLoad::started);
+                self.ivars().history_step.borrow_mut().started();
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
@@ -336,6 +337,8 @@ crate::context_menu::mac::present(
                 if let Some(web) = self.web() {
                     if self.ivars().stopped_load.get().owes_stop() {
                         stop_load(self, &web);
+                    } else if self.track_stop(StoppedLoad::take_lost) {
+                        reopen_lost_redirect(self, &web);
                     }
                     let mut nav = snapshot(&web);
                     if let Some(color) = self.ivars().reported_theme.borrow().clone() {

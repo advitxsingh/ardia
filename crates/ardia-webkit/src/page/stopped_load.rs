@@ -4,6 +4,7 @@ enum Stage {
     Idle,
     Provisional,
     HandedOver,
+    Lost,
     Dropped,
 }
 
@@ -32,8 +33,22 @@ impl StoppedLoad {
         self.owes_stop()
     }
 
+    pub fn lost_by_webkit(&mut self) {
+        if matches!(self.stage, Stage::Provisional | Stage::HandedOver) {
+            self.stage = Stage::Lost;
+        }
+    }
+
+    pub fn take_lost(&mut self) -> bool {
+        let reopen = self.stage == Stage::Lost && !self.stopped;
+        if reopen {
+            self.stage = Stage::HandedOver;
+        }
+        reopen
+    }
+
     pub fn owes_stop(self) -> bool {
-        self.stage == Stage::HandedOver && self.stopped
+        matches!(self.stage, Stage::HandedOver | Stage::Lost) && self.stopped
     }
 
     pub fn stop_pressed(&mut self) {
@@ -52,6 +67,41 @@ impl StoppedLoad {
 
     pub fn dropped(self) -> bool {
         self.stage == Stage::Dropped
+    }
+}
+
+#[derive(Debug)]
+pub struct Asked {
+    pub url: String,
+    pub history: bool,
+    pub repeatable: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct HistoryStep {
+    asked: Option<Asked>,
+    item: Option<String>,
+}
+
+impl HistoryStep {
+    pub fn asked(&mut self, asked: Asked) {
+        self.asked = Some(asked);
+    }
+
+    pub fn started(&mut self) {
+        let step = self.asked.take().filter(|asked| asked.history);
+        self.item = step.map(|asked| asked.url);
+    }
+
+    pub fn returned_to(&self, shown: &str) -> bool {
+        self.item.as_deref() == Some(shown)
+            && self.asked.as_ref().is_some_and(|asked| asked.url != shown)
+    }
+
+    pub fn take_redirect(&mut self) -> Option<String> {
+        self.item = None;
+        let redirect = self.asked.take().filter(|asked| asked.repeatable);
+        redirect.map(|asked| asked.url)
     }
 }
 

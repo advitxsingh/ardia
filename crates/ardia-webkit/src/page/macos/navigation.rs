@@ -189,6 +189,7 @@ pub(super) fn decide_navigation(
         handler.call((policy, NonNull::from(preferences)));
         return;
     };
+    note_policy(delegate, action, &url);
     let owner = delegate
         .ivars()
         .tab
