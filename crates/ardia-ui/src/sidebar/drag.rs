@@ -3580,9 +3580,8 @@ fn pinned_tail_slot(state: &ActiveDrag) -> Option<Point<f32>> {
 }
 
 pub fn pinned_tail(c: &Chrome) -> AnyElement {
-    let window = c.window.id.as_str();
+    let (window, space) = crate::sidebar::slots::page_keys(c);
     let height = drag_motion::pinned_end_room(window).unwrap_or(0.0);
-    let (space, _) = page_of(c.sections.profile.as_ref(), &c.window.profile_id);
     div()
         .relative()
         .flex_none()

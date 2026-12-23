@@ -2042,14 +2042,12 @@ impl gpui::Element for HeldAtFloor {
 }
 
 pub fn sliding_new_tab_row(c: &Chrome) -> AnyElement {
-    let window = c.window.id.as_str();
-    let (space, _) = drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id);
-    let place = TabId::from(format!("{NEW_TAB_ROW_KEY}:{space}").as_str());
+    let (window, space) = crate::sidebar::slots::page_keys(c);
     HeldAtFloor {
         page: format!("{window}:{space}"),
         child: list_motion::sliding(
             window,
-            &place,
+            &TabId::from(format!("{NEW_TAB_ROW_KEY}:{space}").as_str()),
             space.as_str(),
             !crate::sidebar::pager::paging(window),
             new_tab_row(c, true),
