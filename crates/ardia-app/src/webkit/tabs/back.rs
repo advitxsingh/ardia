@@ -54,24 +54,6 @@ impl AppCoordinator {
         self.show_back(tab, true);
     }
 
-    pub(super) fn history_deletions(&self) -> u64 {
-        self.bridge.lock().webkit.history_deletions
-    }
-
-    pub(super) fn keep_page_left(
-        &self,
-        tab: &TabId,
-        moved: bool,
-        from: PageEngine,
-        url: &str,
-        deletions: u64,
-    ) {
-        let returns = can_switch_engine(url) || needs_chromium(url);
-        if moved && returns && self.history_deletions() == deletions {
-            self.keep_pages_before(tab, vec![(from, url.to_owned())]);
-        }
-    }
-
     pub(crate) fn engine_back_of(&self, tab: &TabId) -> Option<(PageEngine, String)> {
         self.bridge
             .lock()
@@ -114,7 +96,6 @@ impl AppCoordinator {
         {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.webkit;
-            book.history_deletions += 1;
             book.engine_back.retain(|tab, pages| {
                 let same_history = state
                     .tab(tab.as_str())

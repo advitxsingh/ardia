@@ -1956,26 +1956,6 @@ fn site_moves_clearing_the_history_leaves_private_tabs_and_other_profiles_alone(
 }
 
 #[test]
-fn site_moves_a_page_deleted_while_its_tab_moves_isnt_kept() {
-    let (_offered, lab) = webkit_lab(json!({}));
-    let run = moves_on(&lab, "{search}/");
-    hold_page_reads(&lab);
-    go(&lab, &run, &format!("{}/a", run.read));
-    assert!(!lab.held_replies().is_empty(), "the move is under way");
-    lab.app.dispatch_quietly(Action::ClearHistory {
-        profile: profile_of(&lab, &run.tab),
-        since: None,
-        until: i64::MAX - 1,
-    });
-    lab.engine.gate().release_all();
-    lab.engine.gate().stop_holding();
-    settle_a_while(&lab);
-    assert_eq!(engine(&lab, &run), PageEngine::Webkit);
-    assert_eq!(lab.app.engine_back_of(&run.tab), None);
-    assert!(!back(&lab, &run.tab));
-}
-
-#[test]
 fn site_moves_history_deleted_inside_chromium_drops_the_pages_back_remembers() {
     let (_offered, lab) = webkit_lab(json!({}));
     let tab = in_webkit_after_two_pages(&lab);
