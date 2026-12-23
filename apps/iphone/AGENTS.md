@@ -73,7 +73,8 @@ Rust and packaging
 - `crates/ardia-omnibox`: omnibox ranking and the single URL and input safety gate. `ardia-state` re-exports it.
 - `crates/ardia-content-rules`: compiles filter lists into WKContentRuleList chunks. Hiding rules get
   their own chunks, and no chunk is over 16 MiB (`LONGEST_GROUP`, the same as `ContentRuleListSpec.longestJSON`), because
-  the app leaves out longer ones.
+  the app leaves out longer ones. A hiding rule names its site in `url-filter`, not `if-domain`: WebKit crashes at 65,535
+  rules that match every address with a domain condition, so a chunk holds at most 60,000 (`EVERYWHERE_BUDGET`).
 - `crates/ardia-uniffi-bindgen`: the bindgen binary, built from the same pinned UniFFI.
 - `scripts/mobile/build-core.sh`: builds the xcframework (`aarch64-apple-ios` and `aarch64-apple-ios-sim`, cargo
   profile `mobile`) and generates the Swift. It hashes its inputs and skips the build when nothing changed.

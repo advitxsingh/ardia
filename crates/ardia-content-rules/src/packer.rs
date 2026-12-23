@@ -1,4 +1,5 @@
 pub const RULE_BUDGET: usize = 140_000;
+pub const EVERYWHERE_BUDGET: usize = 60_000;
 pub const IGNORE_TOP_DOCUMENTS: &str = r#"{"action":{"type":"ignore-previous-rules"},"trigger":{"load-context":["top-frame"],"resource-type":["document"],"url-filter":".*"}}"#;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,6 +20,14 @@ struct Rule<'a> {
 
 fn rule_count_in_group(json: &str) -> usize {
     json.matches(r#"{"action":"#).count().max(1)
+}
+
+fn everywhere_count(json: &str) -> usize {
+    if json.contains(r#"-domain""#) {
+        json.matches(r#""url-filter":".*""#).count()
+    } else {
+        0
+    }
 }
 
 fn ordered(a: &Rule, b: &Rule) -> std::cmp::Ordering {
@@ -119,12 +128,15 @@ pub fn lists_within(texts: &[String], user: &[NetworkRule], longest: usize) -> V
     let room = longest
         .saturating_sub(shared + IGNORE_TOP_DOCUMENTS.len() + 2)
         .max(longest / 4);
+    let shared: usize = allows.iter().map(|rule| everywhere_count(rule.json)).sum();
+    let everywhere_budget = EVERYWHERE_BUDGET.saturating_sub(shared).max(1000);
     let mut out = Vec::new();
     let mut pack = |mut rules: Vec<Rule>| {
         rules.sort_by(ordered);
         let mut chunk: Vec<Rule> = Vec::new();
         let mut weight = 0usize;
         let mut size = 0usize;
+        let mut everywhere = 0usize;
         let flush = |chunk: &mut Vec<Rule>, out: &mut Vec<String>| {
             let mut parts: Vec<Rule> = chunk.drain(..).chain(allows.iter().cloned()).collect();
             parts.sort_by(ordered);
@@ -134,13 +146,19 @@ pub fn lists_within(texts: &[String], user: &[NetworkRule], longest: usize) -> V
         };
         for rule in rules {
             let length = rule.json.len() + 1;
-            if !chunk.is_empty() && (weight + rule.weight > budget || size + length > room) {
+            let wide = everywhere_count(rule.json);
+            let full = weight + rule.weight > budget
+                || size + length > room
+                || everywhere + wide > everywhere_budget;
+            if full && !chunk.is_empty() {
                 flush(&mut chunk, &mut out);
                 weight = 0;
                 size = 0;
+                everywhere = 0;
             }
             weight += rule.weight;
             size += length;
+            everywhere += wide;
             chunk.push(rule);
         }
         if !chunk.is_empty() {
@@ -154,12 +172,14 @@ pub fn lists_within(texts: &[String], user: &[NetworkRule], longest: usize) -> V
     let mut left = cosmetic.as_slice();
     while !left.is_empty() {
         let mut size = 1;
+        let mut everywhere = 0;
         let fits = left
             .iter()
             .take(RULE_BUDGET)
             .take_while(|json| {
                 size += json.len() + 1;
-                size <= longest
+                everywhere += everywhere_count(json);
+                size <= longest && everywhere <= EVERYWHERE_BUDGET
             })
             .count()
             .max(1);

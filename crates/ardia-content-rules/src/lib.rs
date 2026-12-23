@@ -1,4 +1,5 @@
 pub mod compile_guard;
+pub mod hiding_filters;
 pub mod packer;
 pub mod phone;
 pub mod user_filters;

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::FORMAT;
 use crate::packer::{self, NetworkRule};
-use crate::user_filters;
+use crate::{hiding_filters, user_filters};
 
 pub const PHONE_PREFIX: &str = "ardia-phone-";
 pub const LONGEST_LIST_TEXT: usize = 16 * 1024 * 1024;
@@ -131,7 +131,7 @@ fn load(
                 .partition(|rule| rule.exception);
             allows.extend(exceptions);
             let mut lines = String::new();
-            for rule in parsed.hiding_rules() {
+            for rule in hiding_filters::hiding_rules(&parsed) {
                 lines.push_str("c\t");
                 lines.push_str(&rule);
                 lines.push('\n');
@@ -364,6 +364,22 @@ mod tests {
         assert_eq!(hidden[0], 0);
         assert_eq!(hidden.iter().sum::<usize>(), 40_000);
         assert_eq!(count("hiding", "block"), vec![1, 0, 0]);
+    }
+
+    #[test]
+    fn rules_for_every_page_with_exceptions_stay_under_the_count_webkit_crashes_at() {
+        let text: String = (0..70_000)
+            .map(|n| format!("##.a{n}\nx.example#@#.a{n}\n*$image,domain=s{n}.example\n"))
+            .collect();
+        let built = build(None, &[filters("many", &text)]);
+        let everywhere: Vec<usize> = built
+            .chunks
+            .iter()
+            .map(|c| c.json.matches(r#""url-filter":".*""#).count())
+            .collect();
+        assert_eq!(everywhere.len(), 4);
+        assert!(everywhere.iter().all(|count| *count < 65_535));
+        assert_eq!(everywhere.iter().sum::<usize>(), 140_000 + 2);
     }
 
     #[test]
