@@ -15,6 +15,8 @@ import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -71,9 +73,14 @@ class IncognitoDownloadListTest {
 
     private fun download(name: String, isPrivate: Boolean) = runBlocking {
         val headers = mapOf("content-length" to listOf("5"), "content-type" to listOf("text/plain"))
-        val source = DownloadSource { DownloadResponse(200, headers, "hello".byteInputStream()) }
+        val started = CountDownLatch(1)
+        val source = DownloadSource {
+            started.await(20, TimeUnit.SECONDS)
+            DownloadResponse(200, headers, "hello".byteInputStream())
+        }
         val finished = async(start = CoroutineStart.UNDISPATCHED) { downloads.finished.first() }
         assertTrue(downloads.start(PageDownload("blob:https://shop.example/$name", name, "text/plain", 5, null, null, null, isPrivate, source = source)))
+        started.countDown()
         withTimeout(30_000) {
             assertEquals(name, finished.await())
             job.children.filter { it !in listeners }.toList().joinAll()
