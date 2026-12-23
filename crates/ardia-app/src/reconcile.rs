@@ -5345,6 +5345,24 @@ mod tests {
     }
 
     #[test]
+    fn a_page_question_interrupts_its_windows_hover_cards_even_while_quitting() {
+        let _scope = ControlScope::isolated();
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let h = SlotApp::build(backend, false);
+            h.slots(Vec::new());
+            let key = h.show_calls()[0]["key"].clone();
+            h.engine_sends("bridge", json!({"event": "willShutDown"}));
+            assert!(h.app.is_shutting_down());
+            let interrupt = crate::ShellEffect::InterruptHoverCards {
+                window: h.window.clone(),
+            };
+            assert!(!h.app.take_effects().contains(&interrupt));
+            h.engine_sends("tab", json!({"key": key, "name": "questionShown"}));
+            assert!(h.app.take_effects().contains(&interrupt), "{backend:?}");
+        }
+    }
+
+    #[test]
     fn auto_pip_refocuses_the_selected_desktop_slot() {
         let _scope = ControlScope::isolated();
         for backend in [EngineBackend::Linux, EngineBackend::Windows] {
