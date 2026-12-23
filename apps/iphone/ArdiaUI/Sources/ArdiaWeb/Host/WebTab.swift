@@ -150,6 +150,7 @@ public final class WebTab: NSObject {
 
   public func load(_ url: URL) {
     guard NavigationPolicy.isWebPage(url) else { return }
+    session?.model?.personActed()
     state.failure = nil
     pendingTransition = .typed
     restoring?.cancel()
@@ -217,11 +218,13 @@ public final class WebTab: NSObject {
   }
 
   public func goBack() {
+    session?.model?.personActed()
     state.failure = nil
     webView?.goBack()
   }
 
   public func goForward() {
+    session?.model?.personActed()
     state.failure = nil
     webView?.goForward()
   }
@@ -863,6 +866,7 @@ extension WebTab: WKNavigationDelegate {
       isLinkTap: navigationAction.navigationType == .linkActivated,
       isRedirect: isMainFrame && isProvisional
     )
+    if isMainFrame, request.isLinkTap, !request.isRedirect, state.isLive { session?.model?.personActed() }
     if NavigationPolicy.triesAppFirst(request, from: webView.url), let session, let url = request.url, await session.openInApp(url) {
       return (.cancel, preferences)
     }
