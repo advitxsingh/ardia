@@ -847,7 +847,7 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(draw, /let link_callback = this\.in_frame_callback\s*&& metal_frames\s*\.as_ref\(\)\s*\.is_some_and\(\|frames\| frames\.is_attached\(\)\)/);
   assert.match(draw, /let chrome_transaction = material_changes\s*&& presentation == first_frame::Presentation::Normal\s*&& \(!link_callback \|\| this\.deferred_present_delivery\.is_some\(\)\)\s*&& \(scene\.traffic_lights\.is_some\(\)\s*\|\| native_view_layout\.changes_composited_groups\(&this\)\s*\|\| \(link_callback && !supports_gesture_present\)\);\s*let chrome_transaction = this\.renderer\.set_chrome_transaction\(chrome_transaction\);[\s\S]*?frame_drawable::next_drawable/, "group placement and withdrawal must bind fresh pixels even without traffic lights");
   assert.match(draw, /if onset && !chrome_transaction \{\s*composited_groups::Prepared::none\(\)\s*\} else \{\s*self\.prepare_composited/);
-  assert.match(draw, /if draws_into_link_drawable\s*&& !this\.renderer\.uses_chrome_surfaces\(\)\s*&& composited_groups::moves_groups/);
+  assert.match(draw, /let leaves_surfaces = this\.renderer\.chrome_surfaces_suspended\(\)\s*&& \(this\.renderer\.chrome_surfaces_bound\(\) \|\| !this\.deferred_presents\.is_empty\(\)\);\s*if draws_into_link_drawable\s*&& \(leaves_surfaces\s*\|\| !this\.renderer\.uses_chrome_surfaces\(\)\s*&& composited_groups::moves_groups\([^{]*\{\s*this\.renderer\.set_frame_drawable\(None\);\s*this\.frame_drawable_discarded = true;[^}]*return false;\s*\}[\s\S]*?self\.present_and_place\(/, "a display link drawable misses the transaction, so it can neither move a group nor be the frame that restores the queue (#15168)");
   assert.match(draw, /let present = \|\| self\.present_and_place\([\s\S]*?if uses_chrome_surfaces \{\s*liquid_glass::with_disabled_actions\(present\)/);
   assert.doesNotMatch(draw, /native_views::apply_layout/, "a parked or skipped drawable cannot advance the native panel");
   assert.match(draw, /if this\.keeps_drawables_parked\(\) \{\s*this\.unpresented_frames = 0;\s*self\.place_native_views_unseen\(this, scene\);\s*return false;\s*\}/, "an unseen parked window (ARDIA_BACKGROUND=1, occluded) still sizes its pages: they otherwise stay 0x0 forever (#12123)");
@@ -889,10 +889,12 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.match(body(metal, "present"), /self\.chrome_surfaces\.present_frame\(self\.frame\)/);
   assert.match(body(metal, "allocate"), /IOSurfaceRef::new\([\s\S]*?newTextureWithDescriptor_iosurface_plane\(/);
   assert.match(body(metal, "take_spare"), /frame\.spares[\s\S]*?!surface\.is_in_use\(\)[\s\S]*?swap_remove/);
-  assert.match(body(metal, "draw"), /let chrome = self\.uses_chrome_surfaces\(\)\s*&& self\.target_chrome_surfaces\(&layer, &mut texture, &mut composited\);[\s\S]*?render_frame_inner\(/, "base and overlay must render directly into independent textures");
+  assert.match(body(metal, "draw"), /let chrome = self\.uses_chrome_surfaces\(\);[\s\S]*?if chrome \{\s*self\.target_chrome_surfaces\(&layer, &mut texture, &mut composited\)\?;\s*\}[\s\S]*?render_frame_inner\(/, "base and overlay must render directly into independent textures");
   const targets = body(metal, "target_chrome_surfaces");
-  assert.match(targets, /\(self\.allocate_chrome\)\([^;]*?\.filter\(\|\(_, took\)\| \*took < chrome_backoff::SLOW_ALLOCATION\)[\s\S]*?let Some\(surface\) = surface else \{\s*self\.chrome_backoff\.suspend\(Instant::now\(\)\);\s*return false;\s*\};/, "a slow or failed allocation costs one frame, then the window stays off its surfaces (#15168)");
-  const production_metal = production(read(metal));
+  assert.match(targets, /if self\.chrome_backoff\.is_suspended\(\) \{\s*return None;\s*\}\s*let allocation = \(self\.allocate_chrome\)\([^;]*;\s*if allocation\s*\.as_ref\(\)\s*\.is_none_or\(\|\(_, took\)\| \*took >= chrome_backoff::SLOW_ALLOCATION\)\s*\{\s*self\.chrome_backoff\.suspend\(Instant::now\(\)\);\s*\}\s*\*target = allocation\?\.0;/, "after a slow or failed allocation nothing allocates until the retry, and a frame planned for surfaces never turns into a queued one (#15168)");
+  const slow_hook = /#\[cfg\(any\(test, feature = "test-support"\)\)\]\s*pub fn report_slow_chrome_allocations\(&mut self\) \{[\s\S]*?\n    \}\n/;
+  assert.match(production(read(metal)), slow_hook, "only tests can slow an allocation down");
+  const production_metal = production(read(metal)).replace(slow_hook, "");
   assert.equal(production_metal.match(/\ballocate_chrome\)?\s*\(/g).length, 1, "only target_chrome_surfaces allocates a surface");
   assert.equal(production_metal.match(/\bChromeImage::allocate\b/g).length, 1, "nothing allocates a surface past the backoff");
   assert.match(production_metal, /allocate_chrome: ChromeImage::allocate,/);
@@ -917,8 +919,8 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
-  assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
-  assert.match(body(metal, "observe_display_time"), /self\.observable_drawable\(drawable\)[\s\S]*?submitted\.set\(observed\.map\([\s\S]*?if let Some\(drawable\) = observed \{\s*unsafe \{ drawable\.addPresentedHandler/);
+  assert.match(body(metal, "draw"), /self\.observe_display_time\(\(!chrome\)\.then_some\(&\*drawable\)\)/);
+  assert.match(body(metal, "observe_display_time"), /submitted\.set\(observed\.map\([\s\S]*?if let Some\(drawable\) = observed \{\s*unsafe \{ drawable\.addPresentedHandler/);
   assert.match(present, /this\.renderer\.observable_drawable\(drawable\)[\s\S]*?frames\.watch_gesture_display\(drawable\)[\s\S]*?log\.watch\(drawable,/);
   assert.match(delivery("present_ready"), /let Some\(drawable\) = present\.observable_drawable\(\)\s*\{\s*log\.watch_input\(drawable,/);
   const link = production(read("third_party/gpui/gpui_macos/src/display_link.rs"));

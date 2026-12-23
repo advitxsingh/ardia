@@ -106,6 +106,12 @@ pub fn wait_for_drawable(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()
 
 #[doc(hidden)]
 #[cfg(feature = "test-support")]
+pub fn report_slow_chrome_allocations(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
+    window::report_slow_chrome_allocations(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub fn wait_for_last_frame(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
     window::wait_for_last_frame(window)
 }

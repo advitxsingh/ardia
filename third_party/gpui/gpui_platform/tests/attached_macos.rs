@@ -5781,6 +5781,72 @@ mod macos {
         check_material_onset(true, true);
         occlusion_during_material_onset_clears_transactional_presentation();
         a_display_link_frame_leaves_group_layers_to_the_transaction();
+        a_display_link_frame_never_takes_a_window_off_its_surfaces();
+    }
+
+    fn a_display_link_frame_never_takes_a_window_off_its_surfaces() {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, 105, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        if window.debug_state()["frame_source"]["gesture_present"] != true {
+            return;
+        }
+        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+        set_host_visible(&host, true);
+        let scale = window.scale_factor();
+        let health = |window: &dyn PlatformWindow, key: &str| {
+            window.debug_state()["renderer"]["health"][key] == true
+        };
+        assert!(drawn(&*window, &sliding_fade(SLIDE_STEPS - 2, scale)));
+        finish_single_present(&*window);
+        assert!(
+            health(&*window, "chrome_surfaces_bound"),
+            "{}",
+            window.debug_state()
+        );
+        gpui_macos::report_slow_chrome_allocations(&*window).expect("slow allocations");
+        start_link_burst(&*window);
+        let refused = Rc::new(Cell::new(0usize));
+        let left_on_link = Rc::new(Cell::new(0usize));
+        window.on_request_frame(Box::new({
+            let window = Rc::downgrade(&window);
+            let (refused, left_on_link) = (refused.clone(), left_on_link.clone());
+            move |options| {
+                let window = window.upgrade().unwrap();
+                let leaving = health(&*window, "chrome_surfaces_bound")
+                    && !health(&*window, "uses_chrome_surfaces");
+                let mut scene = Scene::default();
+                scene.insert_primitive(solid_quad(
+                    scaled(0., 0., 800. * scale, 600. * scale),
+                    gpui::white(),
+                ));
+                scene.finish();
+                let drew = window.draw(&scene);
+                if leaving && options.target_presented_at.is_some() {
+                    let count = if drew { &left_on_link } else { &refused };
+                    count.set(count.get() + 1);
+                }
+            }
+        }));
+        let waker = window.frame_waker().unwrap();
+        assert!(
+            run_main_queue_until(|| {
+                waker();
+                !health(&*window, "chrome_surfaces_bound")
+            }),
+            "a still window leaves its surfaces: {}",
+            window.debug_state()
+        );
+        assert_eq!(
+            left_on_link.get(),
+            0,
+            "a display link drawable reaches the screen refreshes after the transaction that restores the queue, which shows its old picture: {}",
+            window.debug_state()
+        );
+        assert!(refused.get() > 0, "{}", window.debug_state());
+        assert!(run_main_queue_until(|| !in_gesture_mode(&*window)));
+        set_host_visible(&host, false);
     }
 
     fn a_display_link_frame_leaves_group_layers_to_the_transaction() {

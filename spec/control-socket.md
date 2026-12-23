@@ -817,7 +817,7 @@ films a hidden window, or with `ARDIA_GPUI_METAL_DISPLAY_LINK=0`), `gesture_mode
 bound chrome surfaces also turn on), `uses_chrome_surfaces`, `chrome_surfaces_bound`,
 `observing_commit` (a deferred present waits for the next Core Animation commit), `unpresented_frames`,
 `unavailable_drawables`, `deferred_presents_pending`, `deferred_presents_presented`, `deferred_presents_superseded`,
-`link_frames_deferred` (display link frames dropped because glass layers moved), `composited_frames`, `composited_live`
+`link_frames_deferred` (display link frames dropped because glass layers moved or the window was leaving its chrome surfaces), `composited_frames`, `composited_live`
 and `composited_placed`; elsewhere it is `null`. Only flags, counts and that fixed name, and it stays off `app_stuck`.
 A row never carries a window id, tab, URL, title or profile, so a private window is
 only the category `private`. Plugins can't call it, whatever their grants: a row of a private window would reach a plugin without the Private Windows grant. Rows come from `ardia_profile::expect`'s health table, which the shell refreshes at most

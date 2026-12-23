@@ -1705,9 +1705,11 @@ impl MetalRenderer {
                 drawable
             }
         };
+        let chrome = self.uses_chrome_surfaces();
         let mut texture = drawable.texture();
-        let chrome = self.uses_chrome_surfaces()
-            && self.target_chrome_surfaces(&layer, &mut texture, &mut composited);
+        if chrome {
+            self.target_chrome_surfaces(&layer, &mut texture, &mut composited)?;
+        }
         let viewport_size: Size<DevicePixels> = size(
             (texture.width() as i32).into(),
             (texture.height() as i32).into(),
@@ -1772,7 +1774,7 @@ impl MetalRenderer {
             }
             self.composited_frames += 1;
         }
-        self.observe_display_time(&drawable);
+        self.observe_display_time((!chrome).then_some(&*drawable));
         if transactional {
             let frame = if chrome {
                 TransactionFrame::Chrome(images)
@@ -1800,35 +1802,35 @@ impl MetalRenderer {
         layer: &CAMetalLayer,
         texture: &mut ChromeTexture,
         composited: &mut [CompositedTarget],
-    ) -> bool {
+    ) -> Option<()> {
         let targets = std::iter::once((layer.retain(), texture)).chain(
             composited
                 .iter_mut()
                 .map(|target| (target.drawable.layer(), &mut target.texture)),
         );
-        let mut surfaces = SmallVec::<[_; 2]>::new();
         let mut allocated = false;
         for (layer, target) in targets {
-            let mut surface = self.chrome_surfaces.take_spare(&layer, target);
-            if surface.is_none() {
-                allocated = true;
-                surface = (self.allocate_chrome)(&layer, target, self.is_apple_gpu)
-                    .filter(|(_, took)| *took < chrome_backoff::SLOW_ALLOCATION)
-                    .map(|(surface, _)| surface);
+            if let Some(spare) = self.chrome_surfaces.take_spare(&layer, target) {
+                *target = spare;
+                continue;
             }
-            let Some(surface) = surface else {
+            if self.chrome_backoff.is_suspended() {
+                return None;
+            }
+            let allocation = (self.allocate_chrome)(&layer, target, self.is_apple_gpu);
+            if allocation
+                .as_ref()
+                .is_none_or(|(_, took)| *took >= chrome_backoff::SLOW_ALLOCATION)
+            {
                 self.chrome_backoff.suspend(Instant::now());
-                return false;
-            };
-            surfaces.push((target, surface));
+            }
+            *target = allocation?.0;
+            allocated = true;
         }
-        if allocated {
+        if allocated && !self.chrome_backoff.is_suspended() {
             self.chrome_backoff.reset();
         }
-        for (target, surface) in surfaces {
-            *target = surface;
-        }
-        true
+        Some(())
     }
 
     #[allow(missing_docs)]
@@ -1856,15 +1858,28 @@ impl MetalRenderer {
     }
 
     #[allow(missing_docs)]
+    pub fn chrome_surfaces_suspended(&self) -> bool {
+        self.chrome_backoff.is_suspended()
+    }
+
+    #[allow(missing_docs)]
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn report_slow_chrome_allocations(&mut self) {
+        self.allocate_chrome = |layer, source, apple_gpu| {
+            ChromeImage::allocate(layer, source, apple_gpu)
+                .map(|(surface, _)| (surface, chrome_backoff::SLOW_ALLOCATION))
+        };
+    }
+
+    #[allow(missing_docs)]
     pub fn uses_chrome_surfaces(&self) -> bool {
         (self.chrome_transaction || self.chrome_surfaces.is_bound())
             && self.deferred_present_ready.is_some()
             && !self.chrome_backoff.is_suspended()
     }
 
-    fn observe_display_time(&self, drawable: &ProtocolObject<dyn CAMetalDrawable>) {
+    fn observe_display_time(&self, observed: Option<&ProtocolObject<dyn CAMetalDrawable>>) {
         if let Some(observer) = &self.display_time_observer {
-            let observed = self.observable_drawable(drawable);
             observer.submitted.set(observed.map(|d| d.drawableID()));
             if let Some(drawable) = observed {
                 unsafe { drawable.addPresentedHandler(RcBlock::as_ptr(&observer.handler)) };
@@ -6447,8 +6462,10 @@ mod tests {
     struct ChromeWindow {
         renderer: MetalRenderer,
         layer: Retained<CAMetalLayer>,
-        texture: ChromeTexture,
+        overlay: Retained<CAMetalLayer>,
         queued: Arc<std::sync::atomic::AtomicUsize>,
+        queued_overlays: Arc<std::sync::atomic::AtomicUsize>,
+        scene: Scene,
     }
 
     impl ChromeWindow {
@@ -6457,25 +6474,59 @@ mod tests {
             renderer.allocate_chrome = reported_allocation;
             renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
             renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
-            let layer = renderer.layer().context("the Metal layer")?.retain();
-            let texture = layer.nextDrawable().context("a drawable")?.texture();
+            let bounds = scaled_bounds(0., 16., 16.);
+            let mut scene = Scene::default();
+            scene.push_group(0.5);
+            scene.insert_primitive(gpui::Quad {
+                bounds,
+                content_mask: ContentMask { bounds },
+                background: gpui::red().into(),
+                ..Default::default()
+            });
+            scene.pop_group();
+            scene.finish();
             Ok(Self {
+                layer: renderer.layer().context("the Metal layer")?.retain(),
+                overlay: crate::drawable::tests::drawable_layer().context("an overlay layer")?,
                 renderer,
-                layer,
-                texture,
                 queued: Arc::default(),
+                queued_overlays: Arc::default(),
+                scene,
             })
         }
 
-        fn draw(&mut self, moving: bool) -> Result<()> {
-            self.renderer.set_chrome_transaction(moving);
-            let drawable = RecordedDrawable::new(self.texture.clone(), self.queued.clone());
-            self.renderer.set_display_link_attached(true);
-            self.renderer
-                .set_frame_drawable(Some(ProtocolObject::from_retained(drawable)));
-            assert!(finished(self.renderer.draw(&Scene::default()))?);
-            self.assert_layer_agrees();
-            Ok(())
+        fn draw(&mut self, moving: bool, overlaid: bool) -> Result<bool> {
+            objc2::rc::autoreleasepool(|_| {
+                self.renderer.set_chrome_transaction(moving);
+                let texture = self.layer.nextDrawable().context("a drawable")?.texture();
+                if overlaid {
+                    let backing = self.overlay.nextDrawable().context("an overlay drawable")?;
+                    let texture = backing.texture();
+                    let drawable = if self.renderer.uses_chrome_surfaces() {
+                        backing
+                    } else {
+                        let queued = self.queued_overlays.clone();
+                        ProtocolObject::from_retained(RecordedDrawable::new(
+                            texture.clone(),
+                            queued,
+                        ))
+                    };
+                    self.renderer.set_composited_targets(vec![CompositedTarget {
+                        index: 0,
+                        origin: [0., 0.],
+                        texture,
+                        drawable,
+                        lease: DrawablesInUse::default().lease(),
+                    }]);
+                }
+                let drawable = RecordedDrawable::new(texture, self.queued.clone());
+                self.renderer.set_display_link_attached(true);
+                self.renderer
+                    .set_frame_drawable(Some(ProtocolObject::from_retained(drawable)));
+                let drew = finished(self.renderer.draw(&self.scene))?;
+                self.assert_layer_agrees();
+                Ok(drew)
+            })
         }
 
         fn present(&mut self) {
@@ -6496,105 +6547,113 @@ mod tests {
             );
         }
 
-        fn queued(&self) -> usize {
-            self.queued.load(Ordering::SeqCst)
+        fn queued(&self) -> [usize; 2] {
+            [&self.queued, &self.queued_overlays].map(|count| count.load(Ordering::SeqCst))
         }
 
-        fn shown(&self) -> Option<*const objc2::runtime::AnyObject> {
-            unsafe { self.layer.contents() }.map(|contents| Retained::as_ptr(&contents))
+        fn shown(&self) -> [Option<*const objc2::runtime::AnyObject>; 2] {
+            [&self.layer, &self.overlay].map(|layer| {
+                unsafe { layer.contents() }.map(|contents| Retained::as_ptr(&contents))
+            })
         }
     }
 
     #[test]
-    fn one_slow_allocation_costs_one_frame_and_leaves_the_surfaces() -> Result<()> {
-        for (allocation, superseded) in [
-            (Some(chrome_backoff::SLOW_ALLOCATION), false),
-            (Some(chrome_backoff::SLOW_ALLOCATION), true),
-            (None, false),
+    fn a_window_leaves_its_surfaces_after_one_slow_or_failed_allocation() -> Result<()> {
+        let fast = Some(Duration::ZERO);
+        let slow = Some(chrome_backoff::SLOW_ALLOCATION);
+        for (reported, made, drawn, superseded) in [
+            ([fast, slow], 2, true, false),
+            ([fast, slow], 2, true, true),
+            ([slow, fast], 1, false, false),
+            ([fast, None], 2, false, false),
         ] {
             let mut window = ChromeWindow::new()?;
+            let submitted = window
+                .renderer
+                .set_display_time_callback(Arc::new(|_, _| {}));
             report_allocations([]);
             for moving in [true, true, true, false] {
-                window.draw(moving)?;
+                assert!(window.draw(moving, true)?);
                 window.present();
                 assert!(window.renderer.uses_chrome_surfaces());
-                assert_eq!(window.queued(), 0, "fast allocations stay on the surfaces");
+                assert_eq!(window.queued(), [0, 0], "fast ones stay on the surfaces");
             }
 
-            let surface = window.shown().context("a shown surface")?;
+            let before = window.shown();
+            let overlays = window.renderer.composited_frames();
             window.renderer.trim_unused_memory();
-            report_allocations([Some(Duration::ZERO), allocation]);
-            let overlay = crate::drawable::tests::drawable_layer().context("an overlay layer")?;
-            let drawable = overlay.nextDrawable().context("an overlay drawable")?;
-            window
-                .renderer
-                .set_composited_targets(vec![CompositedTarget {
-                    index: 0,
-                    origin: [0., 0.],
-                    texture: drawable.texture(),
-                    drawable,
-                    lease: DrawablesInUse::default().lease(),
-                }]);
-            window.draw(false)?;
-            assert_eq!(allocations_made(), 2);
+            report_allocations(reported);
+            assert_eq!(window.draw(false, true)?, drawn, "{reported:?}");
+            assert_eq!(allocations_made(), made, "{reported:?}");
+            assert_eq!(submitted.take(), None, "no surface has a display time");
+            window.present();
+            assert_eq!(window.queued(), [0, 0], "{reported:?}");
+            assert_eq!(
+                window.renderer.composited_frames() - overlays,
+                u64::from(drawn)
+            );
+            let surfaces = window.shown();
+            for (surface, before) in surfaces.into_iter().zip(before) {
+                assert_eq!(surface != before, drawn, "{reported:?}");
+            }
+            assert!(window.renderer.chrome_surfaces_suspended());
+            assert!(window.renderer.chrome_surfaces_bound());
             assert!(!window.renderer.uses_chrome_surfaces());
-            assert_eq!(window.shown(), Some(surface), "until its frame presents");
+
+            assert!(window.draw(false, true)?);
+            assert_eq!(window.shown(), surfaces, "until its frame presents");
             if superseded {
                 drop(window.renderer.take_deferred_present().context("a frame")?);
                 assert!(window.renderer.chrome_surfaces_bound());
-                window.draw(false)?;
-                assert_eq!(
-                    window.shown(),
-                    Some(surface),
-                    "until a later frame presents"
-                );
+                assert!(window.draw(false, true)?);
+                assert_eq!(window.shown(), surfaces, "until a later frame presents");
             }
             window.present();
-            assert_eq!(window.queued(), 1);
+            assert_eq!(window.queued(), [1, 1]);
             assert!(!window.renderer.chrome_surfaces_bound());
-            assert_ne!(window.shown(), Some(surface));
+            for (shown, surface) in window.shown().into_iter().zip(surfaces) {
+                assert_ne!(shown, surface);
+            }
             assert!(!window.layer.presentsWithTransaction());
 
             window.renderer.set_presents_with_transaction(true);
             for frame in 2..5 {
-                window.draw(true)?;
+                assert!(window.draw(true, true)?);
                 window.present();
-                assert_eq!(window.queued(), frame, "moving, without surfaces");
+                assert_eq!(window.queued(), [frame; 2], "moving, without surfaces");
             }
-            assert_eq!(allocations_made(), 2);
+            assert_eq!(allocations_made(), made);
         }
         Ok(())
     }
 
     #[test]
-    fn a_failing_allocation_during_motion_still_draws_every_frame() -> Result<()> {
+    fn a_failing_allocation_during_motion_costs_one_frame_for_each_try() -> Result<()> {
         let mut window = ChromeWindow::new()?;
         window.renderer.set_presents_with_transaction(true);
         report_allocations([None, None]);
-        for frame in 1..=6 {
-            window.draw(true)?;
-            window.present();
-            assert_eq!(window.queued(), frame);
-        }
-        assert_eq!(allocations_made(), 1);
-
         let retry = |window: &mut ChromeWindow, wait| {
             window
                 .renderer
                 .chrome_backoff
                 .try_resume(Instant::now() + wait)
         };
-        assert!(retry(&mut window, chrome_backoff::FIRST_RETRY));
-        window.draw(true)?;
+        for tries in 1..=2 {
+            assert!(!window.draw(true, false)?);
+            for frame in 1..=5 {
+                assert!(window.draw(true, false)?);
+                window.present();
+                assert_eq!(window.queued(), [(tries - 1) * 5 + frame, 0]);
+            }
+            assert_eq!(allocations_made(), tries);
+            let wait = chrome_backoff::FIRST_RETRY * tries as u32;
+            assert!(!retry(&mut window, wait - chrome_backoff::FIRST_RETRY / 2));
+            assert!(retry(&mut window, wait));
+        }
+        assert!(window.draw(true, false)?);
         window.present();
-        assert_eq!(window.queued(), 7);
-        assert_eq!(allocations_made(), 2);
-
-        assert!(!retry(&mut window, chrome_backoff::FIRST_RETRY));
-        assert!(retry(&mut window, chrome_backoff::FIRST_RETRY * 2));
-        window.draw(true)?;
-        window.present();
-        assert_eq!(window.queued(), 7);
+        assert_eq!(window.queued(), [10, 0]);
         assert!(window.renderer.chrome_surfaces_bound());
         Ok(())
     }
@@ -6618,13 +6677,13 @@ mod tests {
         submitted.set(Some(72));
         renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
         renderer.set_chrome_transaction(true);
-        renderer.observe_display_time(drawable);
+        renderer.observe_display_time(renderer.observable_drawable(drawable));
         assert_eq!(submitted.get(), None);
         assert!(recorded.ivars().handlers.lock().is_empty());
         assert!(times.lock().is_empty());
 
         renderer.set_chrome_transaction(false);
-        renderer.observe_display_time(drawable);
+        renderer.observe_display_time(renderer.observable_drawable(drawable));
         assert_eq!(submitted.take(), Some(73));
         assert_eq!(recorded.ivars().handlers.lock().len(), 1);
         drawable.present();
