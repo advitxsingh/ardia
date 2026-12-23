@@ -3079,6 +3079,19 @@ mod macos {
             ["l", "t"],
             "an unbound command key is offered to the keymap once"
         );
+
+        let accepted: Bool = unsafe { msg_send![&*host_window, makeFirstResponder: gpui_view] };
+        assert!(accepted.as_bool());
+        let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
+        assert!(!performed.as_bool());
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*unbound];
+        }
+        assert_eq!(
+            keys.borrow().len(),
+            3,
+            "a focused view offers the unbound command key to the keymap once"
+        );
         assert!(
             TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
             "command key equivalents never reach doCommandBySelector:"
