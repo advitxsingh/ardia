@@ -116,6 +116,13 @@ fn turning_on_shows_the_recovery_kit(cx: &mut TestAppContext) {
     )));
     run(cx, handle, "kitSave");
     assert!(shown(cx, handle, "sync-kit-saved"));
+    host.queue_sync_answer(SyncAnswer::Failed("not saved".into()));
+    run(cx, handle, "kitSave");
+    assert!(shown(cx, handle, "sync-kit-error"));
+    assert!(!shown(cx, handle, "sync-kit-saved"));
+    host.queue_sync_answer(SyncAnswer::Path(None));
+    run(cx, handle, "menu:kitText");
+    assert!(shown(cx, handle, "sync-kit-error"), "a cancelled dialog");
     run(cx, handle, "close");
     assert_eq!(sheet(cx, handle), None);
 }

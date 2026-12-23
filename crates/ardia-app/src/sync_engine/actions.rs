@@ -43,6 +43,39 @@ fn kit_device() -> String {
     }
 }
 
+pub const KIT_NOT_CONFIRMED: &str =
+    "Your Recovery Kit wasn’t saved because Ardia couldn’t confirm it’s you.";
+
+fn not_set_up() -> SyncAnswer {
+    SyncAnswer::Failed(format!("Sync isn't set up on this {}.", super::COMPUTER))
+}
+
+fn save_kit(
+    context: &ActionContext,
+    target: &std::path::Path,
+    text: bool,
+    confirmed: impl FnOnce() -> bool,
+) -> SyncAnswer {
+    let Some(words) = context.engine.recovery_words() else {
+        return not_set_up();
+    };
+    if !confirmed() {
+        return SyncAnswer::Failed(KIT_NOT_CONFIRMED.into());
+    }
+    let bytes = if text {
+        recovery_kit::text(&words, &kit_date(), &kit_device()).into_bytes()
+    } else {
+        recovery_kit::pdf(&words, &kit_date(), &kit_device())
+    };
+    if bytes.is_empty() {
+        return SyncAnswer::Failed("Couldn't generate the recovery kit.".into());
+    }
+    match recovery_kit::write_atomic(target, &bytes) {
+        Ok(()) => SyncAnswer::Path(Some(target.to_string_lossy().into_owned())),
+        Err(problem) => SyncAnswer::Failed(format!("Couldn't save the recovery kit: {problem}")),
+    }
+}
+
 type App = std::sync::Weak<crate::coordinator::AppCoordinator>;
 
 pub struct ActionContext {
@@ -144,10 +177,7 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
         }
         SyncAction::SaveRecoveryKit { text } => {
             if engine.recovery_words().is_none() {
-                return SyncAnswer::Failed(format!(
-                    "Sync isn't set up on this {}.",
-                    super::COMPUTER
-                ));
+                return not_set_up();
             }
             let name = if text {
                 recovery_kit::TEXT_NAME
@@ -159,26 +189,9 @@ pub fn run(context: &ActionContext, action: SyncAction) -> SyncAnswer {
                 Ok(None) => return SyncAnswer::Path(None),
                 Err(problem) => return SyncAnswer::Failed(problem),
             };
-            let outcome = disclose(context, |words| {
-                let bytes = if text {
-                    recovery_kit::text(&words, &kit_date(), &kit_device()).into_bytes()
-                } else {
-                    recovery_kit::pdf(&words, &kit_date(), &kit_device())
-                };
-                if bytes.is_empty() {
-                    return Some(Err("Couldn't generate the recovery kit.".into()));
-                }
-                Some(
-                    recovery_kit::write_atomic(&target, &bytes)
-                        .map(|()| target.to_string_lossy().into_owned())
-                        .map_err(|problem| format!("Couldn't save the recovery kit: {problem}")),
-                )
-            });
-            match outcome {
-                Some(Ok(path)) => SyncAnswer::Path(Some(path)),
-                Some(Err(problem)) => SyncAnswer::Failed(problem),
-                None => SyncAnswer::Path(None),
-            }
+            save_kit(context, &target, text, || {
+                platform::confirm_disclosure(context, owner_check::REASON)
+            })
         }
         SyncAction::CopyRecoveryKit => SyncAnswer::Flag(
             disclose(context, |words| {
@@ -276,6 +289,36 @@ mod tests {
             Default::default(),
         );
         ActionContext::new(engine, std::sync::Weak::new())
+    }
+
+    #[test]
+    fn a_kit_that_nobody_confirmed_says_that_it_was_not_saved() {
+        let [data, folder, chosen] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+        let context = make(data.path());
+        let target = chosen.path().join(recovery_kit::TEXT_NAME);
+        let save = |confirmed: bool| save_kit(&context, &target, true, || confirmed);
+        assert!(matches!(save(true), SyncAnswer::Failed(why) if why.contains("isn't set up")));
+        let sync = folder.path().join("Ardia Sync");
+        let turn_on = SyncAction::TurnOn {
+            folder: sync.to_string_lossy().into_owned(),
+        };
+        assert!(matches!(run(&context, turn_on), SyncAnswer::Done));
+
+        let refused = save(false);
+        assert!(!target.exists(), "written without a yes");
+        assert!(
+            matches!(&refused, SyncAnswer::Failed(why) if why == KIT_NOT_CONFIRMED),
+            "{refused:?}"
+        );
+
+        let saved = save(true);
+        assert!(
+            matches!(&saved, SyncAnswer::Path(Some(path)) if *path == target.to_string_lossy()),
+            "{saved:?}"
+        );
+        let kit = std::fs::read_to_string(&target).unwrap();
+        let words = context.engine.recovery_words().unwrap();
+        assert!(words.iter().all(|word| kit.contains(word.as_str())));
     }
 
     #[test]
