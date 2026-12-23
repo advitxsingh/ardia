@@ -68,6 +68,8 @@ These count migration outcomes and retries, so they do not measure unique phones
 - To enable Talk to Me, run `scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
   the repository root. Pass the printed directory as `-PardiaPhononDir=<directory>` and select the same
   ABI when building. The APK includes the engine and its third-party notices.
+  Its choices live in the Rust settings. The old `talk_to_me` copies stay until a later launch finds them there,
+  because settings are written in the background (#14446). Only turning it off removes that copy at once.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 

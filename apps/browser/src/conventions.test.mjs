@@ -1556,6 +1556,40 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(unsaved(`${saved}val core = core()\ncore.close()\n`), ["core"], "another core's shutdown() doesn't count");
     assert.deepEqual(users.flatMap(({ path, text }) => unsaved(text).map((name) => `${path}: call ${name}.shutdown() before ${name}.close()`)), []);
   });
+  test("Android settings are written through CoreStore, because SharedPreferences hides them from the Rust settings (#14446)", () => {
+    const main = "apps/android/app/src/main/kotlin/com/ardia/android/";
+    const allowed = [
+      "AppIcons.kt",
+      "browse/AirTrafficStore.kt",
+      "core/ExpoUpgrade.kt",
+      "filtering/CoreBlockingStore.kt",
+      "reading/ReadingChoices.kt",
+      "sync/PendingSends.kt",
+      "telemetry/TelemetryStore.kt",
+      "ui/PageMenuActions.kt",
+      "ui/StartCustomization.kt",
+      "update/AppUpdates.kt",
+    ].map((path) => main + path);
+    const writes = (text) => /\bedit\s*(?:\{|\((?:\s*commit\s*=\s*\w+\s*)?\)(?!(?:\s*\.(?:remove\([^()]*\)|clear\(\)))+\s*\.(?:apply|commit)\(\)))/.test(text);
+    for (const text of [
+      "prefs.edit().apply { if (value is Boolean) putBoolean(key, value) else putString(key, value.toString()) }.apply()",
+      "prefs.edit()\n    .putInt(KEY, 1)\n    .apply()",
+      "prefs()?.edit()?.putString(key, value)?.commit()",
+      "val editor = prefs.edit()\neditor.putLong(KEY, 1L)",
+      "prefs.edit().remove(OLD).putFloat(KEY, 1f).apply()",
+      "prefs.edit { putStringSet(KEY, names) }",
+      "prefs.edit(commit = true) { putString(KEY, name) }",
+    ]) assert.ok(writes(text), text);
+    for (const text of [
+      "Bundle().apply { putString(KEY, name) }",
+      "bundle.putBoolean(KEY, true)",
+      "intent.putExtra(KEY, name)",
+      "preferences.edit().remove(name).apply()",
+      "address.edit(next)",
+    ]) assert.ok(!writes(text), text);
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/android/app/src/main/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && existsSync(REPO + path));
+    assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);

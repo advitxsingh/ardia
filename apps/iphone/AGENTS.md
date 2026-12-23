@@ -219,8 +219,9 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
-- A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
-  Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
+- A link to an archived tab reads it on a worker, then shows it, or brings it back behind if the person has moved on
+  (#14666). Any touch or text edit since the link counts, even one that only scrolls: `PersonWatch` sees them on the
+  window. `AppModel` counts its own calls too, for VoiceOver, keys and Siri, unless the caller passes `by: .app`.
 - Archive Inactive Tabs runs at launch, when Ardia comes to the front and when the interval changes
   (`LiveServices.archiveInactiveTabs`). The default stays Never, so nobody's tabs are archived until they pick an
   interval (#13832).
@@ -279,7 +280,9 @@ Security (every external input is untrusted)
   `link-signing-key`. The old bare `key=` file is deleted on load, so links signed with it count as unsigned.
 - Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the
   iPhone is locked.
-- Site icons come from the site itself (`FaviconLoader`), never a third party. `Favicon` takes `isPrivate` with no
+- Site icons come from the site itself (`FaviconLoader`), never a third party. The one exception is Google Docs,
+  Sheets, Slides, Forms and Drawings: they share `docs.google.com`, so their icons come from Google's own image host,
+  `ssl.gstatic.com`, without cookies (`shared_hosts.rs` in `ardia-browsing-core`). `Favicon` takes `isPrivate` with no
   default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. The core sends
   `IconsUnlisted` after every history delete, and both phones then drop the stored icons `History.listed_icons` no
   longer lists. It must list every row that draws a `Favicon`, so add new kinds of rows there. Icons and
