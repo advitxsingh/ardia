@@ -552,10 +552,10 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
 }
 
 const AGENT_DOC_FILES = ["AGENTS.md", "**/AGENTS.md", ".agents/guides/*.md"];
-const DOC_REPO_PATH = /(?:^|[\s(=])((?:crates|scripts|apps|packages|engine|spec|infra|extras|assets|tools|\.agents|\.github|\.claude\/skills|third_party\/gpui)\/[^\s`'"(),:;]+)/g;
+const DOC_REPO_PATH = /(?:^|[\s(=])((?:crates|scripts|apps|packages|engine|spec|infra|extras|assets|tools|\.agents|\.github|\.claude\/skills|third_party(?!\/llvm-build))\/[^\s`'"(),:;]+)/g;
 const DOC_FENCE_OPEN = /^\s*(`{3,}|~{3,})(.*)$/;
 const DOC_GLOB_OR_PLACEHOLDER = /[*?<>{}$]|\.\.\.|\[[^\]/]+\]/;
-const UNTRACKED_DOC_PATHS = new Set(["scripts/.notary.env"]);
+const UNTRACKED_DOC_PATHS = new Set(["scripts/.notary.env", "assets/phonon/THIRD_PARTY_NOTICES.txt"]);
 
 function docRepoPaths(src) {
   const found = [];
@@ -1411,6 +1411,62 @@ if (ARGS.includes("--expired")) {
       rmSync(sparse, { recursive: true, force: true });
     }
   });
+  test("iPhone settings are written through LiveSettings, because UserDefaults hides them from the Rust settings (#14812)", () => {
+    const allowed = new Set([
+      "ArdiaRuntime/Sources/ArdiaRuntime/CustomFilterLists.swift",
+      "ArdiaRuntime/Sources/ArdiaRuntime/DefaultBrowserStatus.swift",
+      "ArdiaRuntime/Sources/ArdiaRuntime/LiveSettings.swift",
+      "ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift",
+      "ArdiaRuntime/Sources/ArdiaRuntime/SettingsBridge.swift",
+      "ArdiaRuntime/Sources/ArdiaRuntime/TranslationPreferences.swift",
+      "ArdiaUI/Sources/ArdiaBrowsing/Reader/ReaderView.swift",
+      "ArdiaUI/Sources/ArdiaIntegration/Focus/SpaceFocus.swift",
+      "ArdiaUI/Sources/ArdiaPageMenu/Model/PageMenuTile.swift",
+      "ArdiaUI/Sources/ArdiaShell/Core/SiteStore.swift",
+      "ArdiaUI/Sources/ArdiaShell/Links/AirTrafficStore.swift",
+      "ArdiaUI/Sources/ArdiaSystem/Notifications/NotificationPreferences.swift",
+      "ArdiaUI/Sources/ArdiaSystem/Share/ShareRecentsStore.swift",
+      "ArdiaUI/Sources/ArdiaSystem/Spotlight/SpotlightFingerprints.swift",
+    ].map((path) => `apps/iphone/${path}`));
+    const ownArguments = (code, start) => {
+      let own = "";
+      for (let at = start, depth = 1; at < code.length && depth; at++) {
+        if (code[at] === ")") depth--;
+        if (depth === 1) own += code[at];
+        if (code[at] === "(") depth++;
+      }
+      return own;
+    };
+    const writes = (text) => {
+      const { code } = scanFile(text, "swift");
+      let calls = code;
+      for (let before = ""; before !== calls; ) [before, calls] = [calls, calls.replace(/\((?:[^()]|\(\))+\)/g, "()")];
+      return /@AppStorage\b|[dD]efaults\b(?:\(\))?(?:\s*[?!]?\.\w+(?:\(\))?)*?\s*[?!]?\.setValue\(/.test(calls) || [...code.matchAll(/\.set\(/g)].some((call) => /\bforKey:/.test(ownArguments(code, call.index + call[0].length)));
+    };
+    for (const text of [
+      "UserDefaults.standard.set(isOn, forKey: Self.onKey)",
+      "defaults.set(\n  Double(max(a, 1)),\n  forKey: key)",
+      "UserDefaults.standard.setValue(true, forKey: key)",
+      "UserDefaults.standard\n  .setValue(true, forKey: key)",
+      "UserDefaults(suiteName: suite)?.setValue(true, forKey: key)",
+      "UserDefaults(suiteName: name(of: makeSuite()))?.setValue(true, forKey: key)",
+      "store.set(transform(clamp(value())), forKey: key)",
+      '@AppStorage("reader.step") private var step = 1',
+    ]) assert.ok(writes(text), text);
+    for (const text of [
+      "offset.set(0)\nlet on = defaults.bool(forKey: key)",
+      "settings.set(key: .talkToMe, value: .bool(true))",
+      "defaults.removeObject(forKey: key)",
+      'setValue(1, forKey: "viewScale")',
+      "offset.set(defaults.double(forKey: key))",
+      "let on = defaults.bool(forKey: key)\nview.setValue(on, forKey: name)",
+      "// Use LiveSettings instead of @AppStorage.\nstruct Empty {}",
+      'let tip = "UserDefaults.standard.set(true, forKey: key)"',
+    ]) assert.ok(!writes(text), text);
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/iphone/*.swift"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && !path.includes("/Tests/") && existsSync(REPO + path));
+    assert.ok(files.length > 100);
+    assert.deepEqual(files.filter((path) => !allowed.has(path) && writes(readFileSync(REPO + path, "utf8"))), [], "add the setting to SettingsKey and keep it in LiveSettings");
+  });
   test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
     const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
     const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);
@@ -1500,9 +1556,59 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(unsaved(`${saved}val core = core()\ncore.close()\n`), ["core"], "another core's shutdown() doesn't count");
     assert.deepEqual(users.flatMap(({ path, text }) => unsaved(text).map((name) => `${path}: call ${name}.shutdown() before ${name}.close()`)), []);
   });
+  test("Android settings are written through CoreStore, because SharedPreferences hides them from the Rust settings (#14446)", () => {
+    const main = "apps/android/app/src/main/kotlin/com/ardia/android/";
+    const allowed = [
+      "AppIcons.kt",
+      "browse/AirTrafficStore.kt",
+      "core/ExpoUpgrade.kt",
+      "filtering/CoreBlockingStore.kt",
+      "reading/ReadingChoices.kt",
+      "sync/PendingSends.kt",
+      "telemetry/TelemetryStore.kt",
+      "ui/PageMenuActions.kt",
+      "ui/StartCustomization.kt",
+      "update/AppUpdates.kt",
+    ].map((path) => main + path);
+    const writes = (text) => /\bedit\s*(?:\{|\((?:\s*commit\s*=\s*\w+\s*)?\)(?!(?:\s*\.(?:remove\([^()]*\)|clear\(\)))+\s*\.(?:apply|commit)\(\)))/.test(text);
+    for (const text of [
+      "prefs.edit().apply { if (value is Boolean) putBoolean(key, value) else putString(key, value.toString()) }.apply()",
+      "prefs.edit()\n    .putInt(KEY, 1)\n    .apply()",
+      "prefs()?.edit()?.putString(key, value)?.commit()",
+      "val editor = prefs.edit()\neditor.putLong(KEY, 1L)",
+      "prefs.edit().remove(OLD).putFloat(KEY, 1f).apply()",
+      "prefs.edit { putStringSet(KEY, names) }",
+      "prefs.edit(commit = true) { putString(KEY, name) }",
+    ]) assert.ok(writes(text), text);
+    for (const text of [
+      "Bundle().apply { putString(KEY, name) }",
+      "bundle.putBoolean(KEY, true)",
+      "intent.putExtra(KEY, name)",
+      "preferences.edit().remove(name).apply()",
+      "address.edit(next)",
+    ]) assert.ok(!writes(text), text);
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/android/app/src/main/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && existsSync(REPO + path));
+    assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
+  });
+  test("NOTICE names existing repository paths, a wrapped one included", () => {
+    const asDoc = (text) => ["NOTICE", text.replaceAll("`", "").replace(/\/\n\s+(\S+)/g, "/$1\n").replace(/^.+$/gm, "`$&`")];
+    assert.deepEqual(deadAgentDocPaths(REPO, [asDoc("- Kept (MIT, see third_party/bangs/LICENSE), and gone: apps/gone/\n  notices.json, https://example.com/apps/x")]), ["NOTICE:1 -> apps/gone/notices.json"]);
+    assert.deepEqual(deadAgentDocPaths(REPO, [asDoc(readFileSync(REPO + "NOTICE", "utf8"))]), [], "Point NOTICE at where each file moved, and restore any licence text that went with it");
+  });
+  test("the iPhone's Talk to Me notices are for the PhononCore release every iPhone package pins", () => {
+    const { revision, version } = JSON.parse(readFileSync(REPO + "apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json", "utf8"));
+    const resolved = git(["ls-files", "-z", "--", "apps/iphone/**/Package.resolved"]).toString().split("\0").filter(Boolean);
+    const pins = resolved.map((path) => {
+      const state = JSON.parse(readFileSync(REPO + path, "utf8")).pins.find(({ identity }) => identity === "xn-ptts")?.state;
+      return `${path}: ${state?.version} ${state?.revision}`;
+    });
+    const exact = /xn-ptts\.git", exact: "([^"]+)"/.exec(readFileSync(REPO + "apps/iphone/ArdiaUI/Package.swift", "utf8"))?.[1];
+    assert.ok(resolved.includes("apps/iphone/ArdiaUI/Package.resolved"));
+    assert.deepEqual([`apps/iphone/ArdiaUI/Package.swift: ${exact} ${revision}`, ...pins].filter((pin) => !pin.endsWith(`: ${version} ${revision}`)), [], `The notices are for ${version} ${revision}: run scripts/phonon/phonon-notices-ios`);
   });
   test("conventions hold, except what the baseline lists", (t) => {
     const baseline = JSON.parse(readFileSync(REPO + BASELINE_PATH, "utf8"));
