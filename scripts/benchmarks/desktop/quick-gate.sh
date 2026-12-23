@@ -10,8 +10,8 @@
 #     --port <n>             DevTools port for the instances (default 9387)
 #
 # Rows: launch → window shown with its content, tab switch → shown, idle wakeups/s at 1 tab (browser process),
-# profile swipe → main-thread run-loop turn p99, swipe to an unopened and to an opened profile → page shown, new window → on screen. A row fails when the pooled ranges separate
-# or the candidate is worse in both rounds by more than the control's own round-to-round spread (gate-verdict.mjs).
+# profile swipe → main-thread run-loop turn p99, swipe to an unopened and to an opened profile → page shown, new window → on screen. A row fails only when the
+# candidate is worse in both rounds and its pooled median is worse by more than the row's own limit (gate-verdict.mjs).
 # Both copies are signed ad hoc (scratch launches use the mock keychain), so it runs over ssh with a locked keychain.
 # INT, TERM or HUP (scripts/agent/locked passes them to this script alone) stops the running bench's whole process group
 # (HUP reaches it as TERM, which native-bench quits its instances on), waits for it, stops the app instances under --out

@@ -237,6 +237,7 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
    - the pooled ranges separate: the candidate's best run is worse than the control's worst, or
    - the candidate is worse in both rounds and its pooled median is worse by more than the control's own
      round-to-round spread of medians.
+
    The two power rows fail only when they're worse in every round and by more than their own limit.
    Overlapping ranges are noise, and so is a row that's worse in one round only. A single round can only fail on
    separated ranges, which is why the gate runs two: one round on a busy Mac separates some row by a hair, a
