@@ -242,6 +242,7 @@ async fn a_shared_page_stays_in_the_outbox_until_its_tab_is_synced() {
     let core = Core::open(config(dir.path(), Some(group.path())))
         .await
         .unwrap();
+    crate::omnibox::refresh_index(&core.inner).unwrap();
     let log = dir.path().join("Core").join("browser.sqlite-wal");
     let aside = dir.path().join("wal-aside");
     std::fs::rename(&log, &aside).unwrap();
