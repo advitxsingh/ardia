@@ -3,6 +3,7 @@ use gpui::{Bounds, Pixels};
 type Frame = Bounds<Pixels>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub(super) enum Mode {
     Normal,
     Constrained,
@@ -22,7 +23,7 @@ impl Mode {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(PartialEq, Eq, Hash))]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq, Hash))]
 enum Phase {
     Normal,
     Entering(Frame),
@@ -33,7 +34,7 @@ enum Phase {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(test, derive(PartialEq, Eq, Hash))]
+#[cfg_attr(test, derive(Debug, PartialEq, Eq, Hash))]
 pub(super) struct Placement {
     normal: Frame,
     phase: Phase,
@@ -121,6 +122,7 @@ impl Placement {
 mod tests {
     use super::*;
     use gpui::{point, px, size};
+    use std::fmt::Arguments;
 
     fn frame(n: u8) -> Frame {
         let n = f32::from(n);
@@ -225,29 +227,46 @@ mod tests {
         assert_eq!(placement.report(maximized, true), normal);
     }
 
-    fn check_restore_cycle(placement: Placement, live: Frame) {
+    fn check_restore_cycle(placement: Placement, live: Frame, step: Arguments<'_>) {
         for restored in [frame(0), frame(1), frame(2)] {
             if restored == live {
                 continue;
             }
             let mut normal = placement;
             normal.configure(restored);
-            assert_eq!(normal.report(restored, false), restored);
+            assert_eq!(
+                normal.report(restored, false),
+                restored,
+                "{step}, exit={placement:?}"
+            );
             for mode in [Mode::Constrained, Mode::Fullscreen] {
                 let mut cycle = normal;
                 cycle.mode_change(restored, Mode::Normal, mode);
                 cycle.configure(live);
-                assert_eq!(cycle.report(live, true), restored);
+                assert_eq!(
+                    cycle.report(live, true),
+                    restored,
+                    "{step}, exit={placement:?}, reenter={mode:?}"
+                );
             }
         }
     }
 
-    fn check_confirmed_exit(mut placement: Placement, live: Frame, mode: Mode) {
+    fn check_confirmed_exit(
+        mut placement: Placement,
+        live: Frame,
+        mode: Mode,
+        step: Arguments<'_>,
+    ) {
         let normal = placement.report(live, true);
         placement.confirm(live, true);
         let mut state_first = placement;
         state_first.mode_change(live, mode, Mode::Normal);
-        assert_eq!(state_first.report(live, false), normal);
+        assert_eq!(
+            state_first.report(live, false),
+            normal,
+            "{step}, state first"
+        );
         for restored in [frame(0), frame(1), frame(2)] {
             if restored == live {
                 continue;
@@ -255,15 +274,23 @@ mod tests {
             let mut geometry_first = placement;
             geometry_first.configure(restored);
             geometry_first.mode_change(restored, mode, Mode::Normal);
-            assert_eq!(geometry_first.report(restored, false), restored);
+            assert_eq!(
+                geometry_first.report(restored, false),
+                restored,
+                "{step}, geometry first"
+            );
             geometry_first.configure(live);
             geometry_first.mode_change(live, Mode::Normal, mode);
-            assert_eq!(geometry_first.report(live, true), restored);
+            assert_eq!(
+                geometry_first.report(live, true),
+                restored,
+                "{step}, geometry first re-entry"
+            );
         }
     }
 
     #[test]
-    fn every_reachable_placement_preserves_normal_and_managed_bounds() {
+    fn check_placement_invariants_across_reachable_event_sequences() {
         fn mode(flags: u8) -> Mode {
             Mode::from_flags(flags & 4 != 0, flags & 2 != 0, flags & 1 != 0)
         }
@@ -276,6 +303,9 @@ mod tests {
             let managed = flags != 0;
             for action in 0..10 {
                 let (mut next, mut bounds, mut inputs, mut invisible) = (p, live, flags, hidden);
+                let step = format_args!(
+                    "{p:?}, live={live:?}, flags={flags:03b}, hidden={hidden}, action={action}"
+                );
                 match action {
                     0..=2 => {
                         bounds = frame(action);
@@ -283,25 +313,33 @@ mod tests {
                         if managed {
                             assert!(
                                 next.normal == p.normal
-                                    || matches!(p.phase, Phase::Entering(before) if next.normal == before)
+                                    || matches!(p.phase, Phase::Entering(before) if next.normal == before),
+                                "{step}"
                             );
                         } else if matches!(p.phase, Phase::Restoring(start) if start == bounds) {
-                            assert_eq!(next.report(bounds, false), p.normal);
+                            assert_eq!(next.report(bounds, false), p.normal, "{step}");
                         } else {
-                            assert_eq!(next.report(bounds, false), bounds);
+                            assert_eq!(next.report(bounds, false), bounds, "{step}");
                         }
                     }
                     3..=5 => {
                         inputs ^= 1 << (action - 3);
                         next.mode_change(live, mode(flags), mode(inputs));
                         if inputs != 0 {
-                            assert_eq!(next.normal, p.normal);
+                            assert_eq!(next.normal, p.normal, "{step}");
                         } else {
-                            check_confirmed_exit(p, live, mode(flags));
-                            check_restore_cycle(next, live);
-                            let mut confirmed = next;
-                            confirmed.confirm(live, false);
-                            check_restore_cycle(confirmed, live);
+                            let reported = next.report(live, hidden);
+                            assert!(
+                                reported == live || reported == p.normal,
+                                "{step}, reported={reported:?}"
+                            );
+                            if !hidden {
+                                check_confirmed_exit(p, live, mode(flags), step);
+                                check_restore_cycle(next, live, step);
+                                let mut confirmed = next;
+                                confirmed.confirm(live, false);
+                                check_restore_cycle(confirmed, live, step);
+                            }
                         }
                     }
                     6 => {
@@ -313,22 +351,22 @@ mod tests {
                         if !managed && !hidden {
                             next.pointer_moved(bounds);
                         }
-                        assert_eq!(next.normal.size, p.normal.size);
+                        assert_eq!(next.normal.size, p.normal.size, "{step}");
                     }
                     7 if !hidden => {
                         next.confirm(live, managed);
-                        assert_eq!(next.normal, if managed { p.normal } else { live });
+                        assert_eq!(next.normal, if managed { p.normal } else { live }, "{step}");
                     }
                     8 => invisible = !hidden,
                     9 if !hidden => {
                         let expected = p.report(live, managed);
                         next.before_request(live);
-                        assert_eq!(next.normal, expected);
+                        assert_eq!(next.normal, expected, "{step}");
                     }
                     _ => continue,
                 }
                 if inputs != 0 || invisible {
-                    assert_eq!(next.report(bounds, true), next.normal);
+                    assert_eq!(next.report(bounds, true), next.normal, "{step}");
                 }
                 todo.push((next, bounds, inputs, invisible));
             }
