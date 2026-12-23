@@ -66,7 +66,9 @@ pub fn app_icon(url: &str) -> Option<&'static str> {
         "presentation" => {
             Some("https://ssl.gstatic.com/docs/presentations/images/favicon-2026-v2.ico")
         }
-        "forms" => Some("https://ssl.gstatic.com/docs/spreadsheets/forms/favicon_qp2.png"),
+        "forms" => Some(
+            "https://ssl.gstatic.com/images/branding/productlogos/forms_2026q3/v1/web-96dp/logo_forms_2026q3_color_2x_web_96dp.png",
+        ),
         "drawings" => Some("https://ssl.gstatic.com/docs/drawings/images/favicon5.ico"),
         _ => None,
     }
