@@ -274,6 +274,94 @@ mod tests {
         );
     }
 
+    fn filters(id: &str, text: &str) -> PhoneList {
+        PhoneList {
+            id: id.to_owned(),
+            text: ListText::Filters(text.to_owned()),
+        }
+    }
+
+    #[test]
+    fn filter_text_that_only_hides_things_reaches_webkit() {
+        let dir = tempfile::tempdir().unwrap();
+        write_rules(
+            dir.path(),
+            "ads",
+            &format!(
+                "b1\t{}\na1\t{}\n",
+                rule("block", 1),
+                rule("ignore-previous-rules", 2)
+            ),
+        );
+        let built = build(
+            Some(dir.path()),
+            &[
+                bundled("ads"),
+                filters("mine", "example.com##.promo\n! a note\n"),
+                filters(
+                    "mixed",
+                    "||ads.example^\nexample.com##.promo\nexample.com##+js(nope)\n",
+                ),
+                filters("useless", "example.com##+js(nope)\n"),
+            ],
+        );
+        let of = |id: &str| -> Vec<&str> {
+            built
+                .chunks
+                .iter()
+                .filter(|c| c.list_id == id)
+                .map(|c| c.json.as_str())
+                .collect()
+        };
+        assert_eq!(of("mine").len(), 1);
+        assert!(of("mine")[0].contains(r#""selector":".promo""#));
+        assert!(!of("mine")[0].contains("ignore-previous-rules"));
+        let mixed = of("mixed");
+        assert_eq!(mixed.len(), 2);
+        assert!(mixed[0].contains("ads") && !mixed[0].contains("css-display-none"));
+        assert!(mixed[1].contains(r#""selector":".promo""#));
+        assert_eq!(
+            built.skipped,
+            vec![("useless".to_owned(), ListProblem::NoRules)]
+        );
+    }
+
+    #[test]
+    fn long_rules_split_under_the_apps_size_limit_and_none_is_lost() {
+        let long = "x".repeat(300);
+        let hiding: String = (0..40_000)
+            .map(|n| format!("s{n}.example##.{long}{n}\n"))
+            .collect();
+        let long = "x".repeat(200);
+        let blocking: String = (0..60_000)
+            .map(|n| format!("||{long}{n}.example^\n"))
+            .collect();
+        let built = build(
+            None,
+            &[
+                filters("blocking", &blocking),
+                filters("hiding", &format!("||ads.example^\n{hiding}")),
+            ],
+        );
+        assert!(built.skipped.is_empty());
+        assert!(built.chunks.iter().all(|c| c.json.len() <= LONGEST_GROUP));
+        let count = |id: &str, kind: &str| -> Vec<usize> {
+            built
+                .chunks
+                .iter()
+                .filter(|c| c.list_id == id)
+                .map(|c| c.json.matches(&format!(r#""type":"{kind}""#)).count())
+                .collect()
+        };
+        assert_eq!(count("blocking", "block").len(), 2);
+        assert_eq!(count("blocking", "block").iter().sum::<usize>(), 60_000);
+        let hidden = count("hiding", "css-display-none");
+        assert_eq!(hidden.len(), 3);
+        assert_eq!(hidden[0], 0);
+        assert_eq!(hidden.iter().sum::<usize>(), 40_000);
+        assert_eq!(count("hiding", "block"), vec![1, 0, 0]);
+    }
+
     #[test]
     fn big_lists_split_under_webkits_rule_limit() {
         let dir = tempfile::tempdir().unwrap();

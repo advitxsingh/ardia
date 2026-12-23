@@ -96,7 +96,74 @@ private final class SequencedRuleSource: ContentRuleSource {
   }
 }
 
+private final class SlowRuleSource: ContentRuleSource {
+  var specs: [ContentRuleListSpec]
+  private var asked = false
+  private var gate: CheckedContinuation<String?, Never>?
+  private var arrival: CheckedContinuation<Void, Never>?
+
+  init(specs: [ContentRuleListSpec]) {
+    self.specs = specs
+  }
+
+  func waitUntilAsked() async {
+    if asked { return }
+    await withCheckedContinuation { arrival = $0 }
+  }
+
+  func answer(_ json: String?) {
+    asked = false
+    gate?.resume(returning: json)
+    gate = nil
+  }
+
+  func ruleLists(isPrivate: Bool) async -> [ContentRuleListSpec] { specs }
+
+  func json(for identifier: String) async -> String? {
+    await withCheckedContinuation { continuation in
+      gate = continuation
+      asked = true
+      arrival?.resume()
+      arrival = nil
+    }
+  }
+
+  func blockersEnabled(forHost host: String?, isPrivate: Bool) -> Bool { true }
+}
+
 @Suite(.serialized) struct ContentBlockerReadinessTests {
+  @Test func readyRulesBlockWhileASlowListIsStillBeingPrepared() async throws {
+    let json = #"[{"trigger":{"url-filter":".*/ads\\.js"},"action":{"type":"block"}}]"#
+    let quick = try #require(ContentRuleListSpec(identifier: "quick-\(UUID().uuidString)", version: "1", json: json))
+    let slow = try #require(ContentRuleListSpec(identifier: "slow-\(UUID().uuidString)", version: "1", json: ""))
+    let next = try #require(ContentRuleListSpec(identifier: "next-\(UUID().uuidString)", version: "1", json: ""))
+    let source = SlowRuleSource(specs: [quick, slow])
+    let blocker = ContentBlocker(source: source, readyTimeout: .seconds(5))
+    let controller = WKUserContentController()
+    blocker.prepare(controller, forHost: "example.test", isPrivate: false)
+
+    let first = Task { await blocker.refresh(isPrivate: false) }
+    await source.waitUntilAsked()
+    #expect(blocker.installedRuleIdentifiers(on: controller) == [quick.storeIdentifier])
+    #expect(!blocker.isReady)
+    source.answer(json)
+    await first.value
+    #expect(blocker.isReady)
+    #expect(blocker.installedRuleIdentifiers(on: controller) == [quick.storeIdentifier, slow.storeIdentifier])
+
+    source.specs = [quick, next]
+    let second = Task { await blocker.refresh(isPrivate: false) }
+    await source.waitUntilAsked()
+    #expect(blocker.installedRuleIdentifiers(on: controller) == [quick.storeIdentifier, slow.storeIdentifier])
+    source.answer(nil)
+    await second.value
+    #expect(blocker.installedRuleIdentifiers(on: controller) == [quick.storeIdentifier])
+
+    for spec in [quick, slow] {
+      try? await WKContentRuleListStore.default()?.removeContentRuleList(forIdentifier: spec.storeIdentifier)
+    }
+  }
+
   @Test func noContentRulesIsImmediatelyReady() async {
     let blocker = ContentBlocker()
     #expect(blocker.isReady)

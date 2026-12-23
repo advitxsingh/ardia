@@ -707,7 +707,7 @@ async fn content_rules_come_back_as_named_versioned_chunks() {
                 FilterListInput {
                     id: "custom".to_owned(),
                     source: FilterListSource::Filters {
-                        text: "||ads.example^\n".to_owned(),
+                        text: "||ads.example^\nexample.com##.promo\n".to_owned(),
                     },
                 },
                 FilterListInput {
@@ -719,7 +719,7 @@ async fn content_rules_come_back_as_named_versioned_chunks() {
         .await
         .unwrap();
     let chunks = rules.chunks();
-    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks.len(), 2);
     assert!(chunks[0].identifier.starts_with(&content_rules_prefix()));
     assert!(rules.json(chunks[0].identifier.clone()).is_some());
     assert_eq!(rules.json("ardia-phone-other-0of1".to_owned()), None);

@@ -876,6 +876,50 @@ mod tests {
     }
 
     #[test]
+    fn hiding_rules_become_webkit_rules_for_their_sites() {
+        let hiding = parse("m.example.com##.chip\nexample.org,shop.example##.promo\n##body\n")
+            .hiding_rules();
+        assert_eq!(
+            hiding,
+            vec![
+                r#"{"action":{"selector":".chip","type":"css-display-none"},"trigger":{"if-domain":["*m.example.com"],"url-filter":".*"}}"#,
+                r#"{"action":{"selector":".promo","type":"css-display-none"},"trigger":{"if-domain":["*example.org","*shop.example"],"url-filter":".*"}}"#,
+                r#"{"action":{"selector":"body","type":"css-display-none"},"trigger":{"url-filter":".*"}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn hiding_exceptions_keep_their_sites_visible() {
+        let hiding = parse(concat!(
+            "##.a\nnews.example#@#.a\n",
+            "example.com##.b\nshop.example.com#@#.b\n",
+            "sub.example.net##.c\nexample.net#@#.c\n",
+            "##.d\n#@#.d\n",
+        ))
+        .hiding_rules();
+        assert_eq!(hiding.len(), 2);
+        assert!(hiding[0].contains(r#""unless-domain":["*news.example"]"#));
+        assert_eq!(
+            hiding[1],
+            r#"{"action":{"selector":".b","type":"css-display-none"},"trigger":{"unless-domain":["*shop.example.com"],"url-filter":"^[^:]+://+([^:/]+\\.)?example\\.com[:/]"}}"#
+        );
+    }
+
+    #[test]
+    fn hiding_rules_webkit_cant_run_are_left_out() {
+        let hiding = parse(concat!(
+            "example.com##div:has-text(Ad)\n",
+            "example.*##.everywhere\n",
+            "example.org#@#.only-in-another-list\n",
+            "example.net##.fine\n",
+        ))
+        .hiding_rules();
+        assert_eq!(hiding.len(), 1);
+        assert!(hiding[0].contains(".fine"));
+    }
+
+    #[test]
     fn digests_keys_and_bisects_follow_the_old_scheme() {
         assert_eq!(digest_of("x").len(), 16);
         let filters = parse("||a.com^\n||b.com^");
