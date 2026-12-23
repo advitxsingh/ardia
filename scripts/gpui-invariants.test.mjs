@@ -1632,6 +1632,16 @@ test("every WebKit request, even one inside define_class!, is sent only from the
   }
 });
 
+test("only still_loading asks WebKit whether a page is loading, so a stopped redirect WebKit forgot never spins on", () => {
+  const readers = [webkit, `${app}/webkit`].flatMap(rust).flatMap((path) => {
+    const code = maskLiterals(production(read(path)));
+    const fns = braceSpans(code, /\bfn\s+(\w+)\b/g);
+    return [...code.matchAll(/\bisLoading\b/g)].map((call) => `${path}:${innermost(fns, call.index)?.name ?? "?"}`);
+  });
+  assert.deepEqual(readers, [`${webkit}/page/macos/navigation.rs:still_loading`],
+    "WebKit reports a load as running for good when Stop lands while a redirect changes process; read page::still_loading");
+});
+
 const pageDecisionBypass = /\bsite_settings::apply\s*\(|\bsite_gate::hold\s*\(|\.\s*give\s*\(\s*WKNavigationActionPolicy::Allow\b|\bhandler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Allow\b/;
 
 test("a page-started or adopted-popup WebKit navigation waits for the content-rules gate and answers WebKit once", () => {
