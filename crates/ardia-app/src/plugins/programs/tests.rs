@@ -58,15 +58,23 @@ pub fn program_file(name: &str) -> String {
     }
 }
 
+pub fn script(says: &str) -> String {
+    if cfg!(windows) {
+        format!("@echo {says}\r\n")
+    } else {
+        format!("#!/bin/sh\necho {says}\n")
+    }
+}
+
 #[cfg(unix)]
 pub fn write_script(path: &Path, says: &str) {
-    std::fs::write(path, format!("#!/bin/sh\necho {says}\n")).unwrap();
+    std::fs::write(path, script(says)).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 #[cfg(windows)]
 pub fn write_script(path: &Path, says: &str) {
-    std::fs::write(path, format!("@echo {says}\r\n")).unwrap();
+    std::fs::write(path, script(says)).unwrap();
 }
 
 pub fn programs_of(names: &[&str]) -> Vec<Program> {

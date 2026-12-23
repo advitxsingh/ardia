@@ -1,5 +1,3 @@
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,12 +8,12 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
-use crate::plugins::official::tests::{Entry, file, gz, sha, tar};
+use crate::plugins::official::test_support::{Entry, file, gz, sha, tar};
+use crate::plugins::programs::tests::{program_file, script};
 use crate::plugins::v3::CONTROL_PLUGIN;
 use crate::plugins::v3::grants::GrantBook;
-use crate::plugins::v3::official::tests::{cli_manifest, saved};
-use crate::plugins::v3::official_update_tests::{CLI_URL, Shelf, pinned};
 use crate::plugins::v3::programs_tests::{Bench, bench};
+use crate::plugins::v3::test_support::{CLI_URL, Shelf, cli_manifest, pinned, saved};
 
 #[path = "command_line_order_tests.rs"]
 mod orders;
@@ -52,8 +50,8 @@ fn build_at(version: &str, body: &str) -> Vec<u8> {
         folder("cli/bin/"),
         file("cli/plugin.json", cli_manifest(version, "").as_bytes()),
         Entry {
-            path: "cli/bin/ardia",
-            body: format!("#!/bin/sh\necho {body}\n").as_bytes(),
+            path: &format!("cli/bin/{}", program_file("ardia")),
+            body: script(body).as_bytes(),
             mode: 0o755,
             kind: b'0',
         },
@@ -67,13 +65,42 @@ fn copy_folder(from: &Path, to: &Path) {
         let (kind, target) = (entry.file_type().unwrap(), to.join(entry.file_name()));
         if kind.is_dir() {
             copy_folder(&entry.path(), &target);
-        } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(entry.path()).unwrap(), target).unwrap();
         } else if kind.is_file() {
             std::fs::copy(entry.path(), target).unwrap();
+        } else {
+            copy_other(&entry.path(), &target);
         }
     }
     std::fs::set_permissions(to, std::fs::metadata(from).unwrap().permissions()).unwrap();
+}
+
+#[cfg(unix)]
+fn copy_other(from: &Path, to: &Path) {
+    if let Ok(target) = std::fs::read_link(from) {
+        std::os::unix::fs::symlink(target, to).unwrap();
+    }
+}
+
+#[cfg(windows)]
+fn copy_other(from: &Path, _to: &Path) {
+    panic!("{} isn't a file or a folder", from.display());
+}
+
+#[cfg(unix)]
+fn connect(socket: &Path) -> impl FnMut() -> bool {
+    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    client.set_nonblocking(true).unwrap();
+    move || {
+        std::io::Read::read(&mut client, &mut [0u8; 16])
+            .is_err_and(|problem| problem.kind() == std::io::ErrorKind::WouldBlock)
+    }
+}
+
+#[cfg(windows)]
+fn connect(socket: &Path) -> impl FnMut() -> bool {
+    let name = crate::ipc::socket::own_pipe_name(socket).unwrap();
+    let client = crate::ipc::socket::Pipe::open(&name).unwrap();
+    move || !client.peer_left()
 }
 
 struct Run {
@@ -334,6 +361,10 @@ impl Machine {
         self.run().app.store().snapshot().settings.cli_control
     }
 
+    fn has_pinned_build(&self) -> bool {
+        self.installed_build() == sha(&self.pinned_build)
+    }
+
     fn installed_build(&self) -> String {
         crate::plugins::v3::official::read_receipts(&self.bench.data)[CONTROL_PLUGIN]
             .sha256
@@ -434,14 +465,13 @@ fn replacing_the_plugin_under_a_connected_command_never_stops_control() {
     let mut machine = Machine::with_command_line_on("replaced while connected");
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().canonicalize().unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::fs_modes::set_mode(&path, 0o700).unwrap();
     let socket = path.join("control.sock");
     machine
         .run()
         .app
         .configure_control_socket(path, Some(socket.clone()));
-    let mut client = UnixStream::connect(&socket).unwrap();
-    client.set_nonblocking(true).unwrap();
+    let mut still_connected = connect(&socket);
     machine.engine_says("on", 1, None);
     let asked_before = machine.run().asked.lock().len();
     machine.pinned_build = build("rebuilt");
@@ -455,12 +485,7 @@ fn replacing_the_plugin_under_a_connected_command_never_stops_control() {
         !machine.run().asked.lock()[asked_before..].contains(&false),
         "the swap told the engine to stop, which deletes ArdiaControl.json"
     );
-    let read = std::io::Read::read(&mut client, &mut [0u8; 16]);
-    assert_eq!(
-        read.map_err(|problem| problem.kind()),
-        Err(std::io::ErrorKind::WouldBlock),
-        "the connection ended with the swap"
-    );
+    assert!(still_connected(), "the connection ended with the swap");
     machine.quit();
     machine.launch();
     machine.assert_on("launched after the swap");

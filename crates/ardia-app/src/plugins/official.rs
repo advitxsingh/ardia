@@ -575,6 +575,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+pub mod test_support;
 #[cfg(all(test, unix))]
 pub mod tests;
 

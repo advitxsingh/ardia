@@ -104,7 +104,8 @@ impl Machine {
         self.pump();
     }
 
-    fn take(&mut self, step: Step, builds: &mut u32) {
+    fn take(&mut self, step: Step, builds: &mut u32) -> bool {
+        let mut updated = true;
         match step {
             Step::Restart => {}
             Step::Crash => {
@@ -118,11 +119,13 @@ impl Machine {
                 write_marker(&self.bench.data, &marker).unwrap();
                 self.next_build(builds, false);
                 self.launch();
+                updated = self.has_pinned_build();
             }
             Step::PluginUpdate | Step::SameVersionReinstall => {
                 self.quit();
                 self.next_build(builds, matches!(step, Step::SameVersionReinstall));
                 self.launch();
+                updated = self.has_pinned_build();
             }
             Step::PluginsArriveLate => {
                 self.quit();
@@ -169,7 +172,7 @@ impl Machine {
                         machine.bench.manager.disable(CONTROL_PLUGIN);
                     }
                     Step::PluginUpdatesWhileRestoring => {
-                        machine.updated_while_running(&newer);
+                        updated = machine.updated_while_running(&newer);
                     }
                     Step::ServerTakenThenSettingWhileRestoring => {
                         machine.engine_says("off", 0, Some(STOPPED));
@@ -177,7 +180,7 @@ impl Machine {
                     }
                     _ => {
                         machine.engine_says("off", 0, Some(STOPPED));
-                        machine.updated_while_running(&newer);
+                        updated = machine.updated_while_running(&newer);
                     }
                 });
             }
@@ -201,9 +204,7 @@ impl Machine {
                     Step::NoAnswerThenPluginRestarts | Step::ServerTakenThenPluginRestarts => {
                         self.plugin_restarts();
                     }
-                    _ => {
-                        self.updated_while_running(&newer);
-                    }
+                    _ => updated = self.updated_while_running(&newer),
                 }
             }
             Step::NoAnswerWhileRestoring => {
@@ -215,6 +216,7 @@ impl Machine {
                 *self.answer.lock() = Answer::Starts;
             }
         }
+        updated
     }
 
     fn saved_state(&self, person_wants_it: bool) -> Saved {
@@ -308,13 +310,20 @@ fn after_every_order_of_steps_the_next_launch_follows_the_persons_last_choice() 
             let folder = &folders[&from];
             let mut path = folder.path.clone();
             machine.launch_from(folder);
+            let approved = from.has("approved");
+            if approved && !machine.has_pinned_build() {
+                wrong.push(format!("launched after {path:?}: the plugin didn't update"));
+            }
             if machine.setting_on() != from.person_wants_it {
                 wrong.push(format!("launched after {path:?}: {from:?}"));
                 machine.quit();
                 break;
             }
-            machine.take(step, &mut builds);
+            let updated = machine.take(step, &mut builds);
             path.push(step);
+            if approved && !updated {
+                wrong.push(format!("{path:?}: the plugin didn't update"));
+            }
             let wanted = wants_after(step, from.person_wants_it);
             let on = machine.setting_on();
             let wrongly_on = on && (!wanted || must_be_off_until_the_next_launch(step));
