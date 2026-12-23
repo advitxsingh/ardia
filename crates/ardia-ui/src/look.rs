@@ -13,7 +13,11 @@ use crate::primitives::glass::{GlassLook, panel_glass_tint};
 use crate::primitives::theme_bridge::{backdrop_spec, backdrop_spec_sized, hsla};
 use crate::primitives::tokens::typography::PanelText;
 
+mod display_options;
 mod preview;
+
+use display_options::DISPLAY_OPTIONS;
+pub use display_options::{DisplayOptions, follow_system};
 
 pub const UI_FONT: &str = ".SystemUIFont";
 
@@ -68,27 +72,6 @@ pub fn note_liquid_glass_available(available: bool) {
 
 pub fn note_window_glass(window: &gpui::Window) {
     note_liquid_glass_available(window.liquid_glass_available());
-}
-
-thread_local! {
-    static DISPLAY_OPTIONS: std::cell::Cell<DisplayOptions> = const { std::cell::Cell::new(DisplayOptions {increase_contrast: false, reduce_transparency: false}) };
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DisplayOptions {
-    pub increase_contrast: bool,
-    pub reduce_transparency: bool,
-}
-
-impl gpui::Global for DisplayOptions {}
-
-impl DisplayOptions {
-    pub fn apply(self, cx: &mut gpui::App) {
-        if DISPLAY_OPTIONS.replace(self) != self || !cx.has_global::<Self>() {
-            cx.set_global(self);
-            cx.refresh_windows();
-        }
-    }
 }
 
 pub fn system_increase_contrast() -> bool {

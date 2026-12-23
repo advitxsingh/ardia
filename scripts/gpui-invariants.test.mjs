@@ -3632,7 +3632,7 @@ function viewsByAppearance(sources) {
       return reaches(functionBody(code, callee) ?? "", found, seen);
     });
     const refreshes = (body) => /\blook\s*\.\s*refresh\(/.test(body);
-    const observes = (body) => [...body.matchAll(/\bobserve_window_appearance\(/g)]
+    const observes = (body) => [...body.matchAll(/\bfollow_system\(/g)]
       .some((match) => reaches(body.slice(match.index, closingParen(body, match.index + match[0].length - 1)), refreshes));
     const constructors = [...code.matchAll(builtLook)].map((match) => code.slice(code.lastIndexOf("fn ", match.index)))
       .filter((from) => !/\bself\b/.test(from.slice(0, from.indexOf("{"))));
@@ -3641,10 +3641,10 @@ function viewsByAppearance(sources) {
   return { views, stale: views.filter((name) => !follows(name)) };
 }
 
-test("every view that keeps a Look refreshes it when the system switches between light and dark (#14783)", () => {
+test("every view that keeps a Look refreshes it when the system changes its appearance or display options (#14783, #14884)", () => {
   const view = (handler) => [
     "struct Card { look: Look }\nimpl Card { fn new() { let look = Look::new(&state, \"\", window.appearance()); Self::follow(window, cx); } fn sync(&mut self) { self.look.refresh(&state); } }",
-    `impl Card { fn follow() { cx.observe_window_appearance(window, |view, window, cx| ${handler}).detach(); } }`,
+    `impl Card { fn follow() { crate::look::follow_system(window, cx, |view, window, cx| ${handler}).detach(); } }`,
   ];
   assert.deepEqual(viewsByAppearance(view("view.sync(window, cx)")), { views: ["Card"], stale: [] });
   assert.deepEqual(viewsByAppearance(view("cx.notify()")).stale, ["Card"]);
@@ -3655,7 +3655,9 @@ test("every view that keeps a Look refreshes it when the system switches between
   assert.deepEqual(viewsByAppearance(borrowed("cx.notify()")).stale, ["Card"]);
   const { views, stale } = viewsByAppearance(rust(ui).map(read));
   assert.ok(views.length > 5, `found only ${views}`);
-  assert.deepEqual(stale, [], "observe_window_appearance must reach look.refresh, or the open window keeps its old colours");
+  assert.deepEqual(stale, [], "look::follow_system must reach look.refresh, or the open window keeps its old colours");
+  const lone = rust(ui).filter((path) => /\bobserve_window_appearance\(/.test(blankLiterals(production(read(path)))));
+  assert.deepEqual(lone, [`${ui}/look/display_options.rs`], "call look::follow_system, which also follows Increase Contrast and Reduce Transparency (#14884)");
 });
 
 test("the Rust ratchet catches new and growing files and structs at their exact boundaries", () => {

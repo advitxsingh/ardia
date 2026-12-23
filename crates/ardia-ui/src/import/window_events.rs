@@ -15,7 +15,7 @@ impl ImportWindowView {
             }
         })
         .detach();
-        cx.observe_window_appearance(window, |view, window, cx| {
+        crate::look::follow_system(window, cx, |view, window, cx| {
             view.sync(Topics::SETTINGS, window, cx)
         })
         .detach();

@@ -258,7 +258,7 @@ impl OnboardingWindowView {
                     window.focus(&target, cx);
                 }
             }),
-            _appearance: cx.observe_window_appearance(window, |this, window, cx| {
+            _appearance: crate::look::follow_system(window, cx, |this, window, cx| {
                 this.sync(Topics::SETTINGS, window, cx)
             }),
             _hot_reload: cx.observe_global_in::<gpui::HotReloadGeneration>(

@@ -444,7 +444,7 @@ impl BrowserWindowView {
                 this.card_pane.invalidate(cx);
                 cx.notify();
             }),
-            cx.observe_window_appearance(window, |this, window, cx| this.restyle(window, cx)),
+            crate::look::follow_system(window, cx, |this, window, cx| this.restyle(window, cx)),
             cx.observe_button_layout_changed(window, |this, _, cx| {
                 crate::scale::sync(&this.state, cx);
             }),
@@ -455,9 +455,6 @@ impl BrowserWindowView {
                     visibility.is_visible(),
                 );
                 cx.notify();
-            }),
-            cx.observe_global_in::<crate::look::DisplayOptions>(window, |this, window, cx| {
-                this.restyle(window, cx)
             }),
             cx.observe_global::<crate::theme_editor::LiveTheme>(|this, cx| {
                 if cx

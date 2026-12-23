@@ -579,6 +579,21 @@ fn the_open_window_follows_a_system_appearance_change(cx: &mut TestAppContext) {
     );
     visual.simulate_appearance_change(gpui::WindowAppearance::Light);
     assert!(!dark(cx), "the look follows the system back to light");
+
+    for increase_contrast in [true, false] {
+        cx.update(|cx| {
+            crate::look::DisplayOptions {
+                increase_contrast,
+                reduce_transparency: false,
+            }
+            .apply(cx)
+        });
+        assert_eq!(
+            handle.read_view(cx, |view, _| view.look.high_contrast),
+            increase_contrast,
+            "the look follows Increase Contrast without a store change"
+        );
+    }
 }
 
 #[gpui::test]

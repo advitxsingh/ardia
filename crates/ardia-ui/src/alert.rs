@@ -392,7 +392,7 @@ pub fn open_alert(
 ) -> anyhow::Result<WindowHandle<AlertView>> {
     let alert = open_alert_with(cx, spec, default_palette, on_choice, on_closed)?;
     alert.update(cx, |_, window, cx| {
-        cx.observe_window_appearance(window, |view, window, cx| {
+        crate::look::follow_system(window, cx, |view, window, cx| {
             view.p = default_palette(window.appearance());
             cx.notify();
         })

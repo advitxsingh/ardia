@@ -172,7 +172,7 @@ impl LittleArdiaWindowView {
             cx.subscribe_in(&panel.input, window, Self::on_index_ready),
             cx.subscribe_in(&little_find.input, window, Self::on_find_input),
             cx.subscribe_in(&little_find.replace, window, Self::on_replace_input),
-            cx.observe_window_appearance(window, |this, window, cx| {
+            crate::look::follow_system(window, cx, |this, window, cx| {
                 this.host
                     .note_system_dark(crate::look::system_dark(window.appearance()));
                 this.sync(Topics::ALL, window, cx);
