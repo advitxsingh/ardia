@@ -362,7 +362,7 @@ class DownloadRulesTest {
 
     @Test
     fun aTypeThatOnlySaysBinaryNeverRenamesTheFile() {
-        for (binary in listOf("application/octet-stream", "Application/Octet-Stream; charset=binary")) assertNull(DownloadRules.namingType(binary))
+        for (binary in listOf("application/octet-stream", "Application/Octet-Stream; charset=binary", "binary/octet-stream", "application/force-download")) assertNull(DownloadRules.namingType(binary))
         assertEquals("video/mp4", DownloadRules.namingType("video/mp4"))
         assertNull(DownloadRules.namingType(null))
     }

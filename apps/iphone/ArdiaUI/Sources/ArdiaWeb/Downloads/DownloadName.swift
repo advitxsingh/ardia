@@ -80,6 +80,11 @@ nonisolated public enum ResponseDownload {
     return isMainFrame && !canShow
   }
 
+  public static func isMedia(_ mimeType: String?) -> Bool {
+    guard let kind = mimeType?.lowercased() else { return false }
+    return kind.hasPrefix("video/") || kind.hasPrefix("audio/")
+  }
+
   public static func isRefused(_ response: URLResponse) -> Bool {
     guard let status = (response as? HTTPURLResponse)?.statusCode else { return false }
     return !(200...299).contains(status)

@@ -62,6 +62,13 @@ import Testing
     #expect(!ResponseDownload.wanted(canShow: false, isMainFrame: false, disposition: nil))
   }
 
+  @Test func `a link preview never loads media, which would play over the menu`() {
+    #expect(ResponseDownload.isMedia("video/mp4"))
+    #expect(ResponseDownload.isMedia("Audio/MPEG"))
+    #expect(!ResponseDownload.isMedia("text/html"))
+    #expect(!ResponseDownload.isMedia(nil))
+  }
+
   @Test(arguments: [(200, false), (206, false), (403, true), (404, true), (500, true)])
   func `an error page is never saved as the file`(status: Int, refused: Bool) throws {
     let url = try #require(URL(string: "https://e.com/clip.mp4"))
