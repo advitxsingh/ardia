@@ -2566,7 +2566,9 @@ jobs:
             echo "::error::Linux $CPU: $line"
             echo "- Linux $CPU: **$line**" >>"$GITHUB_STEP_SUMMARY"
           done <<<"$dropped"
-          echo "This candidate would ship without the package(s) above. Re-run the job that dropped it, not only this one."
+          hint="This candidate would ship without the package(s) above. Re-run the job that dropped it (release packages, RPM install or Flatpak): re-running only the failed job reads the same list again."
+          echo "::error::$hint"
+          echo "- $hint" >>"$GITHUB_STEP_SUMMARY"
           exit 1
 
   release-assemble-arm64:

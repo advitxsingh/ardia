@@ -1197,6 +1197,7 @@ test("a release candidate that lost a Linux package ends red, a real release may
   assert.equal(lost.status, 1);
   assert.match(lost.said, /::error::Linux x64: rpm dropped: it failed the GPUI smoke gate[\s\S]*::error::Linux x64: flatpak dropped:/);
   assert.match(lost.summary, /rpm dropped: it failed[^\n]*\n[^\n]*flatpak dropped/);
+  for (const text of [lost.said, lost.summary]) assert.match(text, /Re-run the job that dropped it/);
 });
 
 test("Mac release shards run sync once and every release and Darwin root test exactly once", () => {
