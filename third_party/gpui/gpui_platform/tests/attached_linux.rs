@@ -1916,6 +1916,12 @@ mod linux_host {
             return;
         }
         host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(50));
+
         let window = Rc::new(window);
         let held = Rc::new(Cell::new(false));
         let presented = Rc::new(Cell::new(false));
