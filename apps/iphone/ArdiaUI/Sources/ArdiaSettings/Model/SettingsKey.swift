@@ -41,7 +41,7 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
 
   public var defaultValue: SettingsValue {
     switch self {
-    case .autoArchiveInterval: .text(TabArchiveInterval.day.rawValue)
+    case .autoArchiveInterval: .text(TabArchiveInterval.never.rawValue)
     case .deckGrid: .bool(false)
     case .nightShade: .text(NightShadeMode.disabled.rawValue)
     case .swipeNavigation: .text(SwipeNavigation.screenEdges.rawValue)

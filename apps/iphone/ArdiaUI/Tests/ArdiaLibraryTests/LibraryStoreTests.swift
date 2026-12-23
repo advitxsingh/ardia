@@ -4,7 +4,7 @@ import Testing
 
 struct LibraryStoreTests {
   @Test func `archive interval defaults to one day`() {
-    #expect(ArchiveInterval.default == .day)
+    #expect(ArchiveInterval.default == .never)
     let store = LibraryStore(source: PreviewLibrarySource())
     #expect(store.interval == .day)
   }

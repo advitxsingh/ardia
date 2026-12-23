@@ -43,6 +43,7 @@ public final class LiveServices {
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
   private var tabsInUseWatch: Task<Void, Never>?
+  private var archiveIntervalWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -156,6 +157,7 @@ public final class LiveServices {
     watchRecentTabs()
     watchChosenLook()
     watchTabsInUse()
+    watchArchiveInterval()
     web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
@@ -237,6 +239,23 @@ public final class LiveServices {
     }
   }
 
+  private func watchArchiveInterval() {
+    let settings = settings
+    archiveIntervalWatch = Task { [weak self] in
+      var known = TabArchiveInterval.never
+      for await interval in Observations({ settings.choice(.autoArchiveInterval, as: TabArchiveInterval.self) }) where interval != known {
+        known = interval
+        self?.archiveInactiveTabs()
+      }
+    }
+  }
+
+  private func archiveInactiveTabs() {
+    guard let model, deckSource.archiveInactiveTabs() else { return }
+    web.sync(with: model.tabs)
+    if model.shell.surface == .deck { deck?.deck.refresh() }
+  }
+
   private func watchChosenLook() {
     guard let model else { return }
     let settings = settings
@@ -286,6 +305,7 @@ public final class LiveServices {
     case .active:
       clearOnExit.becameActive()
       model?.ingestOutbox()
+      archiveInactiveTabs()
       Task { [notifications] in await notifications.refresh() }
       sync.sceneBecameActive()
       refreshDefaultBrowserStatus()

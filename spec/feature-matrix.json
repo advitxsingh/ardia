@@ -1630,7 +1630,7 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "tracked:#13832",
+      "iphone": "shared",
       "android": "shared",
       "mobileAction": "RunAutoArchive"
     },

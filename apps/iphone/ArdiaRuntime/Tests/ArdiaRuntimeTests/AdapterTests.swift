@@ -172,6 +172,31 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("Inactive tabs archive only after someone picks an interval, and a tab in use stays open")
+  func archiveInactiveTabsNeedsAChosenInterval() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    var inUse: Set<String> = []
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { inUse }, wallClockMs: { 400 * 86_400_000 })
+    let open = { (url: String, now: Int64) throws -> String in
+      try #require(try runtime.apply(.open(url: url, isPrivate: false, fromAnotherApp: false), nowMs: now).selectedId)
+    }
+    let playing = try open("https://playing.example/", 1)
+    _ = try open("https://idle.example/", 2)
+    let selected = try open("https://selected.example/", 3)
+    #expect(!source.archiveInactiveTabs())
+    #expect(runtime.tabsSnapshot().tabs.count == 3)
+    try client.settings.set(key: .autoArchiveInterval, value: .text("week"))
+    inUse = [playing]
+    #expect(source.archiveInactiveTabs())
+    #expect(Set(model.tabs.tabs.map(\.id)) == [playing, selected])
+    #expect(!source.archiveInactiveTabs())
+    await runtime.close()
+  }
+
   @Test("Moving a tab to a Space succeeds only when the tab lands there")
   func moveToSpaceReportsTheStoredOutcome() async throws {
     let scratch = try Scratch()
