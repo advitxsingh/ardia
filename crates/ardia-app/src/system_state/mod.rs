@@ -76,7 +76,7 @@ impl SystemState {
     }
 }
 
-pub(crate) fn trace_memory_pressure(previous: SystemState, next: SystemState) {
+fn trace_memory_pressure(previous: SystemState, next: SystemState) {
     if previous.memory_pressure != next.memory_pressure {
         ardia_profile::trace::flight::note(
             ardia_profile::trace::flight::EventKind::MemoryPressure,
@@ -256,11 +256,13 @@ impl WatchHub {
         }
     }
 
-    pub fn refresh_memory_pressure(&self, pressure: MemoryPressure) {
+    pub(crate) fn refresh_memory(&self, change: impl FnOnce(&mut SystemState)) {
         let changed = {
             let mut guard = self.state.lock();
-            let previous = std::mem::replace(&mut guard.memory_pressure, pressure);
-            previous != pressure
+            let previous = *guard;
+            change(&mut guard);
+            trace_memory_pressure(previous, *guard);
+            previous != *guard
         };
         if changed {
             self.notify_listeners();
@@ -796,9 +798,9 @@ mod tests {
         let _id = hub.subscribe(Arc::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         }));
-        hub.refresh_memory_pressure(MemoryPressure::Normal);
+        hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Normal);
         assert_eq!(hits.load(Ordering::Relaxed), 0);
-        hub.refresh_memory_pressure(MemoryPressure::Warning);
+        hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Warning);
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         assert_eq!(
             hub.snapshot(),
@@ -807,7 +809,7 @@ mod tests {
                 ..initial
             }
         );
-        hub.refresh_memory_pressure(MemoryPressure::Critical);
+        hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Critical);
         assert_eq!(hits.load(Ordering::Relaxed), 2);
         assert_eq!(hub.snapshot().memory_pressure, MemoryPressure::Critical);
         assert_eq!(hub.snapshot().battery_level, Some(0.65));

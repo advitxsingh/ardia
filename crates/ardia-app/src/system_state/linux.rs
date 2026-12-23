@@ -217,10 +217,6 @@ pub(crate) fn read_memory_now() -> SystemState {
     }
 }
 
-fn memory_pressure_now() -> MemoryPressure {
-    read_memory_now().memory_pressure
-}
-
 #[derive(Clone)]
 struct PowerFiles {
     supplies: PathBuf,
@@ -256,16 +252,6 @@ impl PowerFiles {
 impl WatchHub {
     fn refresh_power(&self, reader: impl FnOnce() -> SystemState) {
         self.refresh(reader, SystemState::with_power_of);
-    }
-
-    fn trace_and_refresh_memory_pressure(&self, pressure: MemoryPressure) {
-        let before = self.snapshot();
-        let after = SystemState {
-            memory_pressure: pressure,
-            ..before
-        };
-        crate::system_state::trace_memory_pressure(before, after);
-        self.refresh_memory_pressure(pressure);
     }
 }
 
@@ -392,15 +378,14 @@ impl Watcher {
         }
     }
 
-    fn run(
-        mut self,
-        hub: &WatchHub,
-        pressure: impl Fn() -> MemoryPressure,
-        power_due: &SyncSender<()>,
-    ) {
+    fn run(mut self, hub: &WatchHub, memory: impl Fn() -> SystemState, power_due: &SyncSender<()>) {
         loop {
             self.sample_psi();
-            hub.trace_and_refresh_memory_pressure(pressure());
+            let now = memory();
+            hub.refresh_memory(|state| {
+                state.memory_pressure = now.memory_pressure;
+                state.physical_memory = now.physical_memory;
+            });
             let _ = power_due.try_send(());
             let deadline = Instant::now() + Duration::from_millis(self.next_timeout_ms());
             self.wait_for_cycle(deadline);
@@ -561,7 +546,7 @@ fn watch_system(
     hub: &'static WatchHub,
     files: PowerFiles,
     uevents: fn() -> Option<OwnedFd>,
-    pressure: impl Fn() -> MemoryPressure + Send + 'static,
+    memory: impl Fn() -> SystemState + Send + 'static,
     start_reader: impl FnOnce(&'static WatchHub, PowerFiles, Receiver<()>) -> std::io::Result<()>,
 ) -> bool {
     let (power_due, due) = sync_channel(1);
@@ -569,7 +554,7 @@ fn watch_system(
         log::warn!("battery changes aren't read: {problem}");
     }
     crate::counted::thread_under("ardia-sys-state", crate::counted::token(), move || {
-        Watcher::open(&files, uevents()).run(hub, pressure, &power_due);
+        Watcher::open(&files, uevents()).run(hub, memory, &power_due);
     })
     .is_ok()
 }
@@ -580,7 +565,7 @@ pub(crate) fn start_notifications() -> bool {
             hub,
             PowerFiles::of_this_machine(),
             uevent_socket,
-            memory_pressure_now,
+            read_memory_now,
             read_power_when_due,
         )
     })
@@ -943,15 +928,7 @@ mod tests {
         std::thread::spawn(move || {
             let ours = files.clone();
             hub.start_with(
-                || {
-                    watch_system(
-                        hub,
-                        files,
-                        uevents,
-                        memory_pressure_now,
-                        read_power_when_due,
-                    )
-                },
+                || watch_system(hub, files, uevents, read_memory_now, read_power_when_due),
                 move || ours.wait_for_state(),
             );
             let _ = started.send(crate::system_state::current_for_hub(Some(hub), false));
@@ -1010,12 +987,55 @@ mod tests {
                 profile: root.path().join("missing"),
             };
             let looks = AtomicU64::new(0);
-            let pressure = move || match looks.fetch_add(1, Ordering::Relaxed) {
-                0 => MemoryPressure::Normal,
-                _ => MemoryPressure::Critical,
+            let memory = move || match looks.fetch_add(1, Ordering::Relaxed) {
+                0 => calm,
+                _ => pressed,
             };
-            assert!(watch_system(hub, files, || None, pressure, start_reader));
+            assert!(watch_system(hub, files, || None, memory, start_reader));
             assert_eq!(notices.recv_timeout(GIVE_UP), Ok(pressed));
         }
+    }
+
+    fn one_notice() -> Option<OwnedFd> {
+        let (sender, notices) = std::os::unix::net::UnixDatagram::pair().ok()?;
+        sender.send(b"SUBSYSTEM=power_supply\0").ok()?;
+        Some(notices.into())
+    }
+
+    #[test]
+    fn a_changed_memory_size_still_arrives_while_the_battery_never_answers() {
+        let calm = SystemState {
+            physical_memory: 16 << 30,
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let shrunk = SystemState {
+            physical_memory: 8 << 30,
+            ..calm
+        };
+        let root = tempfile::tempdir().expect("tempdir");
+        silent_battery(root.path());
+        let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(calm)));
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        let files = PowerFiles {
+            supplies: root.path().to_path_buf(),
+            profile: root.path().join("missing"),
+        };
+        let looks = AtomicU64::new(0);
+        let memory = move || match looks.fetch_add(1, Ordering::Relaxed) {
+            0 => calm,
+            _ => shrunk,
+        };
+        assert!(watch_system(
+            hub,
+            files,
+            one_notice,
+            memory,
+            read_power_when_due
+        ));
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(shrunk));
     }
 }
