@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isAlive } from "../../lib/pid.mjs";
 import { SOCKET, socketPathLimit } from "./gpui-driver.mjs";
+import { findPreviousNightly } from "./quick-gate-previous.mjs";
+import { PAGE_SIZE } from "./stable-gate-previous.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPICAL_LONG_HOME_BYTES = "/Users/".length + 20;
@@ -13,6 +15,10 @@ const MAC_SOCKET_LIMIT = socketPathLimit("darwin");
 const macOnly = { skip: process.platform !== "darwin" && "quick-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
 
 const BENCH_STUB = `#!/bin/sh
+case "$*" in
+  *"/quiet-mac.mjs wait"*) echo "waited 60 s until fileproviderd was still"; exit 0 ;;
+  *"/quiet-mac.mjs round"*) [ -z "$QG_DISTURBED" ] || echo "$QG_DISTURBED"; exit 0 ;;
+esac
 [ -z "$QG_CALLS" ] || printf '%s\\n' "$*" >> "$QG_CALLS"
 case "$1" in
   --input-type=module) exec "$QG_NODE" "$@" ;;
@@ -227,12 +233,24 @@ test("an empty verdict fails the gate even when an old verdict.md says it passed
   });
 });
 
+const WAITED = [1, 2].map((r) => `quick-gate: round ${r}: waited 60 s until fileproviderd was still\n`).join("");
+
+test("a disturbed round is printed and saved with the verdict, and never changes the result", macOnly, () => {
+  const verdict = "gate: pass (2 rounds)";
+  const disturbed = "DISTURBED: fileproviderd used 42 s of processor time during it";
+  withGate({ args: (ctx) => ["--out", verdictOut(ctx)], env: { QG_BENCH_STATUS: "0", QG_VERDICT: verdict, QG_DISTURBED: disturbed } }, ({ run, log, ...ctx }) => {
+    assert.equal(run.status, 0, log);
+    const saved = readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8");
+    for (const text of [run.stdout, saved]) for (const r of [1, 2]) assert.ok(text.includes(`quick-gate: round ${r}: ${disturbed}\n`), text);
+  });
+});
+
 test("a printed verdict replaces the old verdict.md and keeps gate-verdict's exit status", macOnly, () => {
   const verdict = "| row | control | candidate |\ngate: FAIL (tab switch)";
   withGate({ env: { QG_BENCH_STATUS: "0", QG_VERDICT: verdict, QG_VERDICT_STATUS: "1" }, args: (ctx) => ["--out", verdictOut(ctx)], before: staleVerdict("gate: pass (2 rounds)\n") }, (ctx) => {
     assert.equal(ctx.run.status, 1, ctx.log);
     assert.match(ctx.run.stdout, /gate: FAIL \(tab switch\)/);
-    assert.equal(readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8"), `${verdict}\n`);
+    assert.equal(readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8"), `${verdict}\n${WAITED}`);
   });
 });
 
@@ -486,4 +504,29 @@ test("a cancel gives every process in the bench's group its grace period, not on
     assert.ok(existsSync(quit), "the gate killed the group member before it finished quitting");
     assert.equal(status, 143, ctx.stderr());
   });
+});
+
+test("the previous nightly is the newest published Mac nightly with its DMG, found past whole pages of engine, Windows and Android releases", async () => {
+  const filler = (page) => Array.from({ length: PAGE_SIZE }, (_, i) => ({ tag_name: `windows-engine-${page}-${i}`, draft: false, prerelease: true, assets: [] }));
+  const nightly = (n, extra = {}) => ({ tag_name: `v0.2.51-nightly.${n}`, draft: false, prerelease: true, assets: [{ name: `Ardia-0.2.51-nightly.${n}.dmg` }], ...extra });
+  const pages = [
+    filler(1),
+    [
+      { tag_name: "android-v1.0.3-nightly.9", draft: false, prerelease: true, assets: [{ name: "Ardia-android-v1.0.3-nightly.9.dmg" }] },
+      nightly(5, { draft: true }),
+      nightly(4, { assets: [{ name: "Ardia-0.2.51-nightly.4-x86_64.dmg" }] }),
+      nightly(3),
+      nightly(2),
+      nightly(10, { assets: [] }),
+      ...filler(2).slice(6),
+    ],
+    [],
+  ];
+  const asked = [];
+  assert.equal(await findPreviousNightly("0.2.51-nightly.5", async (page) => { asked.push(page); return pages[page - 1]; }), "0.2.51-nightly.3");
+  assert.deepEqual(asked, [1, 2]);
+  assert.equal(await findPreviousNightly("0.2.51-nightly.3", async (page) => pages[page - 1]), "0.2.51-nightly.2");
+  assert.equal(await findPreviousNightly("0.2.51-nightly.5", async (page) => (page === 1 ? filler(1) : [])), "");
+  assert.equal(await findPreviousNightly("0.2.51-nightly.5", async () => filler(9), { maxPages: 3 }), "");
+  await assert.rejects(findPreviousNightly("0.2.51-nightly.5", async () => ({ message: "API rate limit exceeded" })), /isn't a list/);
 });

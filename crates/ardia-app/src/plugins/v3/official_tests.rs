@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+pub use super::super::command_line_fixtures_tests::{cli_manifest, entry, saved};
 use super::super::migrate::Migration;
 use super::super::programs_tests::{Bench, bench, launcher};
 use super::*;
@@ -12,12 +13,6 @@ use crate::plugins::legacy_install::{KNOWN_ROOTS, LegacySpec};
 use crate::plugins::official::tests::{Entry, file, gz, pin_entry, sha, tar};
 use crate::plugins::official::{FetchFailure, Limits, Store, folder_id, verify_and_publish};
 use crate::plugins::records::approval_hash;
-
-pub fn cli_manifest(version: &str, extra_caps: &str) -> String {
-    format!(
-        r#"{{"manifest":3,"id":"cli","name":"Command Line","version":"{version}","official":true,"capabilities":{{"programs":true{extra_caps}}},"contributes":{{"programs":[{{"name":"ardia","path":"bin/ardia","claim":true}}]}}}}"#
-    )
-}
 
 pub fn archive(version: &str, extra_caps: &str) -> Vec<u8> {
     let text = cli_manifest(version, extra_caps);
@@ -42,34 +37,6 @@ pub fn archive(version: &str, extra_caps: &str) -> Vec<u8> {
             kind: b'0',
         },
     ]))
-}
-
-pub fn entry(bytes: &[u8], legacy: Option<LegacySpec>) -> PinEntry {
-    PinEntry {
-        name: "cli".into(),
-        title: "Command Line".into(),
-        icon: "terminal.fill".into(),
-        version: "1.0.0".into(),
-        sha256: sha(bytes),
-        trusted: Vec::new(),
-        preselected: true,
-        blurb: "Drive Ardia from your terminal.".into(),
-        file: Some("cli.tar.gz".into()),
-        url: Some("https://example.invalid/cli.tar.gz".into()),
-        reserved_programs: vec!["ardia".into()],
-        example: None,
-        legacy_install: legacy,
-        v3: true,
-    }
-}
-
-pub fn saved(bench: &Bench, bytes: &[u8]) -> PathBuf {
-    let path = bench
-        .scratch
-        .root
-        .join(format!("cli-{}.tar.gz", sha(bytes)));
-    std::fs::write(&path, bytes).unwrap();
-    path
 }
 
 pub struct Served(pub Vec<u8>);
@@ -310,13 +277,19 @@ fn updates_download_only_when_the_catalog_moves_and_verify_every_time() {
     assert!(bench.manager.is_verified_official("cli"));
 }
 
-fn migration_app(bench: &mut Bench) -> Arc<crate::coordinator::AppCoordinator> {
+pub fn migration_app(bench: &mut Bench) -> Arc<crate::coordinator::AppCoordinator> {
     let (store, _) =
         ardia_state::BrowserStore::open(ardia_state::DataDir::new(&bench.data), Default::default())
             .unwrap();
+    let engine = ardia_engine::MockBrowserEngine::started();
+    engine.set_service_handler("ac_cli_control", |_, args| {
+        let on = args.get("on").and_then(serde_json::Value::as_bool) == Some(true);
+        let state = if on { "on" } else { "off" };
+        Ok(serde_json::json!({ "state": state, "connections": 0, "generation": 1 }))
+    });
     let app = crate::coordinator::AppCoordinator::new(
         Arc::new(store),
-        Arc::new(ardia_engine::MockBrowserEngine::started()),
+        Arc::new(engine),
         crate::CoordinatorConfig::default(),
     );
     let catalog = bench.manager.official_catalog();
@@ -346,12 +319,54 @@ fn migration_bench(control: bool) -> (Bench, Arc<crate::coordinator::AppCoordina
 }
 
 #[test]
+fn command_line_relaunch_recovers_the_old_default_and_saves_it_without_overriding_stop() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let save = |app: Arc<crate::coordinator::AppCoordinator>| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        assert!(app.store().save_and_close_by(deadline).succeeded);
+        app.retire_plugins_v3();
+    };
+    let (mut bench, app) = migration_bench(true);
+    bench.manager.start();
+    assert!(bench.manager.is_running("cli"));
+    save(app);
+    std::fs::write(
+        bench.data.join("session.json"),
+        r#"{"version":11,"settings":{"cliControl":false}}"#,
+    )
+    .unwrap();
+
+    let app = migration_app(&mut bench);
+    assert!(!app.program_control_on());
+    bench.manager.start();
+    assert!(bench.manager.is_running("cli"));
+    assert!(app.program_control_on());
+    save(app);
+
+    let app = migration_app(&mut bench);
+    assert!(app.program_control_on());
+    app.stop_program_control_now();
+    save(app);
+
+    let app = migration_app(&mut bench);
+    bench.manager.start();
+    assert!(bench.manager.is_running("cli"));
+    assert!(!app.program_control_on());
+    app.retire_plugins_v3();
+}
+
+#[test]
 fn command_line_updates_restore_an_automatic_off_but_respect_stop() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (bench, app) = migration_bench(true);
     bench.manager.start();
     assert!(app.program_control_on());
-    for (version, stopped) in [("1.1.0", false), ("1.2.0", true)] {
+    for (version, stopped, automatic) in [
+        ("1.1.0", false, false),
+        ("1.2.0", true, false),
+        ("1.3.0", false, true),
+        ("1.4.0", true, true),
+    ] {
         if stopped {
             app.stop_program_control_now();
         } else {
@@ -362,13 +377,27 @@ fn command_line_updates_restore_an_automatic_off_but_respect_stop() {
             version: version.into(),
             ..entry(&update, None)
         }]);
-        let installed = bench
-            .manager
-            .deliver_official("cli", &Served(update))
-            .unwrap()
-            .unwrap();
-        assert_eq!(installed.version, version);
+        if automatic {
+            bench
+                .manager
+                .set_official_transport(Some(Arc::new(Served(update))));
+            assert_eq!(
+                bench.manager.update_officials_at_start().get("cli"),
+                Some(&Ok(()))
+            );
+        } else {
+            bench
+                .manager
+                .deliver_official("cli", &Served(update))
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(
+            bench.manager.running("cli").unwrap().manifest.version,
+            version
+        );
         assert!(bench.manager.is_running("cli"));
+        settle(&bench.manager);
         assert_eq!(app.program_control_on(), !stopped);
     }
     app.retire_plugins_v3();
@@ -784,9 +813,7 @@ fn an_update_whose_receipt_cant_be_written_puts_the_earlier_copy_back() {
     bench
         .manager
         .set_official_catalog(vec![entry(&second, None)]);
-    let blocker =
-        receipts_path(&bench.data).with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::create_dir_all(&blocker).unwrap();
+    let _refused = ardia_fs::durable::refuse_writes_to(&receipts_path(&bench.data));
     let failed = bench
         .manager
         .install_official_archive("cli", &saved(&bench, &second))

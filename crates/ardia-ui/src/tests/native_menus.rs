@@ -173,7 +173,8 @@ fn the_overflow_menu_matches_the_old_one(cx: &mut TestAppContext) {
 #[gpui::test]
 fn duplicate_pages_can_be_closed_from_the_overflow_menu(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
-    browser.new_tab(cx, "https://example.org/same#one");
+    browser.new_tab(cx, "https://example.org/same#");
+    browser.new_tab(cx, "https://example.org/same#two");
     browser.new_tab(cx, "https://example.org/same/");
     let state = browser.state();
     let window = window_of(&browser, &state);
@@ -719,6 +720,41 @@ fn a_tile_away_from_home_offers_reset_and_replace(cx: &mut TestAppContext) {
         .position(|l| l == "Unpin from Top Apps [pin.slash]")
         .expect("unpin");
     assert_eq!(lines[unpin + 1], "Reset Pinned Tab [arrow.uturn.backward]");
+    assert!(
+        lines.contains(&"  Replace Pinned URL with Current [pin]".to_owned()),
+        "{lines:#?}"
+    );
+}
+
+#[gpui::test]
+fn a_gmail_tile_on_an_open_email_offers_reset_and_replace(cx: &mut TestAppContext) {
+    use ardia_state::model::TabPin;
+    let browser = Browser::open(cx);
+    let a = browser.new_tab(cx, "https://mail.google.com/mail/u/0/#inbox");
+    browser.new_tab(cx, "https://b.com/");
+    browser.act(
+        cx,
+        ardia_state::Action::SetPin {
+            tab: a.clone(),
+            pin: Some(TabPin::TILE),
+        },
+    );
+    browser.act(
+        cx,
+        ardia_state::Action::UpdatePage {
+            tab: a.clone(),
+            update: ardia_state::PageUpdate {
+                url: Some("https://mail.google.com/mail/u/0/#inbox/FMfcgzQZTabcdef".into()),
+                ..ardia_state::PageUpdate::default()
+            },
+        },
+    );
+    let state = browser.state();
+    let lines = deep(&tab_or_selection(&state, &window_of(&browser, &state), &a));
+    assert!(
+        lines.contains(&"Reset Pinned Tab [arrow.uturn.backward]".to_owned()),
+        "{lines:#?}"
+    );
     assert!(
         lines.contains(&"  Replace Pinned URL with Current [pin]".to_owned()),
         "{lines:#?}"

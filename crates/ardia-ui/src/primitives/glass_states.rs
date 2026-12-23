@@ -11,10 +11,11 @@ use gpui::{
 
 use crate::look::Look;
 use crate::primitives::glass::{
-    CONTROL_GLASS_STRENGTH, DARK_GLASS_LIFT, DARK_GLASS_LIFT_TINT, GlassLook, GlassState,
-    SURFACE_GLASS_RIM, SURFACE_GLASS_RIM_DARK, SURFACE_GLASS_RIM_LIGHT, SURFACE_GLASS_SHEEN_DARK,
+    DARK_GLASS_LIFT, DARK_GLASS_LIFT_TINT, GlassLook, GlassState, SURFACE_GLASS_RIM,
+    SURFACE_GLASS_RIM_DARK, SURFACE_GLASS_RIM_LIGHT, SURFACE_GLASS_SHEEN_DARK,
     SURFACE_GLASS_SHEEN_END, SURFACE_GLASS_SHEEN_LIGHT, control_glass, control_glass_on_surface,
-    control_glass_shadow, control_glass_tint, painted_control_glass_fill, surface_edge_glow,
+    control_glass_shadow, control_glass_strength, control_glass_tint, painted_control_glass_fill,
+    surface_edge_glow,
 };
 use crate::primitives::theme_bridge::rgba;
 use crate::scale::px;
@@ -231,7 +232,7 @@ pub(crate) fn paint_surface_glass(
     }
 }
 
-fn paint_glass(
+pub(super) fn paint_glass(
     global_id: Option<&GlobalElementId>,
     bounds: Bounds<Pixels>,
     radius: Pixels,
@@ -255,7 +256,7 @@ fn paint_glass(
                         GlassBacking::Grouped(group) => Some(group),
                         _ => None,
                     },
-                    alpha: CONTROL_GLASS_STRENGTH,
+                    alpha: control_glass_strength(),
                     triangle: None,
                 });
             } else {
@@ -263,7 +264,7 @@ fn paint_glass(
                     bounds,
                     radius,
                     Rgba {
-                        a: color.a * CONTROL_GLASS_STRENGTH,
+                        a: color.a * control_glass_strength(),
                         ..color
                     },
                     dark,
@@ -398,10 +399,7 @@ pub fn stateful_glass_in(
 ) -> Div {
     let pressable = states.pressed.is_some();
     if states.rest == Some(states.lit) && !pressable {
-        return div()
-            .absolute()
-            .inset_0()
-            .child(glass_layer(look, radius, states.lit, backing));
+        return glass_layer(look, radius, states.lit, backing);
     }
     let mut element = StatefulGlassElement {
         interactivity: Interactivity::new(),
@@ -414,7 +412,7 @@ pub fn stateful_glass_in(
             .pressed
             .map(|state| state_color(look, state, backing)),
     };
-    element.interactivity.element_id = Some(layer_id("glass-state"));
+    element.interactivity.element_id = Some(layer_id(crate::primitives::glass::CONTROL_GLASS_ID));
     let element = element
         .absolute()
         .inset_0()
@@ -548,6 +546,26 @@ mod tests {
         };
 
         assert_eq!(snapshot(&mut visual), (1, Some(rest_tint), 2));
+
+        let glass_id = |visual: &mut gpui::VisualTestContext| {
+            visual.update(|window, _| window.rendered_scene().liquid_glass_regions[0].id)
+        };
+        let original = glass_id(&mut visual);
+        for states in [GlassStates::held(GlassState::Lit), GlassStates::TILE] {
+            handle
+                .update(&mut visual, |view, _, cx| {
+                    view.states = states;
+                    cx.notify();
+                })
+                .expect("open glass fixture");
+            let tint = if states == GlassStates::TILE {
+                rest_tint
+            } else {
+                lit_tint
+            };
+            assert_eq!(snapshot(&mut visual), (1, Some(tint), 2));
+            assert_eq!(glass_id(&mut visual), original);
+        }
 
         let inside = point(gpui::px(60.), gpui::px(58.));
         let outside = point(gpui::px(180.), gpui::px(180.));

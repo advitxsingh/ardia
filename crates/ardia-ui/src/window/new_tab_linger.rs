@@ -4,8 +4,8 @@ use ardia_state::model::PageEngine;
 use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, TabId, WindowId};
 
-pub const LINGER: Duration = Duration::from_millis(400);
-pub const LATE: Duration = Duration::from_millis(100);
+pub const LINGER: Duration = crate::primitives::tokens::duration::LONG;
+pub const LATE_WINDOW: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leave {
@@ -42,7 +42,7 @@ pub fn leaving_new_tab(
     let (Some(was), Some(next)) = (state.tab(from.as_str()), state.tab(to.as_str())) else {
         return Leave::Plain;
     };
-    if !was.url.is_empty()
+    if !was.shows_new_tab()
         || was.window_id != *window
         || next.window_id != *window
         || !web_page(&next.url)
@@ -120,7 +120,7 @@ impl NewTabLinger {
             return false;
         }
         self.lingering = None;
-        if now.saturating_duration_since(lingering.due) > LATE {
+        if now.saturating_duration_since(lingering.due) > LATE_WINDOW {
             ardia_telemetry::counts::count("new_tab_lingers_late");
         }
         true
@@ -181,6 +181,10 @@ mod tests {
     }
 
     fn scene() -> Scene {
+        scene_with_new_tab(None)
+    }
+
+    fn scene_with_new_tab(url: Option<String>) -> Scene {
         let ids = IdGen::with_launch("linger");
         let mut state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 1);
         let opened = |state: &mut BrowserState, action: Action| {
@@ -202,7 +206,10 @@ mod tests {
             &mut state,
             Action::NewTab {
                 window: window.clone(),
-                tab: NewTab::default(),
+                tab: NewTab {
+                    url,
+                    ..NewTab::default()
+                },
             },
         )
         .tab
@@ -216,12 +223,15 @@ mod tests {
     }
 
     #[test]
-    fn leaving_an_empty_new_tab_for_a_drawn_web_page_lingers() {
-        let s = scene();
-        assert_eq!(
-            leaving_new_tab(&s.state, &s.window, &s.empty, &s.page, true),
-            Leave::Lingers
-        );
+    fn every_new_tab_card_stays_until_the_incoming_web_page_can_cover_it() {
+        for url in [None, Some("ardia://newtab"), Some("chrome://newtab/")] {
+            let s = scene_with_new_tab(url.map(str::to_owned));
+            assert_eq!(
+                leaving_new_tab(&s.state, &s.window, &s.empty, &s.page, true),
+                Leave::Lingers,
+                "{url:?}"
+            );
+        }
     }
 
     #[test]

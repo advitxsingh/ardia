@@ -1,21 +1,30 @@
 use super::*;
 use crate::primitives::controls::{
     ButtonKind, IconButton, KeyCap, MenuRow, PopUp, PushButton, Segmented, Select, Toggle,
-    ToggleLook, popover, progress_bar, progress_ring, section_label, separator, spinner,
-    surface_popover, tooltip_above_plate_raw,
+    ToggleLook, inset_popover, pointed_popover, progress_bar, progress_ring, section_label,
+    separator, spinner, surface_popover, tooltip_above_plate_raw,
 };
 use crate::primitives::list::{self, ListRow, Row, row_metrics};
 use crate::primitives::sheets::{
-    TOAST_ICON, chip_button, dialog_actions, dialog_title, panel_surface, sheet_label, sheet_note,
-    toast_capsule, toast_card, toast_glyph,
+    dialog_actions, dialog_title, panel_surface, sheet_label, sheet_note,
 };
+use crate::primitives::toasts::{TOAST_ICON, chip_button, toast_capsule, toast_card, toast_glyph};
 use crate::primitives::tokens::{SheetSize, empty_state, shadow};
 use ardia_theme::layout::{panel, sidebar};
 use ardia_theme::tokens::{icon_button, popover_width};
 use gpui::ClickEvent;
 
+#[path = "choices.rs"]
+mod choices;
+
 const WIDTHS: [f32; 3] = [popover_width::S, popover_width::M, popover_width::L];
-const SIZES: [SheetSize; 4] = [SheetSize::Xs, SheetSize::S, SheetSize::M, SheetSize::L];
+const SIZES: [SheetSize; 5] = [
+    SheetSize::Xs,
+    SheetSize::S,
+    SheetSize::M,
+    SheetSize::L,
+    SheetSize::Xl,
+];
 
 #[derive(Default)]
 pub(super) struct SurfaceState {
@@ -62,7 +71,7 @@ impl Gallery {
                 this.surface.menu_width = index;
                 cx.notify();
             }));
-        let actions = popover("gallery-menu-actions", p.glass, width, p)
+        let actions = pointed_popover("gallery-menu-actions", p, width, Some((width / 2.0, true)))
             .max_w_full()
             .child(section_label("Tab actions", p))
             .children([
@@ -126,6 +135,24 @@ impl Gallery {
                             .on_click(local_action(cx, move |s| s.folder = index))
                     }),
             );
+        let downloads = inset_popover("gallery-downloads", p, width)
+            .max_w_full()
+            .pb(px(panel::ROW_INSET))
+            .child(section_label("Recent downloads", p))
+            .child(list::empty_line("No downloads yet", p))
+            .child(separator(p))
+            .child(
+                div().px(px(panel::ROW_INSET)).child(
+                    ListRow::new("gallery-downloads-all", p)
+                        .label("View all downloads")
+                        .panel_footer(true)
+                        .on_click(local_action(cx, |s| {
+                            s.menu_action = Some("View all downloads")
+                        }))
+                        .child(div().flex_1().child("View all downloads"))
+                        .child(icon(Icon::ChevronRight, 9.0, p.text_tertiary)),
+                ),
+            );
         let menus = stack()
             .gap(px(space::XL))
             .child(
@@ -153,6 +180,11 @@ impl Gallery {
             .debug_selector(|| "gallery-menus".into())
             .child(group(p, "Menus", format!("Popover  ·  {width} pt"), menus))
             .child(self.popups(p, cx))
+            .child(self.preview_stage(
+                "gallery-downloads-backdrop",
+                p,
+                row().justify_center().child(downloads),
+            ))
     }
 
     pub(super) fn lists(&self, p: &Palette, cx: &Context<Self>) -> Div {
@@ -185,6 +217,7 @@ impl Gallery {
             .gap(px(space::XXL))
             .debug_selector(|| "gallery-lists".into())
             .child(group(p, "List rows", "Select a folder", list))
+            .child(choices::examples(p, state.folder, cx))
             .child(group(
                 p,
                 "Dividers",
@@ -293,7 +326,7 @@ impl Gallery {
     pub(super) fn surfaces(&self, p: &Palette, cx: &Context<Self>) -> Div {
         let state = &self.surface;
         let width = SIZES[state.sheet].width();
-        let sizes = ["XS", "S", "M", "L"]
+        let sizes = ["XS", "S", "M", "L", "XL"]
             .into_iter()
             .fold(
                 Segmented::new("gallery-sheet-size", state.sheet, p),

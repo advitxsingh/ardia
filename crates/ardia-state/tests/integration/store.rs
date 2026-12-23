@@ -404,6 +404,53 @@ fn live_only_changes_never_touch_the_disk() {
 }
 
 #[test]
+fn a_save_that_leaves_session_json_byte_for_byte_the_same_skips_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let window = open_window(&store);
+    new_tab(&store, &window, "a.com");
+    assert!(store.flush(Duration::from_secs(5)));
+    let (saves, writes) = (store.saves(), store.session_writes());
+    let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
+    std::fs::write(dir.path().join(SESSION), b"left alone").unwrap();
+    let private = store
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    new_tab(&store, &private, "private.example");
+    store
+        .dispatch(Action::FocusWindow {
+            window: window.clone(),
+        })
+        .unwrap();
+    assert!(store.flush(Duration::from_secs(5)));
+    assert!(
+        store.saves() > saves,
+        "the private window still asked for a save"
+    );
+    assert_eq!(
+        store.session_writes(),
+        writes,
+        "a private window and a focus change leave session.json as it was, so nothing is written"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join(SESSION)).unwrap(),
+        b"left alone"
+    );
+    new_tab(&store, &window, "b.com");
+    assert!(store.flush(Duration::from_secs(5)));
+    assert_eq!(store.session_writes(), writes + 1);
+    let written = std::fs::read_to_string(dir.path().join(SESSION)).unwrap();
+    assert!(written.contains("b.com") && written.len() > saved.len());
+}
+
+#[test]
 fn a_folder_that_cannot_be_written_reports_instead_of_crashing() {
     let dir = tempfile::tempdir().unwrap();
     let blocked = dir.path().join("not-a-folder");
@@ -577,10 +624,11 @@ fn a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost() {
         let done = Arc::clone(&done);
         std::thread::spawn(move || {
             start.wait();
-            for i in 0..tabs {
-                new_tab(&store, &window, &format!("https://n{i}.test/"));
-            }
+            let opened: Vec<_> = (0..tabs)
+                .map(|i| new_tab(&store, &window, &format!("https://n{i}.test/")))
+                .collect();
             done.store(true, Ordering::SeqCst);
+            opened
         })
     };
     start.wait();
@@ -606,21 +654,70 @@ fn a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost() {
             Err(Mismatch) => refused += 1,
         }
     }
-    writer.join().unwrap();
+    let opened = writer.join().unwrap();
     let state = store.snapshot();
-    let opened = (0..tabs)
-        .filter(|i| {
-            let url = format!("https://n{i}.test/");
-            state.tabs.values().any(|t| t.url == url)
-        })
-        .count();
-    assert_eq!(
-        opened, tabs,
-        "every dispatched tab survives ({installed} installed, {refused} refused)"
-    );
+    for (i, id) in opened.iter().enumerate() {
+        assert_eq!(
+            state.tabs[id].url,
+            format!("https://n{i}.test/"),
+            "dispatched tab {id} survives ({installed} installed, {refused} refused)"
+        );
+    }
     assert_eq!(
         state.profiles[&ardia_state::ProfileId::default_profile()].name,
         format!("P{}", installed - 1)
+    );
+}
+
+fn renamed(state: &BrowserState, name: &str) -> BrowserState {
+    let mut next = state.clone();
+    let id = ardia_state::ProfileId::default_profile();
+    let mut profile = (*next.profiles[&id]).clone();
+    profile.name = name.into();
+    Arc::make_mut(&mut next.profiles).insert(id, Arc::new(profile));
+    next
+}
+
+#[test]
+fn an_edit_keeps_every_change_made_while_it_was_being_built() {
+    use ardia_state::store::EDITS_BEFORE_WAITING;
+    for overtaken in 1..=EDITS_BEFORE_WAITING {
+        let store = memory_store();
+        let window = open_window(&store);
+        let mut opened = Vec::new();
+        let mut tries = 0;
+        let made = store.edit(|state| {
+            tries += 1;
+            if tries <= overtaken {
+                opened.push(new_tab(&store, &window, &format!("https://n{tries}.test/")));
+            }
+            Some((renamed(state, "Edited"), tries))
+        });
+        assert_eq!(made, Some(overtaken + 1));
+        let now = store.snapshot();
+        assert_eq!(opened.len(), overtaken);
+        for tab in &opened {
+            assert!(now.tabs.contains_key(tab), "{tab} opened meanwhile is kept");
+        }
+        assert_eq!(
+            now.profiles[&ardia_state::ProfileId::default_profile()].name,
+            "Edited"
+        );
+    }
+}
+
+#[test]
+fn an_edit_that_changes_nothing_installs_nothing() {
+    let store = memory_store();
+    let window = open_window(&store);
+    let revision = store.revision();
+    assert_eq!(store.edit(|_| None::<(BrowserState, ())>), None);
+    assert_eq!(store.revision(), revision);
+    new_tab(&store, &window, "https://after.test/");
+    assert_eq!(
+        store.revision(),
+        revision + 1,
+        "the store isn't left locked"
     );
 }
 

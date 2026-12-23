@@ -35,19 +35,24 @@ pub fn section_header_with(
     description: Option<&'static str>,
     action: Option<AnyElement>,
 ) -> AnyElement {
+    use crate::primitives::list::{group_header_gap, group_header_title};
+    use crate::primitives::reveal_highlight::{RevealFit, reveal_highlight};
     let p = view.look.p;
-    let flashing = anchor.is_some_and(|id| view.flashing(id));
     let glow = anchor.map_or(0.0, |id| view.flash_glow(id));
-    crate::primitives::list::group_header(&p, title, description.map(Into::into))
+    let header = group_header_title(&p, title, description.map(Into::into))
         .when_some(anchor, |this, id| {
             this.debug_selector(move || format!("setting:{id}"))
         })
-        .rounded(px(crate::primitives::tokens::radius::card()))
-        .when(flashing, |this| {
-            this.bg(crate::settings::panes::search_flash(&p).opacity(glow))
-        })
-        .children(action)
-        .into_any_element()
+        .children(action);
+    group_header_gap(div().child(reveal_highlight(
+        header,
+        RevealFit::Around {
+            corner: crate::primitives::tokens::radius::card(),
+        },
+        glow,
+        &p,
+    )))
+    .into_any_element()
 }
 
 pub struct RowSpec {
@@ -112,13 +117,10 @@ impl RowSpec {
 
     pub fn render(self, view: &SettingsWindowView) -> AnyElement {
         let p = view.look.p;
-        let flashing = self.anchor.is_some_and(|id| view.flashing(id));
         let glow = self.anchor.map_or(0.0, |id| view.flash_glow(id));
         let selector = self.id.clone();
         let row = crate::primitives::list::Row::new(self.id, &p)
-            .when(flashing, |this| {
-                this.highlight(crate::settings::panes::search_flash(&p).opacity(glow))
-            })
+            .reveal(glow)
             .when_some(self.icon, |this, icon| this.icon(icon))
             .when_some(self.title, |this, title| this.title_element(title))
             .when_some(self.description, |this, text| this.description(text))
@@ -156,10 +158,26 @@ pub struct Choice {
     pub destructive: bool,
     pub verbatim: bool,
     pub icon: Option<crate::primitives::icons::Icon>,
+    pub swatch: Option<ardia_theme::RgbaColor>,
     pub msg: Msg,
 }
 
 impl Choice {
+    pub fn profile(
+        row: &crate::primitives::pop_up_menu::ProfileMenuRow<'_>,
+        checked: bool,
+        verb: &'static str,
+    ) -> Self {
+        let mut choice = Self::new(
+            row.title.to_owned(),
+            checked,
+            command(verb, row.id.as_str()),
+        )
+        .verbatim();
+        choice.swatch = Some(row.accent);
+        choice
+    }
+
     pub fn new(label: impl Into<SharedString>, checked: bool, msg: Msg) -> Choice {
         Choice {
             label: label.into(),
@@ -169,6 +187,7 @@ impl Choice {
             destructive: false,
             verbatim: false,
             icon: None,
+            swatch: None,
             msg,
         }
     }
@@ -210,11 +229,13 @@ pub fn menu_list(
             verbatim: item.verbatim,
             msgs: vec![item.msg],
             icon: item.icon,
+            swatch: item.swatch,
             separated: item.separator_before,
             state: ItemState {
                 disabled: !item.enabled,
                 destructive: item.destructive,
             },
+            ..Default::default()
         })
         .collect();
     fitted_menu(view, menu_id(id), width, items)
@@ -292,7 +313,7 @@ pub fn popup_styled(
                         items
                             .iter()
                             .map(|item| {
-                                let choice = if item.verbatim {
+                                let mut choice = if item.verbatim {
                                     crate::primitives::pop_up_menu::PopUpChoice::raw(
                                         item.label.clone(),
                                         item.checked,
@@ -305,6 +326,7 @@ pub fn popup_styled(
                                         vec![item.msg.clone()],
                                     )
                                 };
+                                choice.swatch = item.swatch;
                                 choice
                                     .separated(item.separator_before)
                                     .enabled(item.enabled)

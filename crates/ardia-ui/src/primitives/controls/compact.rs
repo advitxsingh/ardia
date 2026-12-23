@@ -1,10 +1,29 @@
 use crate::look::Palette;
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
-use ardia_theme::tokens::{DISABLED_OPACITY, TypeSize, icon_button, radius};
+use ardia_theme::tokens::{DISABLED_OPACITY, TypeSize, icon_button, radius, space};
 use gpui::{App, ClickEvent, Div, Stateful, Window, div, prelude::*};
 
 const CARD_SELECTED_TINT: f32 = 0x26 as f32 / 255.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CommandOptionLook {
+    pub fill: gpui::Hsla,
+    pub hover: gpui::Hsla,
+    pub inset: f32,
+    pub gap: f32,
+}
+
+impl CommandOptionLook {
+    pub fn of(p: &Palette) -> Self {
+        Self {
+            fill: p.command_selected,
+            hover: p.command_hover,
+            inset: space::L,
+            gap: space::ML,
+        }
+    }
+}
 
 pub(crate) fn inline_action(
     id: impl Into<gpui::ElementId>,
@@ -76,7 +95,7 @@ pub(crate) fn compact_action(
         .min_w(px(icon_button::L.box_size))
         .h(px(icon_button::M.box_size))
         .px(px(padding))
-        .rounded(px(radius::badge()))
+        .rounded(px(super::buttons::badge_corner(icon_button::M.box_size)))
         .flex()
         .items_center()
         .justify_center()
@@ -124,6 +143,80 @@ impl crate::primitives::list::ListRow {
     ) -> gpui::Stateful<gpui::Div> {
         let label = label.into();
         Self::option_surface(id, label.clone(), selected, fill, hover).child(label)
+    }
+
+    pub fn compact_option(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        selected: bool,
+        fill: gpui::Hsla,
+        hover: gpui::Hsla,
+        ink: gpui::Hsla,
+    ) -> Stateful<Div> {
+        Self::option(id, label, selected, fill, hover)
+            .px(px(space::M))
+            .text_color(ink)
+    }
+
+    pub fn compact_tab(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        selected: bool,
+        p: &Palette,
+    ) -> Stateful<Div> {
+        let label = label.into();
+        let ink = if selected { p.text } else { p.text_secondary };
+        let weight = if selected {
+            gpui::FontWeight::SEMIBOLD
+        } else {
+            gpui::FontWeight::NORMAL
+        };
+        Self::option_surface(id, label.clone(), selected, p.row_selected, p.row_hover)
+            .child(crate::primitives::steady_weight::steady_weight_label(
+                label,
+                weight,
+                gpui::FontWeight::SEMIBOLD,
+            ))
+            .px(px(space::M))
+            .text_color(ink)
+            .py(px(space::XS))
+            .rounded(px(ardia_theme::tokens::concentric(
+                radius::control(),
+                space::XXS,
+            )))
+            .text_size(px(TypeSize::Small.points()))
+            .cursor_pointer()
+    }
+
+    pub fn command_option_with(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        selected: bool,
+        look: CommandOptionLook,
+    ) -> Stateful<Div> {
+        let hover = if selected { look.fill } else { look.hover };
+        Self::option_surface(id, label, selected, look.fill, hover)
+            .rounded(px(radius::control()))
+            .px(px(look.inset))
+            .gap(px(look.gap))
+            .cursor_pointer()
+    }
+
+    pub fn highlight_surface(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        highlighted: bool,
+        follows_pointer: bool,
+        p: &Palette,
+        click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        let (hover, pressed) = (p.row_hover, p.row_selected);
+        Self::surface(id, label, radius::control(), click)
+            .px(px(space::ML))
+            .gap(px(space::M))
+            .when(highlighted, |row| row.bg(hover))
+            .when(follows_pointer, |row| row.hover(move |s| s.bg(hover)))
+            .active(move |s| s.bg(pressed))
     }
 
     pub(crate) fn option_surface(
@@ -197,20 +290,33 @@ impl super::PushButton {
         p: &Palette,
     ) -> Stateful<Div> {
         let hover = p.row_hover;
-        Self::choice(id, label, selected)
-            .rounded(px(radius::card()))
-            .border(px(if selected { 2.0 } else { 1.0 }))
-            .border_color(if selected {
-                p.form_accent
-            } else {
-                p.group_stroke
-            })
-            .bg(if selected {
-                p.form_accent.opacity(CARD_SELECTED_TINT)
-            } else {
-                p.group_box
-            })
+        Self::card_face(Self::choice(id, label, selected), selected, p)
             .when(!selected, |this| this.hover(move |style| style.bg(hover)))
+    }
+
+    pub(crate) fn card_face<E: Styled + ParentElement>(face: E, selected: bool, p: &Palette) -> E {
+        Self::choice_ring(face, selected, p).bg(Self::card_fill(selected, p))
+    }
+
+    pub(crate) fn card_fill(selected: bool, p: &Palette) -> gpui::Hsla {
+        if selected {
+            p.form_accent.opacity(CARD_SELECTED_TINT)
+        } else {
+            p.group_box
+        }
+    }
+
+    pub(crate) fn choice_ring<E: Styled + ParentElement>(
+        face: E,
+        selected: bool,
+        p: &Palette,
+    ) -> E {
+        let edge = if selected {
+            p.form_accent
+        } else {
+            p.group_stroke
+        };
+        super::selection_frame(face, selected, radius::card(), edge)
     }
 
     pub(crate) fn link(
@@ -225,6 +331,29 @@ impl super::PushButton {
             .cursor_pointer()
             .on_click(press)
             .child(label)
+    }
+
+    pub(crate) fn subtle_link(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        p: &Palette,
+        press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        Self::link(id, label, press)
+            .text_size(px(TypeSize::Small.points()))
+            .line_height(px(TypeSize::Small.line_height()))
+            .text_color(p.text_tertiary)
+    }
+
+    pub(crate) fn field_target(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        p: &Palette,
+    ) -> Stateful<Div> {
+        let hover = p.toolbar_hover;
+        Self::target(id, label)
+            .rounded(px(radius::field()))
+            .hover(move |style| style.bg(hover))
     }
 
     pub(crate) fn press_target(
@@ -260,7 +389,10 @@ impl super::TabControl {
         label: impl Into<gpui::SharedString>,
         selected: bool,
         height: f32,
+        hoverable: bool,
+        p: &Palette,
     ) -> Stateful<Div> {
+        let hover = p.row_hover;
         div()
             .id(id)
             .a11y_raw(crate::primitives::a11y::Role::Tab, label)
@@ -269,6 +401,9 @@ impl super::TabControl {
             .flex_none()
             .h(px(height))
             .rounded(px(ardia_theme::tokens::capsule(height)))
+            .when(hoverable && !selected, |this| {
+                this.hover(move |style| style.bg(hover))
+            })
     }
 }
 
@@ -322,6 +457,14 @@ impl super::Slider {
             .relative()
             .cursor_pointer()
     }
+    pub(crate) fn revealed_track(
+        id: gpui::SharedString,
+        label: &'static str,
+        value: String,
+        reveal: f32,
+    ) -> Stateful<Div> {
+        Self::custom_track(id, label, value).opacity(reveal)
+    }
     pub(crate) fn dial(
         id: gpui::SharedString,
         label: &'static str,
@@ -339,6 +482,23 @@ impl super::Slider {
     }
 }
 impl super::MenuRow {
+    pub(crate) fn droppable(
+        id: impl Into<gpui::ElementId>,
+        label: impl Into<gpui::SharedString>,
+        highlighted: bool,
+        drop_ring: bool,
+        disabled: bool,
+        p: &Palette,
+    ) -> Stateful<Div> {
+        let ring = p.accent;
+        Self::interactive(id, label, highlighted || drop_ring, disabled, p)
+            .px(px(ardia_theme::layout::panel::ROW_PADDING))
+            .when(drop_ring, |row| {
+                row.border(px(crate::primitives::tokens::border::DROP))
+                    .border_color(ring)
+            })
+    }
+
     pub(crate) fn interactive(
         id: impl Into<gpui::ElementId>,
         label: impl Into<gpui::SharedString>,
@@ -362,5 +522,40 @@ impl super::MenuRow {
                             .active(move |s| s.bg(pressed))
                     })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primitives::list::ListRow;
+
+    fn palette() -> Palette {
+        let state = crate::mock::fresh_state();
+        crate::look::Look::new(&state, "missing", gpui::WindowAppearance::Dark).p
+    }
+
+    #[test]
+    fn a_command_option_takes_its_look_fill_and_insets() {
+        let p = palette();
+        let stock = CommandOptionLook::of(&p);
+        assert_eq!(
+            (stock.fill, stock.hover, stock.inset, stock.gap),
+            (p.command_selected, p.command_hover, space::L, space::ML)
+        );
+        let look = CommandOptionLook {
+            fill: p.accent,
+            inset: 13.0,
+            gap: 11.0,
+            ..stock
+        };
+        let mut selected = ListRow::command_option_with("row", "Row", true, look);
+        let style = selected.style();
+        assert_eq!(style.background, Some(p.accent.into()));
+        assert_eq!(style.padding.left, Some(px(13.0).into()));
+        assert_eq!(style.padding.right, Some(px(13.0).into()));
+        assert_eq!(style.gap.width, Some(px(11.0).into()));
+        let mut resting = ListRow::command_option_with("row", "Row", false, look);
+        assert_eq!(resting.style().background, None);
     }
 }

@@ -1,9 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_state::TabId;
-use gpui::{AnyElement, Bounds, IntoElement, Pixels, Point, Styled, canvas};
+use ardia_state::windows::Popover;
+use gpui::{AnyElement, Bounds, IntoElement, Pixels, Point, Styled, Window, canvas};
 
 use crate::msg::MenuTarget;
 use crate::window::chrome::Chrome;
@@ -35,7 +37,7 @@ impl Holders {
     }
 }
 
-pub const PEEK_ARRIVAL_MS: u64 = 400;
+pub const PEEK_ARRIVAL: Duration = crate::primitives::tokens::duration::LONG;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Slides {
@@ -48,9 +50,9 @@ impl Slides {
     pub fn sliding(&self, now: Instant) -> bool {
         self.dock_until.is_some_and(|until| now < until)
             || self.peek_leaving_until.is_some_and(|until| now < until)
-            || self.peek_arrived_at.is_some_and(|at| {
-                now.saturating_duration_since(at) < Duration::from_millis(PEEK_ARRIVAL_MS)
-            })
+            || self
+                .peek_arrived_at
+                .is_some_and(|at| now.saturating_duration_since(at) < PEEK_ARRIVAL)
     }
 }
 
@@ -59,8 +61,130 @@ struct FieldBounds {
     sidebar: Option<Bounds<Pixels>>,
     sidebar_actions: Option<Bounds<Pixels>>,
     toolbar: HashMap<TabId, Bounds<Pixels>>,
-    site_toolbar: Option<Bounds<Pixels>>,
+    single_site_toolbar: Option<(TabId, Bounds<Pixels>)>,
     site_sidebar: Option<Bounds<Pixels>>,
+    toolbar_triggers: HashMap<(TabId, &'static str), MeasuredTrigger>,
+}
+
+#[derive(Clone, Debug)]
+struct MeasuredTrigger {
+    bounds: Bounds<Pixels>,
+    rendered: Weak<Cell<Option<Bounds<Pixels>>>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ToolbarPopoverAnchor {
+    pub trigger: &'static str,
+    pub fallback: Bounds<Pixels>,
+}
+
+impl ToolbarPopoverAnchor {
+    pub fn bounds(self, window: &str, tab: &TabId) -> Bounds<Pixels> {
+        FIELD_BOUNDS
+            .with(|map| {
+                let map = map.borrow();
+                let triggers = &map.get(window)?.toolbar_triggers;
+                let original = triggers.get(&(tab.clone(), self.trigger));
+                original
+                    .filter(|trigger| trigger.rendered.strong_count() > 0)
+                    .or_else(|| {
+                        [
+                            "toolbar-pane-split",
+                            "pane-handle-split",
+                            "toolbar-navigation",
+                        ]
+                        .into_iter()
+                        .filter_map(|id| triggers.get(&(tab.clone(), id)))
+                        .find(|trigger| trigger.rendered.strong_count() > 0)
+                    })
+                    .or(original)
+                    .map(|trigger| trigger.bounds)
+            })
+            .unwrap_or(self.fallback)
+    }
+}
+
+pub fn other_toolbar_popover_bounds(window: &str, active: &TabId) -> Vec<Bounds<Pixels>> {
+    FIELD_BOUNDS.with(|map| {
+        let map = map.borrow();
+        let Some(fields) = map.get(window) else {
+            return Vec::new();
+        };
+        fields
+            .toolbar_triggers
+            .iter()
+            .filter(|((tab, id), _)| {
+                tab != active
+                    && matches!(
+                        *id,
+                        "url-site-controls"
+                            | "url-capture"
+                            | "url-lock"
+                            | "toolbar-pane-split"
+                            | "pane-handle-split"
+                            | "toolbar-navigation"
+                    )
+            })
+            .filter_map(|(_, trigger)| {
+                (trigger.rendered.strong_count() > 0).then_some(trigger.bounds)
+            })
+            .collect()
+    })
+}
+
+#[derive(Clone)]
+pub(crate) struct ToolbarPopoverTrigger {
+    window: String,
+    tab: TabId,
+    id: &'static str,
+    bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    tracks_open_popover: bool,
+}
+
+impl ToolbarPopoverTrigger {
+    pub(crate) fn new(c: &Chrome, tab: &TabId, id: &'static str) -> Self {
+        Self {
+            window: c.window.id.as_str().to_owned(),
+            tab: tab.clone(),
+            id,
+            bounds: Rc::new(Cell::new(None)),
+            tracks_open_popover: matches!(
+                c.window.chrome.popover,
+                Some(Popover::SiteControls | Popover::BlockedPopups | Popover::Zoom)
+            ),
+        }
+    }
+
+    pub(crate) fn measure(&self, bounds: Bounds<Pixels>, window: &Window) {
+        let changed = FIELD_BOUNDS.with(|map| {
+            let mut map = map.borrow_mut();
+            let triggers = &mut map.entry(self.window.clone()).or_default().toolbar_triggers;
+            triggers
+                .insert(
+                    (self.tab.clone(), self.id),
+                    MeasuredTrigger {
+                        bounds,
+                        rendered: Rc::downgrade(&self.bounds),
+                    },
+                )
+                .map(|previous| previous.bounds)
+                != Some(bounds)
+        });
+        self.bounds.set(Some(bounds));
+        if changed && self.tracks_open_popover {
+            window.request_animation_frame();
+        }
+    }
+
+    pub(crate) fn anchor(&self, point: Point<Pixels>) -> ToolbarPopoverAnchor {
+        ToolbarPopoverAnchor {
+            trigger: self.id,
+            fallback: self
+                .bounds
+                .get()
+                .unwrap_or_else(|| Bounds::new(point, gpui::Size::default())),
+        }
+    }
 }
 
 crate::window::forget::window_state! {
@@ -124,6 +248,7 @@ pub fn clear_toolbar_field(window: &str) {
     FIELD_BOUNDS.with(|map| {
         if let Some(entry) = map.borrow_mut().get_mut(window) {
             entry.toolbar.clear();
+            entry.single_site_toolbar = None;
         }
     });
 }
@@ -136,33 +261,58 @@ pub fn retain_toolbar_fields(window: &str, keep: impl Fn(&TabId) -> bool) {
     });
 }
 
-pub fn record_site_button(window: &str, in_sidebar: bool, bounds: Bounds<Pixels>) {
+pub fn retain_toolbar_popover_triggers(window: &str, keep: impl Fn(&TabId) -> bool) {
     FIELD_BOUNDS.with(|map| {
-        let mut map = map.borrow_mut();
-        let entry = map.entry(window.to_owned()).or_default();
-        if in_sidebar {
-            entry.site_sidebar = Some(bounds);
-        } else {
-            entry.site_toolbar = Some(bounds);
+        if let Some(entry) = map.borrow_mut().get_mut(window) {
+            entry.toolbar_triggers.retain(|(tab, _), _| keep(tab));
         }
     });
 }
 
-pub fn site_button_bounds(window: &str, in_sidebar: bool) -> Option<Bounds<Pixels>> {
+fn record_sidebar_site_button(window: &str, bounds: Bounds<Pixels>) {
     FIELD_BOUNDS.with(|map| {
-        map.borrow().get(window).and_then(|entry| {
-            if in_sidebar {
-                entry.site_sidebar
-            } else {
-                entry.site_toolbar
-            }
-        })
+        let mut map = map.borrow_mut();
+        let entry = map.entry(window.to_owned()).or_default();
+        entry.site_sidebar = Some(bounds);
+    });
+}
+
+pub fn sidebar_site_button_bounds(window: &str) -> Option<Bounds<Pixels>> {
+    FIELD_BOUNDS.with(|map| {
+        map.borrow()
+            .get(window)
+            .and_then(|entry| entry.site_sidebar)
     })
 }
 
-pub fn site_button_probe(window: String, in_sidebar: bool) -> AnyElement {
+pub fn sidebar_site_button_probe(window: String) -> AnyElement {
     canvas(
-        move |bounds, _, _| record_site_button(&window, in_sidebar, bounds),
+        move |bounds, _, _| record_sidebar_site_button(&window, bounds),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+pub fn single_site_button_bounds(window: &str, tab: &TabId) -> Option<Bounds<Pixels>> {
+    FIELD_BOUNDS.with(|map| {
+        let map = map.borrow();
+        let (owner, bounds) = map.get(window)?.single_site_toolbar.as_ref()?;
+        (owner == tab).then_some(*bounds)
+    })
+}
+
+pub fn single_site_button_probe(window: String, tab: TabId) -> AnyElement {
+    canvas(
+        move |bounds, _, _| {
+            FIELD_BOUNDS.with(|map| {
+                map.borrow_mut()
+                    .entry(window.clone())
+                    .or_default()
+                    .single_site_toolbar = Some((tab.clone(), bounds));
+            });
+        },
         |_, _, _, _| {},
     )
     .absolute()
@@ -188,11 +338,11 @@ pub fn pointer_in_sidebar_field_actions(window: &str, point: Point<Pixels>) -> b
     })
 }
 
-pub fn pointer_in_toolbar_field(window: &str, point: Point<Pixels>) -> bool {
+pub fn toolbar_field_bounds(window: &str, tab: &TabId) -> Option<Bounds<Pixels>> {
     FIELD_BOUNDS.with(|map| {
         map.borrow()
             .get(window)
-            .is_some_and(|entry| entry.toolbar.values().any(|bounds| bounds.contains(&point)))
+            .and_then(|entry| entry.toolbar.get(tab).copied())
     })
 }
 
@@ -237,9 +387,13 @@ pub fn address_field_buttons_held(c: &Chrome) -> bool {
         _ => false,
     };
     let menu_held = match &c.ui.menu {
-        Some((MenuTarget::Extensions | MenuTarget::Extension(_) | MenuTarget::CastRoutes, _)) => {
-            sidebar
-        }
+        Some((
+            MenuTarget::Extensions
+            | MenuTarget::ToolbarExtensions(..)
+            | MenuTarget::Extension(_)
+            | MenuTarget::CastRoutes,
+            _,
+        )) => sidebar,
         _ => false,
     };
     let sidebar_overlay = sidebar && c.host.extension_popup(&c.window.id).is_some();
@@ -252,6 +406,12 @@ pub fn address_field_held(c: &Chrome) -> bool {
 
 pub fn address_field_hovered(c: &Chrome) -> bool {
     c.ui.url_hover || address_field_held(c)
+}
+
+pub fn split_address_field_hovered(c: &Chrome, tab: &TabId) -> bool {
+    c.ui.toolbar_url_hover.as_ref() == Some(tab)
+        || (c.is_active(tab) && address_field_buttons_held(c))
+        || matches!(&c.ui.menu, Some((MenuTarget::UrlBar(owner, _), _)) if owner == tab)
 }
 
 pub fn address_field_buttons_hovered(c: &Chrome) -> bool {
@@ -375,6 +535,19 @@ pub fn sidebar_sliding(window: &str) -> bool {
     })
 }
 
+pub fn dock_slides_left() -> Option<Duration> {
+    let now = crate::sidebar::motion_clock::now();
+    SLIDES.with(|slides| {
+        slides
+            .borrow()
+            .values()
+            .filter_map(|slides| slides.dock_until)
+            .map(|until| until.saturating_duration_since(now))
+            .filter(|left| !left.is_zero())
+            .max()
+    })
+}
+
 pub fn hover_held(window: &str) -> bool {
     native_menu_shown() || HELD.with(|h| h.borrow().get(window).copied().unwrap_or(false))
 }
@@ -426,6 +599,23 @@ mod tests {
         ] {
             assert!(holders.hold_hover());
         }
+    }
+
+    #[test]
+    fn the_menu_bar_knows_how_long_the_dock_still_slides() {
+        use crate::window::motion::Motion;
+        let _clock = crate::tests::support::SteppedClock::start();
+        let start = crate::sidebar::motion_clock::now();
+        let peek = Motion::rest(0.0);
+        let mut dock = Motion::rest(1.0);
+        dock.go_spring(0.0, ardia_theme::motion::Spring::SIDEBAR_DOCK, start);
+        note_slides("w-menu-slide-test", &dock, &peek, start);
+        let left = dock_slides_left().expect("the dock is sliding");
+        let end = dock.ends_at().expect("a spring ends");
+        assert_eq!(left, end.duration_since(start));
+        crate::sidebar::motion_clock::advance(left);
+        assert_eq!(dock_slides_left(), None);
+        crate::window::forget::forget_registered("w-menu-slide-test");
     }
 
     #[test]

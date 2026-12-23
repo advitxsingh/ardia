@@ -45,7 +45,7 @@ fn away(browser: &Browser, cx: &mut TestAppContext) -> TabId {
 fn pop(browser: &Browser, cx: &mut TestAppContext, tab: &TabId, prefix: &str) -> TabId {
     let before = browser.state();
     assert_eq!(before.tabs[tab].url, CURRENT);
-    let primary = if cfg!(target_os = "macos") {
+    let primary = if cx.read(crate::platform::current).is_mac() {
         Modifiers::command()
     } else {
         Modifiers::control()
@@ -195,4 +195,44 @@ fn a_pinned_row_in_the_dock_still_toggles_selection(cx: &mut TestAppContext) {
             .contains(&tab)
     );
     assert_eq!(state.tabs[&tab].url, CURRENT);
+}
+
+#[gpui::test]
+fn a_gmail_tile_pops_out_an_open_email_or_another_folder(cx: &mut TestAppContext) {
+    let inbox = "https://mail.google.com/mail/u/0/#inbox";
+    for elsewhere in [
+        "https://mail.google.com/mail/u/0/#inbox/FMfcgzQZTabcdef",
+        "https://mail.google.com/mail/u/0/#sent",
+    ] {
+        let browser = Browser::open(cx);
+        let tab = browser.new_tab(cx, inbox);
+        browser.set_pin(cx, &tab, Some(TabPin::TILE));
+        browser.update_page(
+            cx,
+            &tab,
+            PageUpdate {
+                url: Some(elsewhere.into()),
+                can_go_back: Some(true),
+                ..PageUpdate::default()
+            },
+        );
+        browser.settle_rows(cx);
+        let before = browser.state();
+        browser.click_with(
+            cx,
+            tab_selector("tile", &tab),
+            crate::keybindings::primary_modifiers(),
+        );
+        let state = browser.state();
+        assert_eq!(state.tabs.len(), before.tabs.len() + 1, "{elsewhere}");
+        assert_eq!(state.tabs[&tab].url, elsewhere);
+        assert!(!state.tabs[&tab].is_pinned(), "{elsewhere}");
+        assert!(
+            state
+                .tabs
+                .values()
+                .any(|t| t.pin == Some(TabPin::TILE) && t.url == inbox),
+            "{elsewhere}"
+        );
+    }
 }

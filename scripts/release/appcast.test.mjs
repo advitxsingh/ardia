@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
@@ -46,7 +46,7 @@ function feed(items) {
 }
 
 function scratch(prefix) {
-  return mkdtempSync(join(tmpdir(), `ac-appcast-${prefix}-`));
+  return testFolder(`ac-appcast-${prefix}-`);
 }
 
 function py(...args) {
@@ -232,12 +232,12 @@ done
 echo "$url" >> "$STUB_LOG/curl.log"
 echo "$max" >> "$STUB_LOG/curl-max-time.log"
 if [ -n "\${STUB_CURL_STALL:-}" ]; then
-  if [ -f "$STUB_LOG/curl-failed-once" ]; then
+  if [ -f "\${out%/*}/curl-failed-once" ]; then
     wait_for="$(awk -v s="$STUB_CURL_STALL" -v m="$max" 'BEGIN { print (s + 0 < m + 0) ? s : m }')"
-    sleep "$wait_for"
+    staging="\${out%/*}" sleep "$wait_for"
     exit 28
   fi
-  touch "$STUB_LOG/curl-failed-once"
+  touch "\${out%/*}/curl-failed-once"
   exit 22
 fi
 source="$CURL_FIXTURES/\${url##*/}"
@@ -246,7 +246,6 @@ cp "$source" "$out"
 `;
 
 const stubBinaryDelta = `#!/usr/bin/env bash
-now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
 command="$1"
 shift
 case "$command" in
@@ -261,11 +260,26 @@ case "$command" in
       esac
     done
     name="\${3##*/}"
-    echo "start $name $(now) $format $compression" >> "$STUB_LOG/binarydelta.log"
-    sleep "\${STUB_DELTA_SECONDS:-0}"
+    echo "start $name $format $compression" >> "$STUB_LOG/binarydelta.log"
+    if [ -n "\${STUB_DELTA_BARRIER_COUNT:-}" ]; then
+      : > "$STUB_LOG/arrived.$$" || exit 1
+      while true; do
+        [ ! -f "$STUB_LOG/barrier-failed" ] || exit 1
+        arrivals=("$STUB_LOG"/arrived.*)
+        (( \${#arrivals[@]} >= STUB_DELTA_BARRIER_COUNT )) && break
+        if (( SECONDS >= 10 )); then
+          : > "$STUB_LOG/barrier-failed"
+          echo "stub: delta barrier timed out (\${#arrivals[@]}/$STUB_DELTA_BARRIER_COUNT arrived)" >&2
+          exit 1
+        fi
+        sleep 0.02
+      done
+    elif [ -n "\${STUB_DELTA_SECONDS:-}" ]; then
+      sleep "$STUB_DELTA_SECONDS"
+    fi
     [ "\${STUB_DELTA_FAIL:-}" != "$name" ] || { echo "stub: no delta" >&2; exit 1; }
     printf 'delta from %s' "$1" > "$3"
-    echo "end $name $(now)" >> "$STUB_LOG/binarydelta.log"
+    echo "end $name" >> "$STUB_LOG/binarydelta.log"
     ;;
   apply)
     mkdir -p "$2"
@@ -559,19 +573,30 @@ test("appcast.sh: the fetch budgets are whole decimal seconds, a download needs 
 test("appcast.sh: a retry gets only what's left of the budget, so stalls can't overrun it", () => {
   const live = lengthsMatch(published);
   const h = harness({ version: "0.3.1", build: 25, base: feed(live), fixtures: servedZips(live) });
+  const clock = join(h.log, "clock.sh");
+  writeFileSync(clock, `
+perl() {
+  if [ -n "\${staging:-}" ] && [ -f "$staging/ms" ]; then cat "$staging/ms"; else echo 0; fi
+}
+sleep() {
+  awk -v now="$(perl)" -v delay="$1" 'BEGIN { printf "%.0f", now + delay * 1000 }' > "$staging/ms"
+}
+`);
   const started = Date.now();
   const { status, out } = h.run({
+    BASH_ENV: clock,
     APPCAST_TEST_FRACTIONAL_SECONDS: "1",
     APPCAST_DELTA_FETCH_SECONDS: "0.80",
     APPCAST_DELTA_FETCH_MIN_SECONDS: "0.50",
     APPCAST_DELTA_FETCH_PAUSE_SECONDS: "0.05",
-    STUB_CURL_STALL: "0.25",
+    STUB_CURL_STALL: "0.26",
   });
   const seconds = (Date.now() - started) / 1000;
   assert.equal(status, 0, out);
   assert.ok(seconds < 10, `took ${seconds} s`);
   const limits = readFileSync(join(h.log, "curl-max-time.log"), "utf8").trim().split("\n").map(Number);
   assert.ok(limits.length >= 2 && limits.length <= 4, `each attempt starts only with 0.50 s or more left: ${limits}`);
+  assert.deepEqual(limits.toSorted(), [0.75, 0.75, 0.80, 0.80]);
   assert.ok(limits.every((limit) => limit >= 0.50 && limit <= 0.80), `every attempt stays within the remaining budget: ${limits}`);
   assert.ok(Math.min(...limits) <= Math.max(...limits) - 0.04, `a retry gets only what's left: ${limits}`);
   assert.match(out, /warning: out of time for earlier zips/);
@@ -635,21 +660,23 @@ function deltaHarness(kinds, { newKind = "gpui", binaryDelta = true, version = "
 
 function deltaRuns(h) {
   const runs = {};
-  for (const line of readFileSync(join(h.log, "binarydelta.log"), "utf8").trim().split("\n")) {
-    const [event, name, time, format, compression] = line.split(" ");
-    runs[name] = { ...runs[name], [event]: Number(time), ...(format ? { format } : {}), ...(compression ? { compression } : {}) };
+  const lines = readFileSync(join(h.log, "binarydelta.log"), "utf8").trim().split("\n");
+  for (const [index, line] of lines.entries()) {
+    const [event, name, format, compression] = line.split(" ");
+    runs[name] = { ...runs[name], [event]: index, ...(format ? { format } : {}), ...(compression ? { compression } : {}) };
   }
   return runs;
 }
 
 test("appcast.sh: the deltas build side by side, each reported, and generate_appcast only signs them", () => {
   const h = deltaHarness([{}, {}, {}]);
-  const { status, out } = h.run({ APPCAST_DELTAS: "3", APPCAST_DELTA_JOBS: "3", STUB_DELTA_SECONDS: "0.25" });
+  const { status, out } = h.run({ APPCAST_DELTAS: "3", APPCAST_DELTA_JOBS: "3", STUB_DELTA_BARRIER_COUNT: "3" });
   assert.equal(status, 0, out);
+  assert.doesNotMatch(out, /delta barrier timed out/);
   assert.match(out, /3 delta\(s\) from build\(s\) 24 23 22, 3 at a time/);
   for (const from of [24, 23, 22]) {
     assert.match(out, new RegExp(`delta from build ${from}: started, Sparkle delta format 4`));
-    assert.match(out, new RegExp(`delta from build ${from}: 0 MB, \\d+% of the zip, in 0m0[0-9]s`));
+    assert.match(out, new RegExp(`delta from build ${from}: 0 MB, \\d+% of the zip, in \\d+m[0-5]\\ds`));
   }
   const runs = Object.values(deltaRuns(h));
   assert.equal(runs.length, 3);
@@ -666,7 +693,8 @@ test("appcast.sh: APPCAST_DELTA_JOBS=1 builds the deltas one after another", () 
   const { status, out } = h.run({ APPCAST_DELTAS: "2", APPCAST_DELTA_JOBS: "1", STUB_DELTA_SECONDS: "0.1" });
   assert.equal(status, 0, out);
   const runs = Object.values(deltaRuns(h)).sort((a, b) => a.start - b.start);
-  assert.ok(runs[1].start >= runs[0].end, JSON.stringify(runs));
+  assert.equal(runs.length, 2);
+  assert.ok(runs[1].start > runs[0].end, JSON.stringify(runs));
   assert.notEqual(h.run({ APPCAST_DELTA_JOBS: "0" }).status, 0);
 });
 

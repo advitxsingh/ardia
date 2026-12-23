@@ -16,7 +16,7 @@ fn peeking_sidebar(cx: &mut TestAppContext) -> (Browser, Vec<TabId>) {
 fn reveal_floating_sidebar(browser: &Browser, cx: &mut TestAppContext) {
     browser.settle_rows(cx);
     browser.keys(cx, "cmd-s");
-    browser.update(cx, |view, _, _| view.dock.snap(0.0));
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
     browser.update(cx, |view, window, cx| {
         view.handle(Msg::EdgeHover(true), window, cx);
@@ -125,6 +125,23 @@ fn once_the_floating_sidebar_closes_mid_drag_its_old_band_is_page_again(cx: &mut
         crate::sidebar::drag::PageHover::Target,
         "with the sidebar gone, its old band is page again and offers a split ({page_hover:?})"
     );
+    let outside = point(px(-80.), band.y);
+    visual.simulate_mouse_move(outside, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let state = browser.state();
+    assert_eq!(state.windows.len(), 2);
+    let other = state
+        .window_order
+        .iter()
+        .find(|id| **id != browser.window)
+        .unwrap();
+    assert_eq!(
+        state.window(other.as_str()).unwrap().tab_ids,
+        [tabs[0].clone()]
+    );
+    assert!(!crate::sidebar::strip_drag::has_cross_for(&browser.window));
 }
 
 #[gpui::test]

@@ -6,7 +6,7 @@ use ardia_state::store::Update;
 use ardia_state::{BrowserState, BrowserStore, Interest, Subscription, TabId, Topics, WindowId};
 use futures::channel::mpsc;
 use futures::{Stream, StreamExt as _};
-use gpui::{Context, Task, Window};
+use gpui::{AsyncWindowContext, Context, Task, WeakEntity, Window};
 use parking_lot::Mutex;
 
 #[cfg(test)]
@@ -19,6 +19,22 @@ pub(crate) fn utility_snapshot(store: &BrowserStore) -> Arc<BrowserState> {
     state.typed_redirects = Arc::default();
     state.downloads = Arc::default();
     snapshot
+}
+
+pub(crate) fn deliver<V: 'static>(
+    view: &WeakEntity<V>,
+    cx: &mut AsyncWindowContext,
+    missed_one: &mut bool,
+    update: impl FnOnce(&mut V, &mut Window, &mut Context<V>),
+) -> bool {
+    let told = cx.update(|window, cx| view.update(cx, |view, cx| update(view, window, cx)).is_ok());
+    told.unwrap_or_else(|problem| {
+        let open = view.upgrade().is_some();
+        if open && !std::mem::replace(missed_one, true) {
+            log::warn!("an open window missed a change: {problem:#}");
+        }
+        open
+    })
 }
 
 pub struct StoreLink {
@@ -41,14 +57,14 @@ impl StoreLink {
         });
         let _ = first.unbounded_send(Topics::ALL);
         let task = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(mut topics) = receiver.next().await {
                 while let Ok(more) = receiver.try_recv() {
                     topics = topics | more;
                 }
-                if view
-                    .update_in(cx, |view, window, cx| on_change(view, topics, window, cx))
-                    .is_err()
-                {
+                if !deliver(&view, cx, &mut missed_one, |view, window, cx| {
+                    on_change(view, topics, window, cx)
+                }) {
                     break;
                 }
             }
@@ -177,14 +193,18 @@ impl ChangeSender {
     }
 }
 
-fn scoped_changes(
+fn scoped_changes_after(
     store: &BrowserStore,
     interest: Interest,
+    applied_revision: Option<u64>,
 ) -> (Subscription, impl Stream<Item = StoreChange> + use<>) {
     let (sender, changes) = ChangeSender::channel();
     let listener = sender.clone();
     let subscription = store.subscribe(interest, move |update| listener.send(update));
     let (revision, state) = store.current();
+    if applied_revision.is_some_and(|applied| revision <= applied) {
+        return (subscription, changes);
+    }
     sender.send(&Update {
         revision,
         state,
@@ -205,13 +225,42 @@ impl StoreLink {
         cx: &mut Context<V>,
         on_change: fn(&mut V, StoreChange, &mut Window, &mut Context<V>),
     ) -> Self {
-        let (subscription, mut receiver) = scoped_changes(store, interest);
+        Self::scoped_after(store, interest, None, window, cx, on_change)
+    }
+
+    pub fn scoped_from_revision<V: 'static>(
+        store: &BrowserStore,
+        interest: Interest,
+        applied_revision: u64,
+        window: &Window,
+        cx: &mut Context<V>,
+        on_change: fn(&mut V, StoreChange, &mut Window, &mut Context<V>),
+    ) -> Self {
+        Self::scoped_after(
+            store,
+            interest,
+            Some(applied_revision),
+            window,
+            cx,
+            on_change,
+        )
+    }
+
+    fn scoped_after<V: 'static>(
+        store: &BrowserStore,
+        interest: Interest,
+        applied_revision: Option<u64>,
+        window: &Window,
+        cx: &mut Context<V>,
+        on_change: fn(&mut V, StoreChange, &mut Window, &mut Context<V>),
+    ) -> Self {
+        let (subscription, mut receiver) = scoped_changes_after(store, interest, applied_revision);
         let task = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(change) = receiver.next().await {
-                if view
-                    .update_in(cx, |view, window, cx| on_change(view, change, window, cx))
-                    .is_err()
-                {
+                if !deliver(&view, cx, &mut missed_one, |view, window, cx| {
+                    on_change(view, change, window, cx)
+                }) {
                     break;
                 }
             }

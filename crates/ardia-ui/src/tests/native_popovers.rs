@@ -47,6 +47,14 @@ fn site_controls_open_as_a_native_popover(cx: &mut TestAppContext) {
     assert_eq!(all.len(), 1);
     let panel = &all[0];
     assert_eq!(panel["kind"], "site");
+    let style = &panel["style"];
+    assert_eq!(style["width"], crate::site::parts::SITE_PANEL_WIDTH);
+    assert_eq!(
+        style["controlRadius"],
+        ardia_theme::tokens::radius::control()
+    );
+    assert_eq!(style["rowRadius"], ardia_theme::layout::panel::row_radius());
+    assert_ne!(style["tileFill"], style["tileHover"]);
     assert!(
         panel["body"]["actions"]
             .as_array()
@@ -119,6 +127,17 @@ fn downloads_open_as_a_native_popover(cx: &mut TestAppContext) {
     let all = shown(&browser);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0]["kind"], "downloads");
+    let style = &all[0]["style"];
+    assert_eq!(style["buttonSide"], crate::popovers::downloads::ROW_BUTTON);
+    assert_eq!(
+        style["buttonRadius"],
+        crate::popovers::downloads::action_radius()
+    );
+    assert_eq!(style["downloadHeight"], crate::popovers::downloads::ROW);
+    assert_eq!(
+        style["footerRadius"],
+        ardia_theme::layout::panel::footer_radius()
+    );
     assert_eq!(all[0]["body"]["all"], "downloads-all");
     assert_eq!(browser.bounds(cx, "downloads-popover"), None);
     browser
@@ -127,6 +146,77 @@ fn downloads_open_as_a_native_popover(cx: &mut TestAppContext) {
     cx.run_until_parked();
     browser.redraw(cx);
     assert_eq!(popover(&browser), None);
+}
+
+#[gpui::test]
+fn each_open_popover_has_one_renderer_across_every_host_transition(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for (kind, selector) in [
+        (Popover::Downloads, "downloads-popover"),
+        (Popover::SiteControls, "site-controls"),
+    ] {
+        let browser = Browser::open(cx);
+        browser.new_tab(cx, "https://example.com/");
+        browser.set_popover(cx, Some(kind.clone()));
+        browser.redraw(cx);
+        for (before, after) in [(false, false), (false, true), (true, true), (true, false)] {
+            crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
+            browser.redraw(cx);
+            let opened = shown(&browser).len();
+            let closed = closes(&browser);
+            browser.host.set_native_popovers(after);
+            browser.redraw(cx);
+            assert_eq!(popover(&browser).as_ref(), Some(&kind));
+            assert_eq!(
+                shown(&browser).len() - opened,
+                usize::from(!before && after)
+            );
+            assert_eq!(closes(&browser) - closed, usize::from(before && !after));
+            assert_eq!(browser.bounds(cx, selector).is_some(), !after, "{kind:?}");
+            if kind == Popover::Downloads {
+                let opacity = browser.update(cx, |view, _, _| {
+                    view.downloads_motion
+                        .appear(crate::sidebar::motion_clock::now())
+                });
+                assert_eq!(opacity, if after { 0.0 } else { 1.0 });
+            }
+        }
+        browser.set_popover(cx, None);
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, selector).is_some());
+        crate::sidebar::motion_clock::advance(super::support::CLICK_REACH);
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, selector).is_none());
+    }
+}
+
+#[gpui::test]
+fn downloads_wait_for_their_owner_while_little_ardia_is_key(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.host.set_native_popovers(true);
+    let little = browser
+        .host
+        .open_window(
+            ardia_state::windows::WindowKind::LittleArdia,
+            Some("https://example.com/"),
+        )
+        .expect("Little Ardia");
+    browser.visual(cx).deactivate_window();
+    browser.act(cx, ardia_state::Action::FocusWindow { window: little });
+    browser.set_popover(cx, Some(Popover::Downloads));
+    browser.redraw(cx);
+    assert!(shown(&browser).is_empty());
+    assert_eq!(popover(&browser), Some(Popover::Downloads));
+
+    browser.update(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    browser.redraw(cx);
+    assert_eq!(shown(&browser).len(), 1);
+    browser.visual(cx).deactivate_window();
+    cx.run_until_parked();
+    browser.redraw(cx);
+    assert_eq!(closes(&browser), 0);
+    assert_eq!(shown(&browser).len(), 1);
 }
 
 #[gpui::test]
@@ -271,6 +361,7 @@ fn the_native_downloads_popover_opens_without_waiting_for_the_disk_and_updates_w
     std::fs::create_dir_all(&dir).expect("dir");
     let path = dir.join("report.pdf");
     std::fs::write(&path, b"x").expect("the file");
+    let identity = ardia_state::downloads::FileIdentity::of(path.to_str().unwrap()).unwrap();
     let browser = Browser::open(cx);
     browser.host.set_native_popovers(true);
     browser.upsert_download(
@@ -281,6 +372,7 @@ fn the_native_downloads_popover_opens_without_waiting_for_the_disk_and_updates_w
             filename: "report.pdf".into(),
             path: path.to_string_lossy().into_owned(),
             state: ardia_state::downloads::DownloadState::Finished,
+            failure_reason: None,
             paused: false,
             dangerous: None,
             received: 10.0,
@@ -291,7 +383,8 @@ fn the_native_downloads_popover_opens_without_waiting_for_the_disk_and_updates_w
             off_the_record: None,
             staging: None,
             start_time: Some(1_000.0),
-            file: None,
+            file: Some(identity),
+            tab: None,
             extra: Default::default(),
         },
     );
@@ -301,6 +394,11 @@ fn the_native_downloads_popover_opens_without_waiting_for_the_disk_and_updates_w
     browser.redraw(cx);
     let opened = shown(&browser);
     assert_eq!(opened.len(), 1);
+    assert_eq!(
+        opened[0]["body"]["items"][0]["identity"],
+        serde_json::to_string(&identity).unwrap(),
+        "the native drag must recheck the file recorded at download time"
+    );
     assert_eq!(
         popover_rows(&opened[0]),
         [("report".to_owned(), true)],

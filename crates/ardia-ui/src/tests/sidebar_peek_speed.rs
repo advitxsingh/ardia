@@ -6,7 +6,7 @@ use gpui::TestAppContext;
 
 use super::support::{Browser, SteppedClock};
 use crate::msg::Msg;
-use crate::sidebar::edge_peek::PEEK_CLOSE_DELAY;
+use crate::sidebar::edge_peek::PEEK_CLOSE_DEBOUNCE;
 use crate::sidebar::motion_clock;
 use crate::window::motion::PEEK_IN;
 
@@ -47,7 +47,7 @@ fn wait_for_hide(browser: &Browser, cx: &mut TestAppContext) -> Duration {
     let mut waited = Duration::ZERO;
     while peek(browser, cx).1 > 0.5 {
         assert!(
-            waited < PEEK_CLOSE_DELAY * 2,
+            waited < PEEK_CLOSE_DEBOUNCE * 2,
             "the peek never starts hiding"
         );
         tick(cx);
@@ -60,13 +60,81 @@ fn hidden_arc_sidebar(cx: &mut TestAppContext) -> Browser {
     let browser = Browser::open(cx);
     browser.patch(cx, SettingsPatch::new().set("addressBar", "sidebar"));
     browser.keys(cx, "cmd-s");
-    browser.update(cx, |view, _, _| view.dock.snap(0.0));
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
     assert_eq!(
         browser.state().effective_layout(browser.window.as_str()),
         EffectiveLayout::ArcSidebar
     );
     browser
+}
+
+#[gpui::test]
+fn arc_peek_keeps_native_chrome_with_the_toggle_on_every_frame(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let _platform = super::support::DrawnPlatform::on(cx, ardia_state::platform::Platform::Mac);
+    for side in ["left", "right"] {
+        check_arc_peek(cx, side);
+    }
+}
+
+fn check_arc_peek(cx: &mut TestAppContext, side: &str) {
+    use super::support::{InWindow, MacGlass, near};
+    use crate::window::caption_buttons::{LIGHT, LIGHT_PITCH};
+    use ardia_theme::layout::lights;
+
+    let browser = hidden_arc_sidebar(cx);
+    browser.visual(cx).composite_mac_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    browser.patch(
+        cx,
+        SettingsPatch::new()
+            .set("glassTintAmount", 0.5)
+            .set("sidebarSide", side)
+            .set("sidebarWidth", 240)
+            .set("showSidebarButton", true)
+            .set("interfaceScale", 1.0),
+    );
+    hover_edge(&browser, cx, true);
+    let mut gaps = Vec::new();
+    for _ in 0..STEPS {
+        tick(cx);
+        browser.redraw(cx);
+        cx.in_window(browser.handle.into(), |_, window, _| {
+            let scene = window.rendered_scene();
+            let panel = window.debug_bounds("peek-sidebar").expect("moving panel");
+            let scale = window.scale_factor();
+            let x = f32::from(panel.left());
+            assert!(
+                scene.visual_effect_regions.iter().any(|effect| {
+                    near(effect.bounds.left().0 / scale, x)
+                        && near(effect.bounds.size.width.0 / scale, 240.)
+                        && near(effect.bounds.top().0 / scale, f32::from(panel.top()))
+                }),
+                "missing native panel at {x}"
+            );
+            let (origin, alpha) = scene.traffic_lights.expect("lights belong to this scene");
+            let center = x + lights::ARC_CENTER[0];
+            let width = f32::from(window.viewport_size().width);
+            if center <= -lights::REACH || center >= width + lights::REACH {
+                assert!(f32::from(origin.x) < -lights::REACH);
+                return;
+            }
+            assert_eq!(alpha, 1.);
+            assert!(near(f32::from(origin.x) + LIGHT / 2., center));
+            if x + crate::sidebar::header::TOOLS_TOGGLE_X >= width {
+                return;
+            }
+            let toggle = window.debug_bounds("arc-sidebar-toggle").expect("toggle");
+            let green_end = f32::from(origin.x) + 2. * LIGHT_PITCH + LIGHT;
+            let gap = f32::from(toggle.left()) - green_end;
+            assert!(gap > 0., "green overlaps the toggle at {x}");
+            gaps.push((x, gap));
+        });
+    }
+    let &(end, rest) = gaps.last().expect("the lights became visible");
+    assert!(gaps.len() >= 3 && (end - gaps[0].0).abs() > 20., "{gaps:?}");
+    assert!(gaps.iter().all(|(_, gap)| near(*gap, rest)), "{gaps:?}");
 }
 
 #[gpui::test]

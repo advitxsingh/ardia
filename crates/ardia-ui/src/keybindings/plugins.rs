@@ -73,7 +73,7 @@ impl Stroke {
                 "cmd" | "command" | "super" | "meta" | "win" | "platform" => mods.command = true,
                 "fn" | "function" => mods.function = true,
                 "mod" | "secondary" => {
-                    if cfg!(target_os = "macos") {
+                    if ardia_state::platform::Platform::current().is_mac() {
                         mods.command = true
                     } else {
                         mods.control = true
@@ -271,11 +271,12 @@ pub fn note_window_activation(window: gpui::WindowId, active: bool, cx: &mut App
     }
 }
 
-pub fn cancel_pending(cx: &mut App) -> bool {
+pub fn cancel_pending(window: Option<gpui::WindowId>, cx: &mut App) -> bool {
     let Some(registry) = cx.try_global::<PluginKeymapRegistry>() else {
         return false;
     };
-    if registry.pending_since.is_none() {
+    if registry.pending_since.is_none() || (window.is_some() && registry.pending_window() != window)
+    {
         return false;
     }
     cx.global_mut::<PluginKeymapRegistry>().cancel();
@@ -663,13 +664,10 @@ impl PluginKeymapRegistry {
     }
 
     pub fn left_pending_window(&self, window: gpui::WindowId, active: bool) -> bool {
-        let Some(origin) = self.pending_window() else {
-            return false;
-        };
-        if active {
-            origin != window
-        } else {
-            origin == window
+        match self.pending_window() {
+            Some(origin) if active => origin != window,
+            Some(origin) => origin == window,
+            None => false,
         }
     }
 
@@ -1534,6 +1532,11 @@ mod tests {
                 false,
                 cx,
             ));
+            assert_eq!(
+                cx.global::<PluginKeymapRegistry>().pending_window(),
+                Some(normal)
+            );
+            assert!(!cancel_pending(Some(private), cx));
             assert_eq!(
                 cx.global::<PluginKeymapRegistry>().pending_window(),
                 Some(normal)

@@ -4,6 +4,8 @@ use ardia_state::omnibox::url::{display_host, host_of};
 use ardia_state::tabs::{AutofillKind, PermissionKind, SitePrompt, Tab};
 use gpui::Image;
 
+pub use super::origin::{covers_host, hiding_host, parse_hiding_filter, site_origin};
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PermissionAsk {
     pub id: String,
@@ -861,34 +863,6 @@ pub fn blocker_label(blocker: Option<SiteBlocker>, blocked: u32) -> String {
     }
 }
 
-pub fn site_origin(url: &str) -> Option<String> {
-    let trimmed = url.trim();
-    let lower = trimmed.get(..8).unwrap_or(trimmed).to_ascii_lowercase();
-    let scheme = if lower.starts_with("https://") {
-        "https"
-    } else if lower.starts_with("http://") {
-        "http"
-    } else {
-        return None;
-    };
-    let host = host_of(trimmed);
-    if host.is_empty() {
-        return None;
-    }
-    let rest = &trimmed[scheme.len() + 3..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let authority = authority.rsplit('@').next().unwrap_or(authority);
-    let port = authority
-        .rsplit_once(':')
-        .filter(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()))
-        .map(|(_, port)| port)
-        .filter(|port| !matches!((scheme, *port), ("https", "443") | ("http", "80")));
-    Some(match port {
-        Some(port) => format!("{scheme}://{host}:{port}"),
-        None => format!("{scheme}://{host}"),
-    })
-}
-
 pub fn host_or_origin(origin: &str) -> String {
     let host = host_of(origin);
     if host.is_empty() {
@@ -1191,39 +1165,6 @@ pub fn hidden_element_title(selector: &str) -> String {
     }
 }
 
-pub fn hiding_host(url: &str) -> Option<String> {
-    site_origin(url)?;
-    let host = host_of(url).to_ascii_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host).to_owned();
-    host.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
-        .then_some(host)
-}
-
-pub fn covers_host(rule_host: &str, host: &str) -> bool {
-    host == rule_host || host.ends_with(&format!(".{rule_host}"))
-}
-
-pub fn parse_hiding_filter(filter: &str, session: bool) -> Option<HiddenElement> {
-    let (host, selector) = filter.split_once("##")?;
-    let host_ok = !host.is_empty()
-        && host
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
-    let selector_ok = !selector.is_empty()
-        && !selector.starts_with(['+', '^', ' ', '\t', '\n'])
-        && !selector.contains("/*")
-        && !selector.chars().any(|c| {
-            matches!(c, '{' | '}' | '\u{7f}' | '\u{85}' | '\u{2028}' | '\u{2029}') || c < ' '
-        });
-    (host_ok && selector_ok).then(|| HiddenElement {
-        filter: filter.to_owned(),
-        host: host.to_owned(),
-        selector: selector.to_owned(),
-        session,
-    })
-}
-
 pub fn hidden_subtitle(list: Option<&HiddenList>) -> String {
     match list {
         None => "…".to_owned(),
@@ -1261,9 +1202,9 @@ pub fn quoted_selection(text: &str) -> String {
     }
 }
 
-pub const SELECTION_BAR_HEIGHT: f32 = 26.0 + 2.0 * 4.0;
+pub const SELECTION_BAR_HEIGHT: f32 = crate::primitives::controls::PUSH_HEIGHT + 2.0 * 4.0;
 pub const SELECTION_GAP: f32 = ardia_theme::tokens::space::S;
-pub const SELECTION_SHOW_DELAY_MS: u64 = 150;
+pub const SELECTION_SETTLE_MS: u64 = 150;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionPlace {
@@ -1321,7 +1262,7 @@ pub fn selection_place_clear_of(
     })
 }
 
-pub const PROMPT_INPUT_DELAY_MS: u64 = 500;
+pub const PROMPT_INPUT_GUARD_MS: u64 = 500;
 
 pub fn prompt_input_allowed(
     visible_at_ms: u64,
@@ -1329,11 +1270,11 @@ pub fn prompt_input_allowed(
     previous_input_ms: u64,
     now_ms: u64,
 ) -> bool {
-    let settled = visible_at_ms.max(activated_at_ms) + PROMPT_INPUT_DELAY_MS;
-    now_ms >= settled && now_ms.saturating_sub(previous_input_ms) >= PROMPT_INPUT_DELAY_MS
+    let settled = visible_at_ms.max(activated_at_ms) + PROMPT_INPUT_GUARD_MS;
+    now_ms >= settled && now_ms.saturating_sub(previous_input_ms) >= PROMPT_INPUT_GUARD_MS
 }
 
-pub const ZOOM_BUBBLE_CLOSE_MS: u64 = 1500;
+pub const ZOOM_BUBBLE_TIMEOUT_MS: u64 = 1500;
 
 pub fn zoom_percent(zoom: f64) -> String {
     format!("{}%", (zoom * 100.0).round() as i64)
@@ -1452,8 +1393,20 @@ mod tests {
             Some("https://a.example")
         );
         assert_eq!(
+            site_origin("https://www.Example.com/call").as_deref(),
+            Some("https://www.example.com")
+        );
+        assert_eq!(
+            site_origin("https://www.example.com:443/call").as_deref(),
+            Some("https://www.example.com")
+        );
+        assert_eq!(
             site_origin("http://a.example:8080/x").as_deref(),
             Some("http://a.example:8080")
+        );
+        assert_eq!(
+            site_origin("https://[::1]:8443/x").as_deref(),
+            Some("https://[::1]:8443")
         );
         assert_eq!(site_origin("ardia://settings"), None);
     }
@@ -1502,8 +1455,26 @@ mod tests {
         );
         assert_eq!(
             hiding_host("https://www.Example.com/a").as_deref(),
+            Some("www.example.com")
+        );
+        assert_eq!(
+            hiding_host("https://www.github.io/a").as_deref(),
+            Some("www.github.io")
+        );
+        assert_eq!(
+            hiding_host("https://www.co.uk/a").as_deref(),
+            Some("www.co.uk")
+        );
+        assert_eq!(
+            hiding_host("https://example.com./a").as_deref(),
             Some("example.com")
         );
+        assert_eq!(
+            hiding_host("https://www.github.io./a").as_deref(),
+            Some("www.github.io")
+        );
+        assert_eq!(hiding_host("https://example.com../a"), None);
+        assert!(covers_host("example.com", "www.example.com"));
         assert!(covers_host("example.com", "news.example.com"));
         assert!(!covers_host("example.com", "badexample.com"));
         assert!(parse_hiding_filter("example.com##.ad", false).is_some());

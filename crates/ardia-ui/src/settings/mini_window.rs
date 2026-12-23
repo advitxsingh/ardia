@@ -1,3 +1,6 @@
+mod new_tab_command_bar;
+pub use new_tab_command_bar::new_tab_command_bar;
+
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::tokens::radius;
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, relative};
@@ -116,13 +119,13 @@ pub struct Look {
 impl Look {
     pub fn settings(p: &Palette) -> Look {
         Look {
-            window: p.canvas().blend(p.control),
-            bar: p.row_selected,
-            page: p.control,
+            window: super::theme_section::preview_window_fill(p.dark),
+            bar: hsla(ardia_theme::tokens::roles(p.dark).row_selected),
+            page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
-            closed: Some(p.icon_disabled),
+            closed: Some(hsla(ardia_theme::tokens::roles(p.dark).icon_disabled)),
         }
     }
 
@@ -562,12 +565,10 @@ pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
     .render()
 }
 
-pub fn mode(dark: bool, corners: (f32, f32)) -> AnyElement {
-    let roles = ardia_theme::tokens::roles(dark);
-    let page = super::theme_section::preview_page_fill(dark);
-    let tint = hsla(ardia_theme::ProfileColor::Plum.spec().swatch);
-    let window = page.blend(tint.opacity(0.16));
-    let line = hsla(roles.row_selected);
+pub fn mode(theme: &ardia_theme::Theme, corners: (f32, f32)) -> AnyElement {
+    let page = super::theme_section::preview_page_fill(theme.dark());
+    let window = hsla(theme.window_tint[0]);
+    let line = hsla(theme.sidebar_ink().roles.row_selected);
     MiniWindow::new(
         Layout::Side,
         Look {
@@ -586,9 +587,9 @@ pub fn mode(dark: bool, corners: (f32, f32)) -> AnyElement {
 }
 
 pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
-    let p = &look.p;
-    let tint = hsla(ardia_theme::ProfileColor::Plum.spec().swatch);
-    let backdrop = p.canvas().blend(tint.opacity(0.3));
+    let p = &look.ink().p;
+    let tint = look.profile_accent();
+    let backdrop = hsla(look.theme.window_tint[0]);
     let tile = p.toolbar_hover;
     let stroke = p.popover_border;
     let tiles = div()
@@ -623,7 +624,7 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
                 } else {
                     crate::primitives::glass::GlassState::Rest
                 };
-                tile_div.child(crate::primitives::glass::control_glass_on_surface(
+                tile_div.child(crate::primitives::glass::visible_control_glass_on_surface(
                     look,
                     TILE_RADIUS,
                     state,

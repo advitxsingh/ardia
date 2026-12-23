@@ -121,6 +121,7 @@ fn download(i: usize) -> Download {
         path: format!("/nowhere/{name}"),
         filename: name,
         state: DownloadState::Finished,
+        failure_reason: None,
         paused: false,
         dangerous: None,
         received: 10.0,
@@ -132,6 +133,7 @@ fn download(i: usize) -> Download {
         staging: None,
         start_time: None,
         file: None,
+        tab: None,
         extra: Default::default(),
     }
 }

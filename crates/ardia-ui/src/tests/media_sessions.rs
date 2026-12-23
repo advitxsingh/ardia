@@ -129,6 +129,47 @@ fn painted_at(browser: &Browser, cx: &mut TestAppContext, bounds: Bounds<Pixels>
 }
 
 #[gpui::test]
+fn only_a_visible_moving_marquee_keeps_requesting_frames(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = Browser::open(cx);
+    let first = browser.active();
+    let tab = browser.new_tab(cx, "https://media.example.com/play");
+    let long = "A very long media label ".repeat(8);
+    let stream = |title, artist| NowPlaying {
+        duration: None,
+        ..titled(title, artist, None)
+    };
+    let requested_frame = |cx: &mut TestAppContext, ms| {
+        let elapsed = Duration::from_millis(ms);
+        crate::sidebar::motion_clock::advance(elapsed);
+        cx.executor().advance_clock(elapsed);
+        cx.run_until_parked();
+        gpui::take_frame_request_sites()
+            .iter()
+            .any(|site| site.file().ends_with("marquee.rs"))
+    };
+    browser
+        .host
+        .set_now_playing(&tab, Some(stream("Song", &long)), now_ms());
+    browser.activate_tab(cx, &first);
+    browser.drawn(cx, "sidebar-player");
+    gpui::take_frame_request_sites();
+    assert!(!requested_frame(cx, 1600), "the artist is hidden at rest");
+    browser
+        .host
+        .set_now_playing(&tab, Some(stream(&long, "Band")), now_ms());
+    browser.redraw(cx);
+    assert!(
+        !requested_frame(cx, 1499),
+        "the title starts with a stationary pause"
+    );
+    assert!(
+        requested_frame(cx, 16),
+        "the timer wakes the idle title when its pause ends"
+    );
+}
+
+#[gpui::test]
 fn one_session_keeps_the_single_full_width_pill(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     playing_in_background(cx, &browser, 1, |_| None);
@@ -1904,4 +1945,151 @@ fn a_pointer_press_on_a_card_control_never_shows_the_focus_ring(cx: &mut TestApp
         browser.bounds(cx, "focus-ring").is_none(),
         "pointer presses never draw the keyboard focus ring"
     );
+}
+
+fn resize_for_sidebar_slack(browser: &Browser, cx: &mut TestAppContext, target_slack: f32) {
+    let profile = profile(browser);
+    let handle = crate::sidebar::scroll_edge::handle(&format!("{}:{profile}", browser.window));
+    let resize = |cx: &mut TestAppContext, height: f32| {
+        cx.simulate_window_resize(
+            browser.handle.into(),
+            gpui::size(gpui::px(1000.0), gpui::px(height)),
+        );
+        cx.run_until_parked();
+        browser.redraw(cx);
+        browser.settle_rows(cx);
+        browser.redraw(cx);
+    };
+    let start = 900.0;
+    resize(cx, start);
+    let list = browser.drawn(cx, "sidebar-list");
+    let rows = handle.bounds_for_item(0).expect("the rows");
+    let spare = points(list.bottom() - rows.bottom());
+    resize(cx, start - spare + target_slack);
+}
+
+#[gpui::test]
+fn hovering_the_sidebar_player_never_docks_new_tab_or_oscillates(cx: &mut TestAppContext) {
+    for shared_profiles in [false, true] {
+        for (sessions, target_slack) in [(1usize, 24.0), (2, 24.0), (2, 70.0)] {
+            let _clock = super::support::SteppedClock::start();
+            let browser = Browser::open(cx);
+            if shared_profiles {
+                browser.patch(
+                    cx,
+                    ardia_state::settings::SettingsPatch::new()
+                        .set("playingNowAcrossProfiles", true),
+                );
+                browser.create_profile(cx, "Work", Some(ardia_theme::ProfileColor::Green));
+                browser.redraw(cx);
+                browser.settle_rows(cx);
+            }
+            for n in 0..8 {
+                browser.new_tab(cx, &format!("https://tab{n}.example.com/"));
+            }
+            playing_in_background(cx, &browser, sessions, |_| None);
+            resize_for_sidebar_slack(&browser, cx, target_slack);
+
+            let rest = browser.drawn(cx, "sidebar-player");
+            let rest_new_tab = browser.drawn(cx, "new-tab-row");
+            assert!(
+                rest_new_tab.bottom() < rest.top(),
+                "shared={shared_profiles} sessions={sessions} slack={target_slack}: New Tab starts undocked above the player"
+            );
+
+            move_pointer(&browser, cx, rest.center());
+            for frame in 0..45 {
+                crate::sidebar::motion_clock::advance(Duration::from_millis(16));
+                browser.redraw(cx);
+                let card = browser.drawn(cx, "sidebar-player");
+                assert!(
+                    near(points(card.bottom() - rest.bottom()), 0.0),
+                    "shared={shared_profiles} sessions={sessions} slack={target_slack} frame={frame}: player bottom jumped from {:?} to {:?}",
+                    rest.bottom(),
+                    card.bottom()
+                );
+                if let Some(new_tab) = browser.bounds(cx, "new-tab-row") {
+                    assert!(
+                        new_tab.top() < card.bottom() - gpui::px(1.0),
+                        "shared={shared_profiles} sessions={sessions} slack={target_slack} frame={frame}: New Tab docked below the player ({new_tab:?} vs {card:?})"
+                    );
+                }
+                if frame >= 20 {
+                    assert!(
+                        near(height(card), EXPANDED_HEIGHT),
+                        "shared={shared_profiles} sessions={sessions} slack={target_slack} frame={frame}: player collapsed under a stationary cursor (height={})",
+                        height(card)
+                    );
+                }
+            }
+
+            move_pointer(&browser, cx, gpui::point(gpui::px(700.0), gpui::px(80.0)));
+            wait_past_collapse(&browser, cx);
+            let after = browser.drawn(cx, "sidebar-player");
+            assert!(near(height(after), ROW_HEIGHT));
+            assert!(near(points(after.bottom() - rest.bottom()), 0.0));
+            let after_new_tab = browser.drawn(cx, "new-tab-row");
+            assert!(after_new_tab.bottom() < after.top());
+        }
+    }
+}
+
+#[gpui::test]
+fn hovering_the_sidebar_player_while_docked_never_undocks_under_reduce_motion(
+    cx: &mut TestAppContext,
+) {
+    for shared_profiles in [false, true] {
+        let _clock = super::support::SteppedClock::start();
+        let browser = Browser::open(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        if shared_profiles {
+            browser.patch(
+                cx,
+                ardia_state::settings::SettingsPatch::new().set("playingNowAcrossProfiles", true),
+            );
+            browser.create_profile(cx, "Work", Some(ardia_theme::ProfileColor::Green));
+            browser.redraw(cx);
+            browser.settle_rows(cx);
+        }
+        for n in 0..10 {
+            browser.new_tab(cx, &format!("https://docked{n}.example.com/"));
+        }
+        playing_in_background(cx, &browser, 2, |_| None);
+        resize_for_sidebar_slack(&browser, cx, -12.0);
+
+        let rest = browser.drawn(cx, "sidebar-player");
+        let rest_new_tab = browser.drawn(cx, "new-tab-row");
+        assert!(
+            rest_new_tab.top() >= rest.bottom() - gpui::px(1.0),
+            "shared={shared_profiles}: New Tab starts docked below the player ({rest_new_tab:?} vs {rest:?})"
+        );
+
+        move_pointer(&browser, cx, rest.center());
+        for frame in 0..10 {
+            crate::sidebar::motion_clock::advance(Duration::from_millis(16));
+            browser.redraw(cx);
+            let card = browser.drawn(cx, "sidebar-player");
+            let new_tab = browser.drawn(cx, "new-tab-row");
+            assert!(
+                near(points(card.bottom() - rest.bottom()), 0.0),
+                "shared={shared_profiles} frame={frame}: docked player bottom shifted ({:?} vs {:?})",
+                rest.bottom(),
+                card.bottom()
+            );
+            assert!(
+                new_tab.top() >= card.bottom() - gpui::px(1.0),
+                "shared={shared_profiles} frame={frame}: New Tab transiently undocked ({new_tab:?} vs {card:?})"
+            );
+            assert!(near(height(card), EXPANDED_HEIGHT));
+        }
+
+        move_pointer(&browser, cx, gpui::point(gpui::px(700.0), gpui::px(80.0)));
+        wait_past_collapse(&browser, cx);
+        let after = browser.drawn(cx, "sidebar-player");
+        let after_new_tab = browser.drawn(cx, "new-tab-row");
+        assert!(near(height(after), ROW_HEIGHT));
+        assert!(near(points(after.bottom() - rest.bottom()), 0.0));
+        assert!(after_new_tab.top() >= after.bottom() - gpui::px(1.0));
+        cx.update(|cx| cx.set_reduce_motion(false));
+    }
 }

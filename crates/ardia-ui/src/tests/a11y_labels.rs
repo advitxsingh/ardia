@@ -181,6 +181,52 @@ fn pressing_a_row_through_assistive_technology_selects_its_tab(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn launch_failed_offers_restart_only_with_a_relaunch_target(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    use crate::platform::Platform;
+    use crate::window::page_overlays::{PageGone, PageOverlay, RESTART_ARDIA};
+
+    for platform in [Platform::Mac, Platform::Linux, Platform::Windows] {
+        let browser = Browser::open_on(cx, platform);
+        let window = browser.handle.into();
+        let tab = browser.active();
+        let show = |cx: &mut TestAppContext, gone| {
+            browser.host.set_page_overlay(
+                tab.clone(),
+                PageOverlay {
+                    gone: Some(gone),
+                    ..Default::default()
+                },
+            );
+            spoken(cx, window)
+        };
+        let restart = |node: &Spoken| node.role == Role::Button && node.label == "Restart Ardia";
+
+        let crashed = show(cx, PageGone::Crashed);
+        assert!(browser.bounds(cx, "sad-tab").is_some());
+        assert!(find(&crashed, Role::Button, "Reload").presses);
+        assert!(!crashed.iter().any(restart));
+
+        let manual = show(cx, PageGone::LaunchFailed { can_restart: false });
+        assert!(!manual.iter().any(restart));
+        press(cx, window, find(&manual, Role::Button, "Try Again").node);
+        assert!(browser.host.take_calls().contains(&HostCall::Reload {
+            tab: tab.clone(),
+            hard: false,
+        }));
+
+        let ready = show(cx, PageGone::LaunchFailed { can_restart: true });
+        assert!(find(&ready, Role::Button, "Try Again").presses);
+        press(cx, window, find(&ready, Role::Button, "Restart Ardia").node);
+        assert!(browser.host.take_calls().contains(&HostCall::AppCommand {
+            window: browser.window.clone(),
+            command: RESTART_ARDIA.into(),
+        }));
+        browser.remove_window(cx);
+    }
+}
+
+#[gpui::test]
 fn the_command_bar_speaks_its_results(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "cmd-l");
@@ -437,8 +483,8 @@ fn onboarding_speaks_like_the_old_app(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[cfg(target_os = "windows")]
 fn assistive_tech_closes_the_window_with_its_close_caption_button(cx: &mut TestAppContext) {
+    let _win = super::support::DrawnPlatform::on(cx, ardia_state::platform::Platform::Windows);
     let browser = Browser::open(cx);
     browser.redraw(cx);
     let tree = spoken(cx, browser.handle.into());
@@ -455,8 +501,8 @@ fn assistive_tech_closes_the_window_with_its_close_caption_button(cx: &mut TestA
 }
 
 #[gpui::test]
-#[cfg(target_os = "windows")]
 fn assistive_tech_close_on_little_ardia_asks_before_the_window_goes(cx: &mut TestAppContext) {
+    let _win = super::support::DrawnPlatform::on(cx, ardia_state::platform::Platform::Windows);
     cx.update(bind_global_keybindings);
     let host = MockUiHost::fresh();
     let id = host

@@ -461,7 +461,10 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
             menu_items::sidebar_menu_with(
                 state,
                 window,
-                cfg!(target_os = "macos") && !window.profile_id.is_incognito(),
+                ardia_state::platform::PlatformProfile::current()
+                    .capabilities
+                    .shared_folder_menus()
+                    && !window.profile_id.is_incognito(),
             ),
             menu_items::SIDEBAR_SYMBOLS,
         ),
@@ -729,15 +732,15 @@ pub fn show_native(
 }
 
 pub fn target_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
+    use crate::popovers::extension_menus as ext;
     menu_entries(c, target).or_else(|| match target {
-        MenuTarget::CastSource(tab) => Some(crate::popovers::extension_menus::cast_source_entries(
-            c, tab,
-        )),
-        MenuTarget::Extensions => Some(crate::popovers::extension_menus::overflow_entries(c)),
-        MenuTarget::Extension(id) => {
-            Some(crate::popovers::extension_menus::extension_entries(c, id))
+        MenuTarget::CastSource(tab) => Some(ext::cast_source_entries(c, tab)),
+        MenuTarget::Extensions => Some(ext::overflow_entries(c)),
+        MenuTarget::ToolbarExtensions(tab, at) if c.is_active(tab) => {
+            Some(ext::overflow_entries_at(c, Some(tab), Some(*at)))
         }
-        MenuTarget::CastRoutes => Some(crate::popovers::extension_menus::cast_routes_entries(c)),
+        MenuTarget::Extension(id) => Some(ext::extension_entries(c, id)),
+        MenuTarget::CastRoutes => Some(ext::cast_routes_entries(c)),
         _ => None,
     })
 }
@@ -858,6 +861,7 @@ fn reads_outside_state(target: &MenuTarget) -> bool {
             | MenuTarget::CastSource(_)
             | MenuTarget::CastRoutes
             | MenuTarget::Extensions
+            | MenuTarget::ToolbarExtensions(..)
             | MenuTarget::Extension(_)
     )
 }
@@ -1056,7 +1060,7 @@ fn open_keys(entries: &[MenuEntry], path: &[usize]) -> Vec<SharedString> {
     keys
 }
 
-const SUBMENU_AIM_HOLD: Duration = Duration::from_millis(250);
+const SUBMENU_AIM_TIMEOUT: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug)]
 struct AimHold {
@@ -1075,7 +1079,7 @@ fn submenu_aim_holds(
     let Some(hold) = aim else {
         return false;
     };
-    if hold.depth != depth || now.saturating_duration_since(hold.at) >= SUBMENU_AIM_HOLD {
+    if hold.depth != depth || now.saturating_duration_since(hold.at) >= SUBMENU_AIM_TIMEOUT {
         return false;
     }
     matches!(
@@ -1989,7 +1993,7 @@ fn hover_closes(
                 && submenu_aim_holds(aim, depth, window.mouse_position(), now)
             {
                 let remaining =
-                    SUBMENU_AIM_HOLD.saturating_sub(now.saturating_duration_since(hold.at));
+                    SUBMENU_AIM_TIMEOUT.saturating_sub(now.saturating_duration_since(hold.at));
                 schedule_pending_hover(
                     &open,
                     &keys,
@@ -2204,7 +2208,7 @@ fn submenu_row(
                     && submenu_aim_holds(aim, depth, window.mouse_position(), now)
                 {
                     let remaining =
-                        SUBMENU_AIM_HOLD.saturating_sub(now.saturating_duration_since(hold.at));
+                        SUBMENU_AIM_TIMEOUT.saturating_sub(now.saturating_duration_since(hold.at));
                     schedule_pending_hover(
                         &open,
                         &keys,
@@ -2249,7 +2253,8 @@ fn submenu_row(
                 if enabled {
                     p.text_tertiary
                 } else {
-                    p.text_tertiary.opacity(0.4)
+                    p.text_tertiary
+                        .opacity(crate::primitives::tokens::opacity::DIMMED)
                 },
             )),
     )
@@ -2263,7 +2268,9 @@ fn shared_folder_menu(
     let Some(g) = state.group(group.as_str()) else {
         return menu_items::SharedFolderMenu::Unavailable;
     };
-    if !cfg!(target_os = "macos")
+    if !ardia_state::platform::PlatformProfile::current()
+        .capabilities
+        .shared_folder_menus()
         || !g.pinned
         || g.parent_id.is_some()
         || g.profile_id.is_incognito()
@@ -3049,7 +3056,7 @@ mod menu_window_tests {
             );
 
             cx.background_executor
-                .advance_clock(SUBMENU_AIM_HOLD + Duration::from_millis(40));
+                .advance_clock(SUBMENU_AIM_TIMEOUT + Duration::from_millis(40));
             cx.run_until_parked();
             browser.redraw(cx);
             assert!(

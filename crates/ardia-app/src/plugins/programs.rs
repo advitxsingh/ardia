@@ -6,7 +6,9 @@ use super::folders::PinEntry;
 use super::folders::is_name;
 use super::legacy_install::{self, Adoption, LegacyInstall};
 use super::official::{Pinned, PinnedHasher, discard, instance_value};
-use super::os_fs::{EntryKind, FileLock, is_real_folder, modified_secs, pointer, unique_tag};
+use super::os_fs::{
+    EntryKind, FileLock, Swapped, is_real_folder, modified_secs, pointer, unique_tag,
+};
 use super::records::approval_hash;
 use super::v3::manifest::MANIFEST_FILE;
 use crate::fs_modes::{NO_FOLLOW, NO_WAIT, OpenFlags, UnixMode, mode_of, set_file_mode, set_mode};
@@ -115,18 +117,7 @@ pub fn places_for(
         return Ok(places);
     }
     let home = home.ok_or("Ardia couldn't find your home folder")?;
-    #[cfg(target_os = "macos")]
-    let (store, bin_dir) = (
-        home.join("Library/Application Support/Ardia/Programs"),
-        home.join(".local/bin"),
-    );
-    #[cfg(target_os = "linux")]
-    let (store, bin_dir) = (data_dir.join("Programs"), home.join(".local/bin"));
-    #[cfg(windows)]
-    let (store, bin_dir) = {
-        let _ = home;
-        (data_dir.join("Programs"), data_dir.join("bin"))
-    };
+    let (store, bin_dir) = os::program_dirs(data_dir, home);
     Ok(Places::new(store, bin_dir))
 }
 
@@ -303,7 +294,7 @@ pub fn launcher_owner(target: &[u8], store: &Path) -> Option<String> {
         return None;
     }
     let parts: Vec<&[u8]> = target[base.len()..].split(|b| *b == b'/').collect();
-    if cfg!(target_os = "linux") && parts == [b"cli".as_slice(), launcher::BROWSER.as_bytes()] {
+    if os::USES_BROWSER_LAUNCHER && parts == [b"cli".as_slice(), launcher::BROWSER.as_bytes()] {
         return Some("cli".to_owned());
     }
     if parts.len() < 3
@@ -433,7 +424,7 @@ impl Bin {
         name: &str,
         existing: &[u8],
         target: &[u8],
-        before_claim: impl FnOnce(),
+        before_publish: impl FnOnce(),
     ) -> Swapped {
         self.swap_from(
             name,
@@ -441,7 +432,7 @@ impl Bin {
             &self.store,
             target,
             &self.store,
-            before_claim,
+            before_publish,
         )
     }
 
@@ -457,52 +448,17 @@ impl Bin {
         existing_store: &Path,
         target: &[u8],
         target_store: &Path,
-        before_claim: impl FnOnce(),
+        before_publish: impl FnOnce(),
     ) -> Swapped {
-        let entry = self.entry(name);
-        let hidden = format!(".{}.{}", os::launcher_file(name), unique_tag());
-        let staged = self.path.join(&hidden);
-        let claimed = self.path.join(format!("{hidden}.old"));
-        if !os::write_launcher(&staged, target, target_store) {
-            return Swapped::Failed;
-        }
-        let unstaged = |outcome| {
-            let _ = std::fs::remove_file(&staged);
-            outcome
-        };
-        before_claim();
-        if std::fs::rename(&entry, &claimed).is_err() {
-            return unstaged(match self.exists(name) {
-                Some(false) => Swapped::Changed,
-                _ => Swapped::Failed,
-            });
-        }
-        if os::read_launcher(&claimed, existing_store).as_deref() != Some(existing) {
-            if !moved_without_replacing(&claimed, &entry) {
-                log::warn!(
-                    "a launcher that changed while Ardia replaced it was kept as {}",
-                    claimed.display()
-                );
-            }
-            return unstaged(Swapped::Changed);
-        }
-        if moved_without_replacing(&staged, &entry) {
-            let _ = std::fs::remove_file(&claimed);
-            return Swapped::Done;
-        }
-        let taken = self.exists(name) == Some(true);
-        if !moved_without_replacing(&claimed, &entry) {
-            log::warn!(
-                "couldn't put {} back after a launcher swap failed; kept as {}",
-                entry.display(),
-                claimed.display()
-            );
-        }
-        unstaged(if taken {
-            Swapped::Changed
-        } else {
-            Swapped::Failed
-        })
+        os::replace_launcher(
+            &self.path,
+            &os::launcher_file(name),
+            existing,
+            existing_store,
+            target,
+            target_store,
+            before_publish,
+        )
     }
 
     fn remove_holding(&self, name: &str, expected: &[u8]) -> bool {
@@ -711,13 +667,6 @@ fn put_back_launcher(
         }
         None => bin.remove_holding(name, written),
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Swapped {
-    Done,
-    Changed,
-    Failed,
 }
 
 fn moved_without_replacing(from: &Path, to: &Path) -> bool {
@@ -1450,38 +1399,35 @@ fn unlink_plugin(plugin: &str, places: &Places) {
     }
 }
 
-fn withdraw_locked(plugin: &str, places: &Places) {
+fn withdraw_locked(plugin: &str, places: &Places, keep_copy: bool) {
     unlink_plugin(plugin, places);
     let plugin_store = places.plugin_store(plugin);
     if !is_real_folder(&plugin_store) {
         return;
     }
-    #[cfg(target_os = "linux")]
-    if plugin == "cli" {
+    if os::USES_BROWSER_LAUNCHER && plugin == "cli" {
         pointer::remove(&plugin_store, launcher::BROWSER);
     }
     for link in [CURRENT, PREVIOUS] {
         pointer::remove(&plugin_store, link);
     }
-    sweep_locked(plugin, places, false);
+    if !keep_copy {
+        sweep_locked(plugin, places, false);
+    }
 }
 
 pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
     let Some(_held) = plugin_lock(places, plugin) else {
         return;
     };
-    if keep_copy {
-        unlink_plugin(plugin, places);
-        return;
-    }
-    withdraw_locked(plugin, places);
+    withdraw_locked(plugin, places, keep_copy);
 }
 
 pub fn remove(plugin: &str, places: &Places) -> bool {
     let Some(_held) = plugin_lock(places, plugin) else {
         return false;
     };
-    withdraw_locked(plugin, places);
+    withdraw_locked(plugin, places, false);
     let plugin_store = places.plugin_store(plugin);
     if !is_real_folder(&plugin_store) {
         return true;

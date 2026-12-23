@@ -11,6 +11,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod apply_records;
+pub use apply_records::ApplyRecords;
+
 pub type Origin = (String, u64);
 
 fn lenient_millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Millis, D::Error> {
@@ -129,6 +132,7 @@ pub struct ScopeRuntime {
     session_writes_at_start: Option<(Vec<String>, Vec<u64>)>,
     rebases_finished: u64,
     stamps_refused: u64,
+    retry_at: HashMap<String, Millis>,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -137,6 +141,7 @@ impl std::fmt::Debug for ScopeRuntime {
     }
 }
 
+// TRUSTED: a clone starts from empty per-session caches; no verified code reads ScopeRuntime and the scope tests cover the reset.
 impl Clone for ScopeRuntime {
     fn clone(&self) -> Self {
         ScopeRuntime::default()
@@ -202,6 +207,7 @@ pub struct ScopeState {
     pub runtime: ScopeRuntime,
 }
 
+// TRUSTED: compares only the persisted merge fields; no verified code compares scope states and the scope tests pin which fields count.
 impl PartialEq for ScopeState {
     fn eq(&self, other: &Self) -> bool {
         self.records == other.records
@@ -225,7 +231,14 @@ impl ScopeState {
         let mut cleaned = fields.clone();
         cleaned.remove("applyingIds");
         cleaned.remove("applyingTrimmed");
-        let state: ScopeState = serde_json::from_value(Value::Object(cleaned)).ok()?;
+        let mut state: ScopeState = serde_json::from_value(Value::Object(cleaned)).ok()?;
+        let mut files = std::mem::take(&mut state.files);
+        files.retain(|_, file| match file.k {
+            FileKind::Log => file.s.is_none_or(|seq| is_applied(&state, (&file.d, seq))),
+            FileKind::Snapshot => file.vv.as_ref().is_none_or(|vv| dominates(&state.vv, vv)),
+            FileKind::Bad => true,
+        });
+        state.files = files;
         Some(state)
     }
 
@@ -397,16 +410,27 @@ pub fn mark_applied(state: &mut ScopeState, device: &str, seq: u64) {
     if let Err(at) = extra.binary_search(&seq) {
         extra.insert(at, seq);
     }
-    let mut top = state.vv.get(device).copied().unwrap_or(0);
+    let top = state.vv.get(device).copied().unwrap_or(0);
+    advance_applied(state, device, top, extra);
+}
+
+fn contiguous(mut top: u64, extra: &[u64]) -> (u64, usize) {
     let mut taken = 0;
-    while extra.get(taken) == Some(&(top + 1)) {
-        top = extra[taken];
+    while let Some(&next) = extra.get(taken)
+        && top.checked_add(1) == Some(next)
+    {
+        top = next;
         taken += 1;
     }
+    (top, taken)
+}
+
+fn advance_applied(state: &mut ScopeState, device: &str, top: u64, mut extra: Vec<u64>) {
+    let (top, taken) = contiguous(top, &extra);
     state.vv.insert(device.to_owned(), top);
-    let left: Vec<u64> = extra.split_off(taken);
-    if !left.is_empty() {
-        state.extra.insert(device.to_owned(), left);
+    if taken < extra.len() {
+        extra.drain(..taken);
+        state.extra.insert(device.to_owned(), extra);
     }
 }
 
@@ -414,29 +438,13 @@ pub fn raise_applied(state: &mut ScopeState, device: &str, seq: u64) {
     if seq <= state.vv.get(device).copied().unwrap_or(0) {
         return;
     }
-    state.vv.insert(device.to_owned(), seq);
-    let extra: Vec<u64> = state
-        .extra
-        .remove(device)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| *s > seq)
-        .collect();
-    let mut taken = 0;
-    let mut top = seq;
-    while extra.get(taken) == Some(&(top + 1)) {
-        top += 1;
-        state.vv.insert(device.to_owned(), extra[taken]);
-        taken += 1;
-    }
-    let left = extra[taken..].to_vec();
-    if !left.is_empty() {
-        state.extra.insert(device.to_owned(), left);
-    }
+    let mut extra = state.extra.remove(device).unwrap_or_default();
+    extra.retain(|s| *s > seq);
+    advance_applied(state, device, seq, extra);
 }
 
 fn is_count(v: &Value) -> bool {
-    v.as_u64().is_some() || count_of(v).is_some()
+    count_of(v).is_some()
 }
 
 fn is_time(v: &Value) -> bool {
@@ -501,7 +509,7 @@ pub fn parse_sync_file(payload: &str) -> Option<SyncFile> {
     let at = millis_of(&o["at"]);
     match o.get("kind").and_then(Value::as_str) {
         Some("log") => {
-            let seq = o.get("seq").filter(|v| is_count(v)).and_then(count_of)?;
+            let seq = o.get("seq").and_then(count_of)?;
             let ops = o.get("ops")?.as_array()?;
             if !ops.iter().all(is_op) {
                 return None;
@@ -775,78 +783,6 @@ impl<'a> ExtractContext<'a> {
     }
 }
 
-pub struct ApplyRecords<'a> {
-    state: &'a ScopeState,
-    pub now: Millis,
-    pub horizon: Millis,
-    pub joined: bool,
-    pub rebasing: bool,
-    held: &'a dyn Fn() -> bool,
-    landed: std::cell::RefCell<HashSet<String>>,
-    deferred: std::cell::RefCell<HashSet<String>>,
-    local_metadata: std::cell::RefCell<Fields>,
-}
-
-impl<'a> ApplyRecords<'a> {
-    pub fn new(
-        state: &'a ScopeState,
-        now: Millis,
-        horizon: Millis,
-        joined: bool,
-        held: &'a dyn Fn() -> bool,
-    ) -> Self {
-        ApplyRecords {
-            state,
-            now,
-            horizon,
-            joined,
-            rebasing: false,
-            held,
-            landed: Default::default(),
-            deferred: Default::default(),
-            local_metadata: Default::default(),
-        }
-    }
-
-    pub fn known(&self, key: &str) -> bool {
-        self.state.records.contains_key(key)
-    }
-
-    pub fn base(&self, key: &str) -> Option<Value> {
-        self.state.base_value(key)
-    }
-
-    pub fn record(&self, key: &str) -> Option<&SyncRecord> {
-        self.state.records.get(key)
-    }
-
-    pub fn state(&self) -> &ScopeState {
-        self.state
-    }
-
-    pub fn held(&self) -> bool {
-        (self.held)()
-    }
-
-    pub fn landed(&self, key: &str) {
-        self.landed.borrow_mut().insert(key.to_owned());
-    }
-
-    pub fn defer(&self, key: &str) {
-        self.deferred.borrow_mut().insert(key.to_owned());
-    }
-
-    pub fn deferred_keys(&self) -> HashSet<String> {
-        self.deferred.borrow().clone()
-    }
-
-    pub fn set_local_metadata(&self, field: &str, value: Value) {
-        self.local_metadata
-            .borrow_mut()
-            .insert(field.to_owned(), value);
-    }
-}
-
 pub trait Adapter {
     fn prefix(&self) -> &str;
     fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction>;
@@ -1054,7 +990,7 @@ pub(crate) fn mark_before_durable(
 enum Merged {
     Kept,
     Unchanged,
-    Refused,
+    Refused(Millis),
 }
 
 fn merge_remote(
@@ -1063,9 +999,13 @@ fn merge_remote(
     record: SyncRecord,
     clock: &mut Clock,
 ) -> Merged {
-    if !is_hlc(&record.h) || !clock.accepts(&record.h) {
+    if !clock.accepts(&record.h) {
         state.runtime.stamps_refused += 1;
-        return Merged::Refused;
+        return Merged::Refused(if is_hlc(&record.h) {
+            hlc_wall(&record.h) - MOST_CLOCK_LEAD
+        } else {
+            Millis::MAX
+        });
     }
     if merge_record(state, key, record, clock) {
         Merged::Kept
@@ -1074,13 +1014,25 @@ fn merge_remote(
     }
 }
 
+fn record_order(a: &SyncRecord, b: &SyncRecord) -> std::cmp::Ordering {
+    let stamp = if a.h.is_ascii() && b.h.is_ascii() {
+        a.h.cmp(&b.h)
+    } else {
+        utf16_order(&a.h, &b.h)
+    };
+    stamp
+        .then_with(|| a.v.is_null().cmp(&b.v.is_null()))
+        .then_with(|| utf16_order(&a.o.0, &b.o.0))
+        .then_with(|| a.o.1.cmp(&b.o.1))
+}
+
+fn keeps_record(current: Option<&SyncRecord>, incoming: &SyncRecord) -> bool {
+    current.is_some_and(|known| record_order(known, incoming).is_ge())
+}
+
 fn merge_record(state: &mut ScopeState, key: &str, record: SyncRecord, clock: &mut Clock) -> bool {
     clock.observe(&record.h);
-    if state
-        .records
-        .get(key)
-        .is_some_and(|current| current.h >= record.h)
-    {
+    if keeps_record(state.records.get(key), &record) {
         return false;
     }
     state.put_record(key, record);
@@ -1092,12 +1044,12 @@ fn ingest_log(
     file: &LogFile,
     clock: &mut Clock,
     changed: &mut IndexSet<String>,
-) {
+) -> Option<Millis> {
     state.see(&file.device, file.at);
     if is_applied(state, (&file.device, file.seq)) {
-        return;
+        return None;
     }
-    let mut refused = false;
+    let mut retry = None;
     for op in &file.ops {
         let record = SyncRecord {
             h: op.h.clone(),
@@ -1109,12 +1061,13 @@ fn ingest_log(
                 changed.insert(op.k.clone());
             }
             Merged::Unchanged => {}
-            Merged::Refused => refused = true,
+            Merged::Refused(at) => retry = Some(retry.unwrap_or(at).min(at)),
         }
     }
-    if !refused {
+    if retry.is_none() {
         mark_applied(state, &file.device, file.seq);
     }
+    retry
 }
 
 pub fn ingest_snapshot(
@@ -1122,7 +1075,8 @@ pub fn ingest_snapshot(
     file: &SnapshotFile,
     clock: &mut Clock,
     changed: &mut IndexSet<String>,
-) {
+) -> Option<Millis> {
+    let mut retry = None;
     for (device, at) in &file.seen {
         state.see(device, *at);
     }
@@ -1137,7 +1091,8 @@ pub fn ingest_snapshot(
                 changed.insert(key.clone());
             }
             Merged::Unchanged => {}
-            Merged::Refused => {
+            Merged::Refused(at) => {
+                retry = Some(retry.unwrap_or(at).min(at));
                 let below = record.o.1.saturating_sub(1);
                 let cap = held_below.entry(record.o.0.clone()).or_insert(below);
                 *cap = (*cap).min(below);
@@ -1168,6 +1123,7 @@ pub fn ingest_snapshot(
         let seq = held_below.get(device).map_or(*seq, |cap| (*seq).min(*cap));
         raise_applied(state, device, seq);
     }
+    retry
 }
 
 struct Change {
@@ -1364,18 +1320,14 @@ fn publish_adapter(
             Some((json, h)) if *json == change.json => h.clone(),
             _ => stamp_of(state, adapter, clock, change),
         };
-        if state
-            .records
-            .get(&change.key)
-            .is_some_and(|known| known.h >= h)
-        {
-            continue;
-        }
         let record = SyncRecord {
             h: h.clone(),
             v: change.value.clone(),
             o: (device.to_owned(), state.seq + 1),
         };
+        if keeps_record(state.records.get(&change.key), &record) {
+            continue;
+        }
         state.put_record(&change.key, record);
         state.outbox.push(Op {
             k: change.key.clone(),
@@ -1442,22 +1394,15 @@ pub fn restore_journal(
                 v: op.v.clone(),
                 o: (file.device.clone(), file.seq),
             };
+            clock.observe(&restored.h);
             if state
                 .records
                 .get(&op.k)
-                .is_some_and(|record| record.h == op.h && record.v == op.v)
-            {
-                state.put_record(&op.k, restored);
-            } else {
-                merge_record(state, &op.k, restored, clock);
-            }
-            if state
-                .records
-                .get(&op.k)
-                .is_some_and(|record| record.h > op.h)
+                .is_some_and(|known| record_order(known, &restored).is_gt())
             {
                 continue;
             }
+            state.put_record(&op.k, restored);
             if op.v.is_null() {
                 state.drop_base(&op.k);
             } else {
@@ -1496,7 +1441,7 @@ pub fn note_file_health(
             continue;
         }
         let since = state.damaged.get(id).copied().unwrap_or(now).min(now);
-        if now - since > give_up {
+        if now.saturating_sub(since) > give_up {
             state.files.insert(
                 id.clone(),
                 FileMeta {
@@ -1539,7 +1484,7 @@ pub fn holds_back(state: &ScopeState, now: Millis, window: Millis) -> bool {
         || state
             .pending_since
             .as_ref()
-            .is_some_and(|p| p.values().any(|at| now - at <= window))
+            .is_some_and(|p| p.values().any(|at| now.saturating_sub(*at) <= window))
 }
 
 pub fn pull_settled(state: &ScopeState) -> bool {
@@ -1578,14 +1523,17 @@ pub fn pull(
     let known = |f: &FileMeta| {
         f.k != FileKind::Bad || bounded && (0..300_000).contains(&now.saturating_sub(f.at))
     };
-    let listing = if state.files.values().all(known) {
+    state.runtime.retry_at.retain(|_, at| now < *at);
+    let listing = if state.runtime.retry_at.is_empty() && state.files.values().all(known) {
         transport.read_known(scope, &state.files)?
     } else {
         let ids: Vec<String> = state
             .files
             .iter()
             .filter(|(_, f)| known(f))
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| id)
+            .chain(state.runtime.retry_at.keys())
+            .cloned()
             .collect();
         transport.read(scope, &ids)?
     };
@@ -1602,7 +1550,11 @@ pub fn pull(
     for (id, file, b) in &parsed {
         match file {
             SyncFile::Snapshot(snapshot) => {
-                ingest_snapshot(state, snapshot, clock, &mut changed);
+                if let Some(at) = ingest_snapshot(state, snapshot, clock, &mut changed) {
+                    state.files.shift_remove(id);
+                    state.runtime.retry_at.insert(id.clone(), at);
+                    continue;
+                }
                 state.files.insert(
                     id.clone(),
                     FileMeta {
@@ -1616,7 +1568,11 @@ pub fn pull(
                 );
             }
             SyncFile::Log(log) => {
-                ingest_log(state, log, clock, &mut changed);
+                if let Some(at) = ingest_log(state, log, clock, &mut changed) {
+                    state.files.shift_remove(id);
+                    state.runtime.retry_at.insert(id.clone(), at);
+                    continue;
+                }
                 state.files.insert(
                     id.clone(),
                     FileMeta {
@@ -1633,6 +1589,7 @@ pub fn pull(
     }
     let present: HashSet<String> = listing.present.iter().cloned().collect();
     state.files.retain(|id, _| present.contains(id));
+    state.runtime.retry_at.retain(|id, _| present.contains(id));
     let read: Vec<String> = parsed.iter().map(|(id, _, _)| id.clone()).collect();
     note_file_health(
         state,
@@ -1643,6 +1600,12 @@ pub fn pull(
         now,
         options.damaged_give_up,
     );
+    state.pending += state
+        .runtime
+        .retry_at
+        .values()
+        .filter(|&&at| at != Millis::MAX)
+        .count() as u64;
     if bounded {
         for id in unreadable {
             if let Some(file) = state.files.get_mut(&id).filter(|f| f.k == FileKind::Bad) {
@@ -1686,7 +1649,7 @@ pub fn retired_by(
     files
         .iter()
         .filter(|(id, f)| {
-            if id.as_str() == snapshot_id || now - f.at < prune_grace {
+            if id.as_str() == snapshot_id || now.saturating_sub(f.at) < prune_grace {
                 return false;
             }
             match f.k {
@@ -1719,7 +1682,9 @@ fn prune(
 
 pub fn compaction_due(state: &ScopeState, now: Millis, options: &ScopeOptions) -> bool {
     let latest = newest_snapshot(&state.files, None);
-    if now - state.snapshot_at.max(latest.map_or(0, |(_, f)| f.at)) < options.compact_interval {
+    if now.saturating_sub(state.snapshot_at.max(latest.map_or(0, |(_, f)| f.at)))
+        < options.compact_interval
+    {
         return false;
     }
     let empty = BTreeMap::new();
@@ -1740,6 +1705,10 @@ pub fn compaction_due(state: &ScopeState, now: Millis, options: &ScopeOptions) -
     logs >= options.compact_after_logs
         || log_bytes as f64
             >= options.compact_log_share * latest.and_then(|(_, f)| f.b).unwrap_or(0) as f64
+}
+
+fn drop_tombstone(now: Millis, wall: Millis, ttl: Millis) -> bool {
+    now.saturating_sub(wall) > ttl || wall.saturating_sub(now) > MOST_CLOCK_LEAD
 }
 
 pub fn compact(
@@ -1772,14 +1741,14 @@ pub fn compact(
     let ttl = if state.extra.is_empty() {
         options.tombstone_ttl
     } else {
-        2 * options.tombstone_ttl
+        options.tombstone_ttl.saturating_mul(2)
     };
     let mut records = IndexMap::new();
     let mut dropped = Vec::new();
     for (key, record) in &state.records {
         let drop = if record.v.is_null() {
             let wall = hlc_wall(&record.h);
-            now - wall > ttl || wall - now > MOST_CLOCK_LEAD
+            drop_tombstone(now, wall, ttl)
         } else {
             options
                 .expired
@@ -1867,8 +1836,14 @@ fn apply_adapter(
         })
         .clone();
     let rebasing_now = rebasing(state, adapter);
-    let (ok, landed, deferred_here, local_metadata) = if held() {
-        (false, HashSet::new(), HashSet::new(), Fields::new())
+    let (ok, landed, deferred_here, settled_as, local_metadata) = if held() {
+        (
+            false,
+            HashSet::new(),
+            HashSet::new(),
+            HashMap::new(),
+            Fields::new(),
+        )
     } else {
         let mut records = ApplyRecords::new(state, now, horizon, mode == "joined", held);
         records.rebasing = rebasing_now;
@@ -1878,6 +1853,7 @@ fn apply_adapter(
             ok,
             landed,
             records.deferred_keys(),
+            records.settled_values(),
             records.local_metadata.into_inner(),
         )
     };
@@ -1922,8 +1898,13 @@ fn apply_adapter(
         apply_as.insert(prefix, "joined".into());
     }
     for key in &mine {
-        if !deferred.contains(key) {
-            settle(state, key);
+        if deferred.contains(key) {
+            continue;
+        }
+        match settled_as.get(key) {
+            Some(Some(local)) => state.put_base(key, canonical(local)),
+            Some(None) => state.drop_base(key),
+            None => settle(state, key),
         }
     }
     let all: Vec<String> = mine.iter().cloned().collect();
@@ -1958,6 +1939,7 @@ pub struct SyncScopeArgs<'a, 'b> {
 
 pub fn sync_scope(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
     struct Indexed<'a>(&'a mut ScopeState);
+    // TRUSTED: dropping the guard only clears the cycle's base index cache, which no verified code reads.
     impl Drop for Indexed<'_> {
         fn drop(&mut self) {
             self.0.runtime.base_index = None;
@@ -2136,7 +2118,7 @@ fn sync_cycle(args: SyncScopeArgs) -> Result<CycleResult, TransportError> {
                 adapter.as_mut(),
                 &mut keys,
                 now(),
-                2 * options.tombstone_ttl,
+                options.tombstone_ttl.saturating_mul(2),
                 &held_fn,
                 &mut deferred,
             );
@@ -2442,7 +2424,7 @@ mod rest_value_tests {
         let ahead = crate::hlc::format_hlc(NOW + 31 * 86_400_000, 0, "peer");
         assert!(matches!(
             merge_remote(&mut state, "k", record(ahead, Value::from(1)), &mut clock),
-            Merged::Refused
+            Merged::Refused(_)
         ));
         assert!(state.records.get("k").is_none());
         let near = crate::hlc::format_hlc(NOW + 60_000, 0, "peer");
@@ -2484,3 +2466,9 @@ mod rest_value_tests {
         assert!(state.records.get("t:fresh").is_some());
     }
 }
+
+#[cfg(test)]
+mod verification;
+
+#[cfg(kani)]
+mod proofs;

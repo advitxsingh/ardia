@@ -6,7 +6,6 @@ use gpui::{Modifiers, SharedString, TestAppContext, VisualTestContext, WindowHan
 
 use super::support::{Browser, InWindow, OpenWindow};
 use super::usage_sharing::{Sharing, sharing_on};
-#[cfg(target_os = "macos")]
 use crate::mock::HostCall;
 use crate::mock::MockUiHost;
 use crate::msg::Msg;
@@ -14,7 +13,6 @@ use crate::settings::SettingsWindowView;
 use crate::window::browser_window::BrowserWindowView;
 use crate::{OpenWindowTarget, UiHost, bind_global_keybindings, open_browser_window};
 
-#[cfg(target_os = "macos")]
 fn bar_loads(browser: &Browser) -> Vec<ardia_state::TabId> {
     browser
         .host
@@ -28,11 +26,10 @@ fn bar_loads(browser: &Browser) -> Vec<ardia_state::TabId> {
 }
 
 #[gpui::test]
-#[cfg(target_os = "macos")]
 fn an_address_opened_in_place_from_the_bar_is_a_bar_load_and_one_in_a_new_tab_is_not(
     cx: &mut TestAppContext,
 ) {
-    let browser = Browser::open(cx);
+    let browser = Browser::open_on(cx, ardia_state::platform::Platform::Mac);
     let tab = browser.active();
     browser.keys(cx, "cmd-l");
     browser.typed(cx, "news.example");
@@ -207,7 +204,13 @@ fn every_window_drag_goes_through_the_counted_hand_off() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&root, &mut files);
-    let raw = [".start_window_move(", "::start_window_move"].map(|call| call.to_owned());
+    let raw = [
+        ".start_window_move(",
+        "::start_window_move",
+        ".start_held_window_move(",
+        "::start_held_window_move",
+    ]
+    .map(|call| call.to_owned());
     let found: Vec<String> = files
         .iter()
         .filter(|file| !file.ends_with("sidebar/header.rs") && !file.ends_with(file!()))

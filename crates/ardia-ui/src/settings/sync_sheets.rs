@@ -1,3 +1,4 @@
+use crate::primitives::tokens::typography::TextRole;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,15 +17,15 @@ use crate::host_data::{SyncStatus, ago, folder_label_on};
 use crate::look::Palette;
 use crate::msg::Msg;
 use crate::platform_copy::{PLATFORM, Platform};
-use crate::primitives::controls::{ButtonKind, Checkbox, PushButton};
+use crate::primitives::controls::{ButtonKind, Checkbox, Notice, NoticeTone, PushButton};
 use crate::primitives::icons::{Icon, icon, symbol_icon};
 use crate::primitives::sheets::{Dialog, dialog_actions};
 use crate::primitives::text_input::{InputEvent, TextInput, multiline_text_field};
 use crate::primitives::tokens::{SheetSize, line_height, radius, space, type_size};
 use crate::settings::SettingsWindowView;
 use crate::sync_api::{
-    FolderInfo, PhraseText, RemoteProfile, SyncAction, SyncAnswer, SyncState, WORDS, device_detail,
-    joined_message, looking_for_profiles, phrase_problem_text, phrase_word_count,
+    FolderInfo, PhraseText, RemoteProfile, SyncAction, SyncAnswer, SyncState, SyncedDevice, WORDS,
+    device_detail, joined_message, looking_for_profiles, phrase_problem_text, phrase_word_count,
     remote_profile_description,
 };
 
@@ -70,6 +71,13 @@ pub enum PhraseChange {
     ChooseThenReenter,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum RecoveryFeedback {
+    CodeHidden,
+    WordsHidden,
+    Failed,
+}
+
 #[derive(Clone, Debug)]
 pub enum SyncSheet {
     RecoveryKit {
@@ -87,6 +95,7 @@ pub enum SyncSheet {
     Connect {
         qr: Option<Arc<Image>>,
         words: Option<Vec<String>>,
+        feedback: Option<RecoveryFeedback>,
     },
     Stop,
     DeleteData {
@@ -119,6 +128,7 @@ impl SyncSheet {
 #[derive(Default)]
 pub struct SyncUi {
     pub sheet: Option<SyncSheet>,
+    sheet_generation: u64,
     pub phrase_input: Option<Entity<TextInput>>,
     pub folder: Option<FolderInfo>,
     pub choosing_google_drive: bool,
@@ -186,14 +196,15 @@ pub fn start(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>
     }));
 }
 
-pub fn refresh(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+pub fn refresh(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) -> bool {
     let status = &view.sync_status;
     let key = (status.enabled, status.engine.state, status.folder.clone());
     if view.sync.seen.as_ref() == Some(&key) {
-        return;
+        return false;
     }
     view.sync.seen = Some(key);
     reload_folder(view, cx);
+    true
 }
 
 fn reload_folder(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
@@ -218,6 +229,7 @@ fn open(
 ) {
     let phrase = matches!(sheet, SyncSheet::Phrase { .. });
     let kit = matches!(sheet, SyncSheet::RecoveryKit { .. });
+    view.sync.sheet_generation = view.sync.sheet_generation.wrapping_add(1);
     view.sync.sheet = Some(sheet);
     if phrase {
         let input = phrase_input(view, window, cx);
@@ -279,6 +291,9 @@ pub fn close(
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
+    if close_menu(view, window, cx) {
+        return;
+    }
     if matches!(
         view.sync.sheet,
         Some(SyncSheet::DeleteData { busy: false, .. })
@@ -316,11 +331,17 @@ fn finish_stop(
 
 fn show_menu(
     view: &mut SettingsWindowView,
+    menu: &'static str,
     items: Vec<NativeMenuItem>,
     window: &mut Window,
     cx: &mut Context<SettingsWindowView>,
 ) {
     let Some(choice) = view.host.show_menu(items) else {
+        view.run_command(
+            &crate::settings::panes::fitted_menu_command(menu),
+            window,
+            cx,
+        );
         return;
     };
     cx.spawn_in(window, async move |view, cx| {
@@ -333,7 +354,13 @@ fn show_menu(
     .detach();
 }
 
+mod in_window_menus;
 mod menus;
+
+pub use in_window_menus::close_menu;
+use in_window_menus::{
+    ADVANCED_MENU, KIT_MENU, MORE_MENU, advanced_items, menu_button, more_items,
+};
 
 pub use menus::{
     advanced_menu_items, advanced_menu_items_on, kit_menu_items, kit_menu_items_on, more_menu_items,
@@ -512,6 +539,36 @@ fn enter_phrase(
     );
 }
 
+fn request_recovery(
+    view: &mut SettingsWindowView,
+    action: SyncAction,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    let generation = view.sync.sheet_generation;
+    let show_code = matches!(action, SyncAction::RecoveryQrCode);
+    ask(view, action, cx, move |view, answer, _| {
+        if view.sync.sheet_generation == generation
+            && let Some(SyncSheet::Connect {
+                qr,
+                words,
+                feedback,
+            }) = view.sync.sheet.as_mut()
+        {
+            *feedback = match answer {
+                SyncAnswer::Image(image) if show_code => {
+                    *qr = image;
+                    qr.is_none().then_some(RecoveryFeedback::CodeHidden)
+                }
+                SyncAnswer::Words(found) if !show_code => {
+                    *words = found;
+                    words.is_none().then_some(RecoveryFeedback::WordsHidden)
+                }
+                _ => Some(RecoveryFeedback::Failed),
+            };
+        }
+    });
+}
+
 pub fn run(
     view: &mut SettingsWindowView,
     id: &str,
@@ -526,21 +583,11 @@ pub fn run(
     let locked = status.engine.state == SyncState::Locked;
     match command {
         "turnOn" => turn_on(view, None, cx),
-        "more" => {
-            let items = more_menu_items(
-                info.as_ref().is_some_and(|i| i.has_sync_data),
-                no_icloud(info.as_ref()),
-            );
-            show_menu(view, items, window, cx);
-        }
+        "more" => show_menu(view, MORE_MENU, more_items(info.as_ref()), window, cx),
         "advanced" => show_menu(
             view,
-            advanced_menu_items(
-                locked,
-                info.as_ref().is_some_and(|i| {
-                    i.exists && crate::sync_api::google_drive_account(&i.path).is_none()
-                }),
-            ),
+            ADVANCED_MENU,
+            advanced_items(locked, info.as_ref()),
             window,
             cx,
         ),
@@ -598,6 +645,7 @@ pub fn run(
             SyncSheet::Connect {
                 qr: None,
                 words: None,
+                feedback: None,
             },
             window,
             cx,
@@ -630,7 +678,7 @@ pub fn run(
                 },
             );
         }
-        "kitMore" => show_menu(view, kit_menu_items(), window, cx),
+        "kitMore" => show_menu(view, KIT_MENU, kit_menu_items(), window, cx),
         "menu:kitCopy" => ask(view, SyncAction::CopyRecoveryKit, cx, |view, answer, _| {
             if let Some(SyncSheet::RecoveryKit { error, .. }) = view.sync.sheet.as_mut() {
                 *error = match answer {
@@ -696,26 +744,12 @@ pub fn run(
             _ => {}
         },
         "phraseConnect" => submit_phrase(view, cx),
-        "showCode" => ask(view, SyncAction::RecoveryQrCode, cx, |view, answer, _| {
-            if let (SyncAnswer::Image(image), Some(SyncSheet::Connect { qr, .. })) =
-                (answer, view.sync.sheet.as_mut())
-            {
-                *qr = image;
-            }
-        }),
+        "showCode" => request_recovery(view, SyncAction::RecoveryQrCode, cx),
         "toggleWords" => {
-            if let Some(SyncSheet::Connect { words: Some(_), .. }) = view.sync.sheet.as_ref() {
-                if let Some(SyncSheet::Connect { words, .. }) = view.sync.sheet.as_mut() {
-                    *words = None;
-                }
-            } else {
-                ask(view, SyncAction::RecoveryWords, cx, |view, answer, _| {
-                    if let (SyncAnswer::Words(found), Some(SyncSheet::Connect { words, .. })) =
-                        (answer, view.sync.sheet.as_mut())
-                    {
-                        *words = found;
-                    }
-                });
+            if let Some(SyncSheet::Connect { words, .. }) = view.sync.sheet.as_mut()
+                && words.take().is_none()
+            {
+                request_recovery(view, SyncAction::RecoveryWords, cx);
             }
         }
         "copyWords" => ask(view, SyncAction::CopyRecoveryPhrase, cx, |_, _, _| {}),
@@ -1054,24 +1088,10 @@ fn recovery_kit_sheet(
             &p,
         ))
         .child(
-            div()
-                .debug_selector(|| "sync-kit-warning".into())
-                .mt(px(space::XL))
-                .p(px(space::ML))
-                .rounded(px(radius::card()))
-                .bg(p.warning.opacity(if p.dark { 0.12 } else { 0.1 }))
-                .flex()
-                .gap(px(space::M))
-                .child(div().flex_none().size(px(16.)).flex().items_center().justify_center().child(icon(Icon::from_symbol("exclamationmark.triangle.fill").unwrap_or(Icon::ExclamationCircleFill), 12., p.warning)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(type_size::small()))
-                        .line_height(px(line_height::body()))
-                        .text_color(p.text)
-                        .child(StyledText::new(warning).with_highlights([(start..start + "another".len(), underline)])),
-                ),
+            div().mt(px(space::XL)).child(
+                Notice::new("sync-kit-warning", NoticeTone::Warning, warning, &p)
+                    .body(StyledText::new(warning).with_highlights([(start..start + "another".len(), underline)])),
+            ),
         )
         .when_some(feedback, |this, (selector, text, color)| {
             this.child(
@@ -1099,13 +1119,13 @@ fn recovery_kit_sheet(
         .on_dismiss(view.emit.dismiss(command("close")))
         .child(div().flex().gap(px(space::XL)).child(left).child(frame))
         .child(dialog_actions(
-            Some(button(
+            Some(menu_button(
                 view,
                 "sync-kit-more",
                 "Other Options",
-                ButtonKind::Plain,
-                false,
-                cmd("kitMore"),
+                "kitMore",
+                KIT_MENU,
+                kit_menu_items,
             )),
             None,
             [
@@ -1157,11 +1177,9 @@ fn sheet_title(
         .flex_col()
         .debug_selector(|| "sync-sheet-title".into())
         .child(
-            div()
+            TextRole::Title
+                .apply(div())
                 .mt(px(-TITLE_LIFT))
-                .text_size(px(type_size::title()))
-                .line_height(px(line_height::title()))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(p.text)
                 .child(title.into()),
         )
@@ -1204,12 +1222,11 @@ fn phrase_sheet(
         .mt(px(space::S - PHRASE_COUNT_LIFT))
         .flex()
         .child(
-            div()
+            TextRole::Caption
+                .apply(div())
                 .debug_selector(|| "sync-phrase-error".into())
                 .flex_1()
                 .min_w_0()
-                .text_size(px(type_size::caption()))
-                .line_height(px(line_height::caption()))
                 .text_color(if error.is_some() {
                     p.destructive
                 } else {
@@ -1324,7 +1341,8 @@ pub fn remote_profile_row(view: &SettingsWindowView, profile: &RemoteProfile) ->
     );
     shown.icon = profile.icon.clone();
     let id = profile.sync_id.clone();
-    row(
+    keyed_row(
+        remote_profile_row_id(profile),
         &p,
         Some(crate::profiles::profile_badge(
             view.host.as_ref(),
@@ -1453,6 +1471,7 @@ fn connect_sheet(
     view: &SettingsWindowView,
     qr: Option<Arc<Image>>,
     words: Option<Vec<String>>,
+    feedback: Option<RecoveryFeedback>,
 ) -> AnyElement {
     let p = view.look.p;
     let frame = SYNC_CODE_SIZE + SYNC_CODE_QUIET * 2.;
@@ -1489,7 +1508,30 @@ fn connect_sheet(
         .text_size(px(type_size::small()))
         .line_height(px(line_height::body()))
         .text_color(p.text_secondary)
-        .child(QR_NOTE);
+        .child(QR_NOTE)
+        .children(feedback.map(|feedback| {
+            let notice = match feedback {
+                RecoveryFeedback::CodeHidden => Notice::new(
+                    "sync-connect-verification",
+                    NoticeTone::Info,
+                    "The code wasn’t shown. Check that device authentication is available, then try Show Code again.",
+                    &p,
+                ),
+                RecoveryFeedback::WordsHidden => Notice::new(
+                    "sync-connect-verification",
+                    NoticeTone::Info,
+                    "The words weren’t shown. Check that device authentication is available, then try Show Words again.",
+                    &p,
+                ),
+                RecoveryFeedback::Failed => Notice::new(
+                    "sync-connect-failed",
+                    NoticeTone::Error,
+                    "Couldn’t load your recovery information. Check that Sync is on and try again.",
+                    &p,
+                ),
+            };
+            div().mt(px(space::M)).child(notice)
+        }));
     let grid = words.as_ref().map(|words| {
         div()
             .debug_selector(|| "sync-words".into())
@@ -1500,12 +1542,11 @@ fn connect_sheet(
             .flex()
             .flex_wrap()
             .children(words.iter().enumerate().map(|(i, word)| {
-                div()
+                TextRole::Supporting
+                    .apply(div())
                     .w(gpui::relative(0.25))
                     .py(px(space::XS))
                     .font_family(crate::look::mono_font())
-                    .text_size(px(type_size::small()))
-                    .line_height(px(line_height::small()))
                     .flex()
                     .child(
                         div()
@@ -1712,7 +1753,11 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
             error,
         } => phrase_sheet(view, folder, change, busy, error, cx),
         SyncSheet::Joined => joined_sheet(view),
-        SyncSheet::Connect { qr, words } => connect_sheet(view, qr, words),
+        SyncSheet::Connect {
+            qr,
+            words,
+            feedback,
+        } => connect_sheet(view, qr, words, feedback),
         SyncSheet::Stop => stop_sheet(view),
         SyncSheet::DeleteData { understood, busy } => delete_sheet(view, understood, busy),
     })
@@ -1725,34 +1770,35 @@ pub fn row(
     detail: Option<String>,
     buttons: Vec<AnyElement>,
 ) -> AnyElement {
-    div()
-        .min_h(px(crate::settings::panes::ROW_MIN_HEIGHT))
-        .px(px(crate::settings::panes::ROW_PAD_X))
-        .py(px(crate::settings::panes::ROW_PAD_Y))
-        .flex()
-        .items_center()
-        .gap(px(space::L))
-        .children(glyph)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .when_some(title, |this, title| {
-                    this.child(crate::settings::panes::body_text().child(SharedString::from(title)))
-                })
-                .when_some(detail, |this, detail| {
-                    this.child(
-                        div()
-                            .mt(px(space::XXS))
-                            .text_size(px(crate::primitives::tokens::type_size::caption()))
-                            .line_height(px(crate::primitives::tokens::line_height::caption()))
-                            .text_color(p.text_secondary)
-                            .child(SharedString::from(detail)),
-                    )
-                }),
-        )
+    let id = SharedString::from(format!(
+        "sync-row:{}",
+        title.as_deref().or(detail.as_deref()).unwrap_or_default()
+    ));
+    keyed_row(id, p, glyph, title, detail, buttons)
+}
+
+fn remote_profile_row_id(profile: &RemoteProfile) -> SharedString {
+    format!("sync-remote-row:{}", profile.sync_id).into()
+}
+
+fn device_row_id(device: &SyncedDevice) -> SharedString {
+    format!("sync-device-row:{}", device.id).into()
+}
+
+pub fn keyed_row(
+    id: SharedString,
+    p: &Palette,
+    glyph: Option<AnyElement>,
+    title: Option<String>,
+    detail: Option<String>,
+    buttons: Vec<AnyElement>,
+) -> AnyElement {
+    crate::primitives::list::Row::new(id, p)
+        .when_some(glyph, |row, glyph| row.icon(glyph))
+        .when_some(title, |row, title| {
+            row.title_element(crate::settings::panes::body_text().child(SharedString::from(title)))
+        })
+        .when_some(detail, |row, detail| row.description(detail))
         .children(buttons)
         .into_any_element()
 }
@@ -1771,7 +1817,8 @@ pub fn sync_icon(on: bool, p: &Palette) -> AnyElement {
         .rounded_full()
         .bg(if on { p.form_accent } else { p.control })
         .when(!on, |this| {
-            this.border(px(0.5)).border_color(p.control_border)
+            this.border(px(crate::primitives::tokens::HAIRLINE))
+                .border_color(p.control_border)
         })
         .flex()
         .items_center()
@@ -1800,6 +1847,22 @@ pub fn off_detail_on(platform: Platform, info: Option<&FolderInfo>) -> String {
     }
 }
 
+fn lit(view: &SettingsWindowView, rows: Vec<AnyElement>) -> Vec<AnyElement> {
+    let parts = [
+        "general.sync",
+        "general.syncFolder",
+        "general.whatSyncs",
+        "general.syncDevices",
+    ];
+    let glow = |index: usize| parts.get(index).map_or(0.0, |id| view.flash_glow(id));
+    rows.into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            crate::primitives::list::revealed_row(row, glow(index), &view.look.p).into_any_element()
+        })
+        .collect()
+}
+
 fn header(
     p: &Palette,
     title: &'static str,
@@ -1812,11 +1875,10 @@ fn header(
 }
 
 fn caption(p: &Palette, text: String, destructive: bool) -> AnyElement {
-    div()
+    TextRole::Caption
+        .apply(div())
         .debug_selector(|| "sync-failure".into())
         .mt(px(space::M))
-        .text_size(px(type_size::caption()))
-        .line_height(px(line_height::caption()))
         .text_color(if destructive {
             p.destructive
         } else {
@@ -1844,12 +1906,11 @@ fn error_row(p: &Palette, error: String) -> AnyElement {
                 .child(icon(Icon::ExclamationCircleFill, 11., p.destructive)),
         )
         .child(
-            div()
+            TextRole::Caption
+                .apply(div())
                 .debug_selector(|| "sync-error-text".into())
                 .flex_1()
                 .min_w_0()
-                .text_size(px(type_size::caption()))
-                .line_height(px(line_height::caption()))
                 .text_color(p.text_secondary)
                 .child(SharedString::from(error)),
         )
@@ -1871,13 +1932,16 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
         return out
             .child(crate::primitives::list::group(
                 &p,
-                vec![row(
-                    &p,
-                    None,
-                    Some("Sync".into()),
-                    Some("Sync isn’t available in this build.".into()),
-                    Vec::new(),
-                )],
+                lit(
+                    view,
+                    vec![row(
+                        &p,
+                        None,
+                        Some("Sync".into()),
+                        Some("Sync isn’t available in this build.".into()),
+                        Vec::new(),
+                    )],
+                ),
             ))
             .into_any_element();
     }
@@ -1910,14 +1974,9 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             Some("Sync".into()),
             Some(off_detail(info.as_ref())),
             vec![
-                button(
-                    view,
-                    "sync-more",
-                    "More",
-                    ButtonKind::Plain,
-                    false,
-                    cmd("more"),
-                ),
+                menu_button(view, "sync-more", "More", "more", MORE_MENU, || {
+                    more_items(info.as_ref())
+                }),
                 primary,
             ],
         )];
@@ -1989,7 +2048,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                             "exclamationmark.icloud",
                             Icon::ExclamationCircleFill,
                             14.,
-                            p.warning,
+                            p.panel_text.warning_glyph,
                         ))
                         .into_any_element(),
                 ),
@@ -2032,7 +2091,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 )],
             ));
         }
-        out = out.child(crate::primitives::list::group(&p, rows));
+        out = out.child(crate::primitives::list::group(&p, lit(view, rows)));
         if let Some(failure) = view.sync.failure.clone() {
             out = out.child(caption(&p, failure, true));
         }
@@ -2103,13 +2162,13 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             Some(engine.status_line(status.last_synced_at, engine.pending, since)),
             vec![
                 first,
-                button(
+                menu_button(
                     view,
                     "sync-advanced",
                     "Advanced…",
-                    ButtonKind::Plain,
-                    false,
-                    cmd("advanced"),
+                    "advanced",
+                    ADVANCED_MENU,
+                    || advanced_items(locked, info.as_ref()),
                 ),
             ],
         ),
@@ -2172,7 +2231,8 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
                 cmd(&format!("removeDevice:{}", device.id)),
             )
         });
-        rows.push(row(
+        rows.push(keyed_row(
+            device_row_id(device),
             &p,
             None,
             Some(title),
@@ -2180,7 +2240,7 @@ pub fn section(view: &SettingsWindowView) -> AnyElement {
             remove.into_iter().collect(),
         ));
     }
-    out = out.child(crate::primitives::list::group(&p, rows));
+    out = out.child(crate::primitives::list::group(&p, lit(view, rows)));
     if let Some(failure) = view.sync.failure.clone() {
         out = out.child(caption(&p, failure, true));
     }
@@ -2300,6 +2360,29 @@ mod tests {
         assert_eq!(
             adv_ids(Platform::Linux),
             ["kit!", "-", "now", "reveal!", "-", "stop"]
+        );
+    }
+
+    #[test]
+    fn same_named_profiles_and_devices_keep_distinct_row_ids() {
+        let profile = |sync_id: &str| RemoteProfile {
+            sync_id: sync_id.into(),
+            name: "Personal".into(),
+            ..RemoteProfile::default()
+        };
+        assert_ne!(
+            remote_profile_row_id(&profile("a")),
+            remote_profile_row_id(&profile("b"))
+        );
+        let device = |id: &str| SyncedDevice {
+            id: id.into(),
+            name: "MacBook".into(),
+            ..SyncedDevice::default()
+        };
+        assert_ne!(device_row_id(&device("a")), device_row_id(&device("b")));
+        assert_ne!(
+            remote_profile_row_id(&profile("a")),
+            device_row_id(&device("a"))
         );
     }
 
@@ -2538,7 +2621,7 @@ mod tests {
     #[test]
     fn the_mac_keeps_its_icloud_drive_copy() {
         let copy = cloud_drive_off_copy();
-        if cfg!(target_os = "macos") {
+        if Platform::current().is_mac() {
             assert_eq!(copy.title, "iCloud Drive is off on this Mac");
         }
         assert_eq!(copy.button, "Open iCloud Settings");

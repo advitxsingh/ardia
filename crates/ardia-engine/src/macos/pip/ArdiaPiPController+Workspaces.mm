@@ -58,6 +58,7 @@ NSWindowCollectionBehavior LittleWindowBehavior(NSWindow *window, NSWindowCollec
 
 __weak NSWindow *gPopupOpener;
 __weak NSWindow *gOpeningPopup;
+uint64_t gPopupGeneration;
 
 BOOL FollowsToActiveSpace(NSWindow *opener) {
   return MarkedToJoinFullScreenSpaces(opener) && (opener.collectionBehavior & NSWindowCollectionBehaviorMoveToActiveSpace);
@@ -67,17 +68,23 @@ void FloatWithOpener(NSWindow *popup, NSWindow *opener) {
   if (opener.level >= NSFloatingWindowLevel && popup.level < opener.level) popup.level = opener.level;
 }
 
-void SettleWhenOpenerCloses(NSWindow *popup, NSWindow *opener) {
+void SettleWhenOpenerCloses(NSWindow *popup, NSWindow *opener, NSAccessibilitySubrole subrole = nil) {
   if (popup.level < NSFloatingWindowLevel) return;
-  __weak NSWindow *floating = popup;
-  __block id token = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification
-                                                                     object:opener
-                                                                      queue:nil
-                                                                 usingBlock:^(NSNotification *) {
-                                                                   floating.level = NSNormalWindowLevel;
-                                                                   [NSNotificationCenter.defaultCenter removeObserver:token];
-                                                                   token = nil;
-                                                                 }];
+  NSAccessibilitySubrole original = subrole ? popup.accessibilitySubrole : nil;
+  if (subrole) popup.accessibilitySubrole = subrole;
+  __weak NSWindow *floating = popup, *parent = opener;
+  __block id token = [NSNotificationCenter.defaultCenter
+      addObserverForName:NSWindowWillCloseNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification *note) {
+                if (note.object != parent && note.object != floating) return;
+                [NSNotificationCenter.defaultCenter removeObserver:token];
+                token = nil;
+                if (note.object != parent) return;
+                floating.level = NSNormalWindowLevel;
+                if (subrole) floating.accessibilitySubrole = original;
+              }];
 }
 
 void FollowLittleWindow(Class windowClass) {
@@ -148,18 +155,38 @@ extern "C" void ardia_bridge_prepare_little_link_window(void *window) {
   }
 }
 
+extern "C" void ardia_bridge_bring_little_window_here(void *window) {
+  if (!window || !NSThread.isMainThread) return;
+  NSWindow *little = (__bridge NSWindow *)window;
+  if (little.isOnActiveSpace) return;
+  little.collectionBehavior = LittleWindowBehavior(little, little.collectionBehavior);
+  [little orderOut:nil];
+  [little orderFrontRegardless];
+}
+
+void ardia_host::PreparePagePopup(NSWindow *popup, NSWindow *opener) {
+  if (!opener) return;
+  if (FollowsToActiveSpace(opener)) popup.collectionBehavior = LittleWindowBehavior(popup, popup.collectionBehavior);
+  if (opener.level < NSFloatingWindowLevel) return;
+  FloatWithOpener(popup, opener);
+  SettleWhenOpenerCloses(popup, opener, NSAccessibilityFloatingWindowSubrole);
+}
+
 void ardia_host::ChromeAppWindowFrom(NSWindow *opener) {
+  const uint64_t generation = ++gPopupGeneration;
   gOpeningPopup = nil;
   gPopupOpener = nil;
   if (!opener || (!FollowsToActiveSpace(opener) && opener.level < NSFloatingWindowLevel)) return;
   gPopupOpener = opener;
   dispatch_async(dispatch_get_main_queue(), ^{
-    if (gPopupOpener && gOpeningPopup) {
-      FloatWithOpener(gOpeningPopup, gPopupOpener);
-      SettleWhenOpenerCloses(gOpeningPopup, gPopupOpener);
-    }
+    if (generation != gPopupGeneration) return;
+    NSWindow *popup = gOpeningPopup;
+    NSWindow *popupOpener = gPopupOpener;
     gPopupOpener = nil;
     gOpeningPopup = nil;
+    if (!popup || !popupOpener) return;
+    FloatWithOpener(popup, popupOpener);
+    SettleWhenOpenerCloses(popup, popupOpener);
   });
 }
 

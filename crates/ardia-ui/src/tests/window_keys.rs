@@ -97,7 +97,6 @@ fn count_quit(calls: &[HostCall]) -> usize {
         .count()
 }
 
-#[cfg(not(target_os = "macos"))]
 fn count_settings(calls: &[HostCall]) -> usize {
     calls
         .iter()
@@ -124,9 +123,14 @@ fn patch_setting(host: &MockUiHost, key: &str, value: impl Into<serde_json::Valu
     });
 }
 
-#[cfg(not(target_os = "macos"))]
-fn with_shortcuts(cx: &mut TestAppContext, shortcuts: serde_json::Value) -> Browser {
-    Browser::open_with(cx, |host| patch_setting(host, "shortcuts", shortcuts))
+fn with_shortcuts_on(
+    cx: &mut TestAppContext,
+    platform: ardia_state::platform::Platform,
+    shortcuts: serde_json::Value,
+) -> Browser {
+    Browser::open_on_with(cx, platform, |host| {
+        patch_setting(host, "shortcuts", shortcuts)
+    })
 }
 
 fn set_setting(
@@ -222,83 +226,165 @@ fn window_full(b: &Browser, cx: &mut TestAppContext) -> bool {
 
 #[gpui::test]
 fn the_quit_shortcut_dispatches_through_the_browser_window(cx: &mut TestAppContext) {
-    let b = Browser::open(cx);
-    b.host.take_calls();
-    let key = if cfg!(target_os = "macos") {
-        "cmd-q"
-    } else {
-        "ctrl-shift-q"
-    };
-    b.keys(cx, key);
-    assert_eq!(
-        count_quit(&b.host.take_calls()),
-        usize::from(!cfg!(target_os = "macos"))
-    );
+    use ardia_state::platform::Platform;
+    for platform in Platform::ALL {
+        let b = Browser::open_on(cx, platform);
+        b.host.take_calls();
+        let key = if platform.is_mac() {
+            "cmd-q"
+        } else {
+            "ctrl-shift-q"
+        };
+        b.keys(cx, key);
+        assert_eq!(
+            count_quit(&b.host.take_calls()),
+            usize::from(!platform.is_mac()),
+            "{platform:?}"
+        );
+    }
 }
 
 #[gpui::test]
-#[cfg(not(target_os = "macos"))]
 fn desktop_quit_settings_and_command_bar_shortcuts_on_windows_and_linux(cx: &mut TestAppContext) {
-    let b = with_shortcuts(
-        cx,
-        serde_json::json!({"std:quit:": ["q", "command", "option"]}),
-    );
-    b.host.take_calls();
-    b.keys(cx, "ctrl-shift-q");
-    assert_eq!(count_quit(&b.host.take_calls()), 0);
-    b.keys(cx, "ctrl-alt-q");
-    assert_eq!(count_quit(&b.host.take_calls()), 1);
+    use ardia_state::platform::Platform;
+    for platform in [Platform::Windows, Platform::Linux] {
+        let b = with_shortcuts_on(
+            cx,
+            platform,
+            serde_json::json!({"std:quit:": ["q", "command", "option"]}),
+        );
+        b.host.take_calls();
+        b.keys(cx, "ctrl-shift-q");
+        assert_eq!(count_quit(&b.host.take_calls()), 0, "{platform:?}");
+        b.keys(cx, "ctrl-alt-q");
+        assert_eq!(count_quit(&b.host.take_calls()), 1, "{platform:?}");
 
-    let b = with_shortcuts(
-        cx,
-        serde_json::json!({"openSettings": ["q", "command", "shift"]}),
-    );
-    b.host.take_calls();
-    b.keys(cx, "ctrl-shift-q");
-    let calls = b.host.take_calls();
-    assert_eq!((count_quit(&calls), count_settings(&calls)), (0, 1));
+        let b = with_shortcuts_on(
+            cx,
+            platform,
+            serde_json::json!({"openSettings": ["q", "command", "shift"]}),
+        );
+        b.host.take_calls();
+        b.keys(cx, "ctrl-shift-q");
+        let calls = b.host.take_calls();
+        assert_eq!(
+            (count_quit(&calls), count_settings(&calls)),
+            (0, 1),
+            "{platform:?}"
+        );
 
-    let b = Browser::open(cx);
-    b.host.take_calls();
-    b.keys(cx, "ctrl-,");
-    assert!(count_settings(&b.host.take_calls()) == 1 && !b.view(cx, |v| v.panel().is_open()));
-    b.keys(cx, "ctrl-t");
-    assert!(b.view(cx, |v| v.panel().is_open()));
-    b.keys(cx, "escape");
-    b.keys(cx, "ctrl-l");
-    assert!(b.view(cx, |v| v.panel().is_open()));
-    let before = b.state().window_order.len();
-    b.keys(cx, "ctrl-n");
-    assert_eq!(b.state().window_order.len(), before + 1);
+        let b = Browser::open_on(cx, platform);
+        b.host.take_calls();
+        b.keys(cx, "ctrl-,");
+        assert!(
+            count_settings(&b.host.take_calls()) == 1 && !b.view(cx, |v| v.panel().is_open()),
+            "{platform:?}"
+        );
+        b.keys(cx, "ctrl-t");
+        assert!(b.view(cx, |v| v.panel().is_open()), "{platform:?}");
+        b.keys(cx, "escape");
+        b.keys(cx, "ctrl-l");
+        assert!(b.view(cx, |v| v.panel().is_open()), "{platform:?}");
+        let before = b.state().window_order.len();
+        b.keys(cx, "ctrl-n");
+        assert_eq!(b.state().window_order.len(), before + 1, "{platform:?}");
+    }
 }
 
 #[gpui::test]
-#[cfg(not(target_os = "macos"))]
 fn the_ctrl_tab_switcher_stays_open_through_shift_and_commits_when_ctrl_goes_up(
     cx: &mut TestAppContext,
 ) {
-    let b = Browser::open(cx);
-    set_setting(&b, cx, "tabSwitcherOrder", "inOrder");
-    let first = b.active();
-    for i in 0..3 {
-        b.new_tab(cx, &format!("https://switch{i}.example/"));
+    use ardia_state::platform::Platform;
+    for platform in [Platform::Windows, Platform::Linux] {
+        let b = Browser::open_on(cx, platform);
+        set_setting(&b, cx, "tabSwitcherOrder", "inOrder");
+        let first = b.active();
+        for i in 0..3 {
+            b.new_tab(cx, &format!("https://switch{i}.example/"));
+        }
+        b.activate_tab(cx, &first);
+        let set_mods = |cx: &mut TestAppContext, mods: Modifiers| {
+            let mut v = b.visual(cx);
+            v.simulate_modifiers_change(mods);
+            v.run_until_parked();
+        };
+        let win = b.window.as_str().to_owned();
+        let mut mods = Modifiers::control();
+        set_mods(cx, mods);
+        b.keys(cx, "ctrl-tab");
+        assert!(crate::sidebar::tab_switcher::is_open(&win), "{platform:?}");
+        mods.shift = true;
+        set_mods(cx, mods);
+        assert!(crate::sidebar::tab_switcher::is_open(&win), "{platform:?}");
+        set_mods(cx, Modifiers::none());
+        assert!(
+            !crate::sidebar::tab_switcher::is_open(&win) && b.active() != first,
+            "{platform:?}"
+        );
     }
-    b.activate_tab(cx, &first);
-    let set_mods = |cx: &mut TestAppContext, mods: Modifiers| {
-        let mut v = b.visual(cx);
-        v.simulate_modifiers_change(mods);
-        v.run_until_parked();
-    };
-    let win = b.window.as_str().to_owned();
-    let mut mods = Modifiers::control();
-    set_mods(cx, mods);
-    b.keys(cx, "ctrl-tab");
-    assert!(crate::sidebar::tab_switcher::is_open(&win));
-    mods.shift = true;
-    set_mods(cx, mods);
-    assert!(crate::sidebar::tab_switcher::is_open(&win));
-    set_mods(cx, Modifiers::none());
-    assert!(!crate::sidebar::tab_switcher::is_open(&win) && b.active() != first);
+}
+
+#[gpui::test]
+fn every_close_route_closes_a_loaded_new_tab_home_beside_a_sleeping_pin(cx: &mut TestAppContext) {
+    for route in [
+        LastTabClose::CommandW,
+        LastTabClose::FileMenu,
+        LastTabClose::CloseButton,
+        LastTabClose::MiddleClick,
+    ] {
+        let (b, pin) = open_tab(cx);
+        set_setting(&b, cx, "newTabOpens", "page");
+        set_setting(&b, cx, "newTabUrl", "https://home.example/");
+        b.act(
+            cx,
+            Action::SetPin {
+                tab: pin.clone(),
+                pin: Some(TabPin::TILE),
+            },
+        );
+        let page = b.new_tab(cx, "https://page.example/");
+        b.act(
+            cx,
+            Action::CloseTabs {
+                tabs: vec![pin],
+                last_closes_window: false,
+            },
+        );
+        let first = close_with(&b, cx, &page, route);
+        assert!(first.tab_gone && first.window_kept, "{route:?}");
+        let home = b.active();
+        assert_ne!(home, page, "{route:?}");
+        assert!(
+            b.state().is_empty_card_tab(&b.state().tabs[&home]),
+            "{route:?}"
+        );
+        let choice = b.host.new_tab_home(&b.window);
+        b.act(
+            cx,
+            Action::Navigate {
+                tab: home.clone(),
+                input: choice.url.clone().unwrap(),
+            },
+        );
+        b.host.opened_new_tab_home(&home, &choice);
+        b.act(
+            cx,
+            Action::UpdatePage {
+                tab: home.clone(),
+                update: PageUpdate {
+                    url: choice.url,
+                    loading: Some(false),
+                    ..Default::default()
+                },
+            },
+        );
+        let second = close_with(&b, cx, &home, route);
+        assert!(
+            second.tab_gone && !second.window_kept,
+            "{route:?} closes the window on the untouched home"
+        );
+    }
 }
 
 #[gpui::test]
@@ -376,13 +462,23 @@ fn close_the_last_tab(
         host.dispatch(Action::SetLastTabKeepsWindow { keeps });
     });
     let tab = b.active();
+    close_with(&b, cx, &tab, route)
+}
+
+fn close_with(
+    b: &Browser,
+    cx: &mut TestAppContext,
+    tab: &TabId,
+    route: LastTabClose,
+) -> AfterLastTab {
+    let tab = tab.clone();
     let press = |msg: crate::msg::Msg, cx: &mut TestAppContext| {
         b.handle.with_view(cx, |v, w, cx| v.handle(msg, w, cx));
         cx.run_until_parked();
     };
     match route {
         LastTabClose::CommandW => b.keys(cx, "cmd-w"),
-        LastTabClose::FileMenu => run_command(&b, cx, "closeTab"),
+        LastTabClose::FileMenu => run_command(b, cx, "closeTab"),
         LastTabClose::CloseButton => press(crate::msg::Msg::PressTabClose(tab.clone()), cx),
         LastTabClose::MiddleClick => {
             press(crate::msg::Msg::MiddlePressTab(tab.clone()), cx);
@@ -714,9 +810,10 @@ fn empty_pane_and_pinned_folder_panel_keys(cx: &mut TestAppContext) {
                 url: None,
             },
         );
-        b.redraw(cx);
+        b.settle_split_motion(cx);
         b.active()
     };
+    let _clock = super::support::SteppedClock::start();
     let b = Browser::open(cx);
     let empty = open_empty(&b, cx, SplitSide::Right);
     b.typed(cx, "abc");
@@ -841,7 +938,7 @@ fn pane_drag_ends_when_released_outside_or_hidden(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn page_full_screen_covers_draw_probes_and_private_windows(cx: &mut TestAppContext) {
-    let draw_wait = crate::window::page_full_screen::DRAW_WAIT;
+    let draw_wait = crate::window::page_full_screen::DRAW_TIMEOUT;
     let (b, tab) = open_tab(cx);
     b.host.hold_covers();
     page_fs(&b, cx, &tab, true);

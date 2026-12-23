@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use ardia_state::ProfileId;
 use ardia_state::air_traffic::{LinkCondition, OpenAs, Rule, Target};
+use ardia_state::duplicate_tabs::{PageKey, same_page_key};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
@@ -418,18 +419,18 @@ impl AppCoordinator {
         entries.reverse();
         let added = entries.len();
         if added > 0 {
-            let mut next = (*self.store.snapshot()).clone();
-            let mut closed = (*next.closed).clone();
-            let mut cleaned = closed.cleaned_tabs.clone();
-            cleaned.extend(entries);
-            cleaned.sort_by_key(|c| c.closed_at);
-            let over = cleaned
-                .len()
-                .saturating_sub(ardia_state::closed::MAX_CLEANED);
-            cleaned.drain(..over);
-            closed.cleaned_tabs = cleaned;
-            next.closed = std::sync::Arc::new(closed);
-            self.store.replace(next);
+            self.store.edit(|state| {
+                let mut next = state.clone();
+                let closed = std::sync::Arc::make_mut(&mut next.closed);
+                let cleaned = &mut closed.cleaned_tabs;
+                cleaned.extend(entries.iter().cloned());
+                cleaned.sort_by_key(|c| c.closed_at);
+                let over = cleaned
+                    .len()
+                    .saturating_sub(ardia_state::closed::MAX_CLEANED);
+                cleaned.drain(..over);
+                Some((next, ()))
+            });
         }
         out.tabs = added;
         out.over_quota = seen.len().saturating_sub(added + out.already);
@@ -555,10 +556,7 @@ impl AppCoordinator {
             tabs: Vec<IncomingTab>,
             skipped: usize,
             folders: Vec<(&'a PinNode, std::ops::Range<usize>)>,
-            seen_pages: HashSet<String>,
-        }
-        fn page_of(url: &str) -> String {
-            url.split('#').next().unwrap_or(url).to_owned()
+            seen_pages: HashSet<PageKey<'a>>,
         }
         fn walk<'a>(ctx: &mut FolderWalk<'a>, node: &'a PinNode, depth: usize) {
             if depth > 64 {
@@ -575,10 +573,10 @@ impl AppCoordinator {
                     }
                 };
                 match (&child.url, child.role.as_deref()) {
-                    (Some(_), _) => {
+                    (Some(url), _) => {
                         let mut tab = IncomingTab::from_pin(child, None);
                         tab.pin = None;
-                        if ctx.seen_pages.insert(page_of(&tab.url)) {
+                        if ctx.seen_pages.insert(same_page_key(url)) {
                             take(ctx, tab);
                         }
                     }
@@ -596,7 +594,7 @@ impl AppCoordinator {
                             && panes.iter().all(|p| {
                                 p.url
                                     .as_deref()
-                                    .is_some_and(|u| ctx.seen_pages.contains(&page_of(u)))
+                                    .is_some_and(|u| ctx.seen_pages.contains(&same_page_key(u)))
                             })
                         {
                             continue;
@@ -605,7 +603,9 @@ impl AppCoordinator {
                             let mut tab =
                                 IncomingTab::from_pin(pane, Some(format!("folder-{at}-{index}")));
                             tab.pin = None;
-                            ctx.seen_pages.insert(page_of(&tab.url));
+                            if let Some(url) = pane.url.as_deref() {
+                                ctx.seen_pages.insert(same_page_key(url));
+                            }
                             take(ctx, tab);
                         }
                     }
@@ -627,7 +627,7 @@ impl AppCoordinator {
         if usable.is_empty() {
             return (0, 0, None);
         }
-        let Some(window) = self.import_window(profile) else {
+        let Some(window) = self.window_for_tabs(profile, usable.len()) else {
             return (0, 0, None);
         };
         let mut groups = 0;

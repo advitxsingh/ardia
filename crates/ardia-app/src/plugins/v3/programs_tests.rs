@@ -22,18 +22,31 @@ pub struct Bench {
     pub manager: Arc<Manager>,
 }
 
+pub fn idle_manager(scratch: &Scratch, data: &Path, config: &Path) -> Arc<Manager> {
+    let manager = Manager::new(
+        ManagerConfig::isolated(data, config, false),
+        Arc::new(NoBrowser),
+        Arc::new(Quiet),
+    );
+    manager.set_program_places(Ok(v3_places(scratch.places.clone())));
+    manager
+}
+
 pub fn bench() -> Bench {
     let scratch = scratch();
     let data = scratch.root.join("data");
     let config = scratch.root.join("config");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&config).unwrap();
-    let manager = Manager::new(
-        ManagerConfig::isolated(&data, &config, false),
-        Arc::new(NoBrowser),
-        Arc::new(Quiet),
-    );
-    manager.set_program_places(Ok(v3_places(scratch.places.clone())));
+    super::manager::upgrade::write_marker(
+        &data,
+        &super::manager::upgrade::UpgradeMarker {
+            command_line_turned_on_once: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let manager = idle_manager(&scratch, &data, &config);
     Bench {
         scratch,
         data,

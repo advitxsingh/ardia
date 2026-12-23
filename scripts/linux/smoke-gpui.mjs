@@ -11,6 +11,11 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 
 import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFeatureChecks } from "../verify-packaged-features.mjs";
+import { blockerSeedProblems } from "../ubo/seed.mjs";
+import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
+import { checkLaunchWork, skipReason } from "./launch-work.mjs";
+import { browserProcess, noBrowserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -21,13 +26,17 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
      - status (started=true, windows>=1)
-     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false)
+     - the first drawn frame (up to 30 s, and over 5 s is printed as a slow start), before any tab is asked for
+     - new_tab + list_tabs against a loopback HTTP server (title "Ardia GPUI Smoke", loading=false), and with
+       --require-ubo how long this first page waited for uBlock Origin (reported, never a failure)
      - the page painted: at least 40000 pixels of its rgb(255,0,255) background on the X screen (without --wayland)
        (scripts/linux/screen_color.py reads the root window Ardia runs on)
      - on X11, a right-click on the sidebar opens its context menu over the page and a click on the page closes it
        again (x11-menu.png, x11-menu-page-click.png; scripts/linux/x11_click.py clicks through XTEST), then with
        New Tab set to the command bar Ctrl+T over the page shows the bar over it and a click on the page closes it
        (x11-command-bar.png, x11-command-bar-page-click.png; x11_click.py --keys types the chord)
+     - with --wayland, keep a virtual keyboard attached, wait for sway focus and GPUI's initial modifiers,
+       then type Ctrl+T once and check the tab count grows before opening the smoke page
      - with --wayland, the page on screen: grim finds the smoke page's colour pattern filling its viewport
        (wayland-page.png beside smoke-gpui.md), swaymsg clicks its field through the seat's cursor and the
        page counts exactly one click, wtype types into it through a virtual keyboard and the page sees the
@@ -42,10 +51,18 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
      - the packaged features (scripts/verify-packaged-features.mjs, in this same launch): content blocking answers
        Settings, uBlock Origin blocks an ad request, Settings › Updates is set up, Settings copy names no other
        platform, extensions are listed and chrome://extensions renders (features/features.md beside smoke-gpui.md)
+     - on X11 (unless --no-menu) and on Wayland, a probe extension loaded with --load-extension: a click on Site Controls
+       lists it, a click on it opens its popup over the page once loaded, a click inside reaches the popup and a second
+       one closes it with window.close(), and Ardia keeps running (x11-extension-*.png, wayland-extension-*.png)
+     - with --wayland, Ctrl+W on a page with a leave handler closes it, and then the page open before it and one opened
+       afterwards each take a click, a key and a wheel event
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
+  5. Launches once more on the same data folder and compares the main thread's work before the first window with
+     scripts/linux/launch-work.json (scripts/linux/launch-work.mjs).
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
-  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md.
+  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md. When Ardia doesn't answer in time, the main
+  thread's stack goes to main-thread-stack.txt (start-main-thread-stack.txt while it still starts).
 
 Options:
   --app DIR              an extracted package root or runtime directory
@@ -66,6 +83,8 @@ Options:
   --allow-chrome-input-gap
                          with --wayland, report Ardia ignoring input while no web page is open as WARN instead of
                          FAIL, for an engine that isn't this commit's own (Linux CI's nearest engine)
+  --no-leave-page        with --wayland, skip closing a page with a leave handler and checking that other pages still take
+                         clicks, keys and wheel events, for an engine that isn't this commit's own
   --record               film the run to an MP4 beside smoke-gpui.md, 30 fps 4:2:0 H.264: wayland-smoke.mp4 from
                          wf-recorder on sway's output with --wayland (-D, since a damage-driven wf-recorder hangs on
                          SIGINT while the screen is still), x11-smoke.mp4 from ffmpeg x11grab on the X display
@@ -77,9 +96,13 @@ Options:
                          compositing desktop as on GNOME, KDE and XWayland and hosted pages take the frame-hint path;
                          the launch fails if no compositor comes up or the one it started goes away
   --no-features          skip the packaged feature checks (scripts/verify-packaged-features.mjs)
-  --no-menu              skip the X11 sidebar menu and command bar checks
+  --logout               end Ardia with SIGTERM, as a logout does, right after opening a tab, instead of with quit, and
+                         check that the tab is saved and the session marked as ended
+  --no-menu              skip the X11 sidebar menu, command bar and extension popup checks
   --features-known ID    report feature check ID as a known gap on top of its KNOWN_GAPS (repeatable)
   -h, --help             show this help`;
+
+export { isTransientStartupTimeout, statusReady };
 
 export const SOCKET_NAME = "ArdiaControl.sock";
 export const CONTROL_PROTOCOL = 4;
@@ -103,8 +126,10 @@ export function parseArgs(argv) {
     compositor: false,
     allowUnpainted: false,
     allowChromeInputGap: false,
+    leavePage: true,
     features: true,
     menu: true,
+    logout: false,
     featuresKnown: [],
     record: false,
     help: false,
@@ -133,9 +158,11 @@ export function parseArgs(argv) {
     else if (flag === "--compositor") options.compositor = true;
     else if (flag === "--allow-unpainted") options.allowUnpainted = true;
     else if (flag === "--allow-chrome-input-gap") options.allowChromeInputGap = true;
+    else if (flag === "--no-leave-page") options.leavePage = false;
     else if (flag === "--record") options.record = true;
     else if (flag === "--no-features") options.features = false;
     else if (flag === "--no-menu") options.menu = false;
+    else if (flag === "--logout") options.logout = true;
     else if (flag === "--features-known") options.featuresKnown.push(value());
     else if (flag === "-h" || flag === "--help") options.help = true;
     else throw new Error(`unknown argument ${flag}`);
@@ -196,18 +223,34 @@ function runChecked(command, args, options = {}) {
   return res;
 }
 
-export function unpackPackage(pkgPath, scratch) {
+function extractPackage(command, args, scratch, cache, pkgPath) {
+  if (!cache) return runChecked(command, [...args, scratch]);
+  const { dev, ino, size, ctimeNs } = statSync(pkgPath, { bigint: true });
+  const snapshot = join(cache, `${dev}-${ino}-${size}-${ctimeNs}`);
+  runChecked("flock", [snapshot + ".lock", "bash", "-ec", `
+    snapshot=$1
+    shift
+    if [[ ! -d "$snapshot" ]]; then
+      work=$(mktemp -d "$snapshot.XXXXXX")
+      "$@" "$work"
+      mv "$work" "$snapshot"
+    fi
+  `, "extract", snapshot, command, ...args]);
+  runChecked("cp", ["-a", "--reflink=auto", snapshot + "/.", scratch]);
+}
+
+export function unpackPackage(pkgPath, scratch, cache = process.env.ARDIA_SMOKE_EXTRACT_CACHE) {
   if (!existsSync(pkgPath) || !statSync(pkgPath).isFile()) throw new Error(`no package at ${pkgPath}`);
   const name = basename(pkgPath);
   if (name.endsWith(".tar.xz")) {
-    runChecked("tar", ["-xJf", pkgPath, "-C", scratch]);
+    extractPackage("tar", ["-xJf", pkgPath, "-C"], scratch, cache, pkgPath);
     const root = join(scratch, "ardia");
     return { format: "tar.xz", root, runtime: join(root, "lib/ardia"), launcher: join(root, "bin/ardia") };
   }
   if (name.endsWith(".deb")) {
     const root = join(scratch, "deb");
     mkdirSync(root, { recursive: true });
-    runChecked("dpkg-deb", ["-x", pkgPath, root]);
+    extractPackage("dpkg-deb", ["-x", pkgPath], root, cache, pkgPath);
     return { format: "deb", root, runtime: join(root, "usr/lib/ardia"), launcher: join(root, "usr/lib/ardia/ardia-launch") };
   }
   if (name.endsWith(".rpm")) {
@@ -343,6 +386,10 @@ export function checkLayout(layout, { requireUbo = false } = {}) {
 
 const controlError = (message, code) => Object.assign(new Error(message), { code });
 
+class ControlReplyTimeout extends Error {
+  code = "timeout";
+}
+
 class UnixControlClient {
   constructor(socket) {
     this.socket = socket;
@@ -396,7 +443,7 @@ class UnixControlClient {
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
         this.waiters.delete(id);
-        rejectPromise(controlError(`control socket timed out waiting for reply to ${method}`, "timeout"));
+        rejectPromise(new ControlReplyTimeout(`control socket timed out waiting for reply to ${method}`));
       }, timeoutMs);
       this.waiters.set(id, {
         method,
@@ -448,13 +495,16 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background:
 let seq = 0;
 let clicks = 0;
 const field = document.getElementById("field");
-const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, seq: String(seq++) }), { cache: "no-store" }).catch(() => {});
+const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, seq: String(seq++), t: String(Math.round(performance.now())) }), { cache: "no-store" }).catch(() => {});
 document.addEventListener("click", () => report({ type: "click", count: String(++clicks) }));
+document.addEventListener("wheel", () => report({ type: "wheel" }), { passive: true });
 field.addEventListener("focus", () => report({ type: "focus" }));
 field.addEventListener("input", () => report({ type: "input", value: field.value }));
 field.addEventListener("keydown", (event) => {
   if (event.key !== "Enter") return;
-  document.documentElement.requestFullscreen().catch((error) => report({ type: "fullscreen", on: "refused", reason: error.name }));
+  const active = navigator.userActivation.isActive;
+  const focused = document.hasFocus();
+  document.documentElement.requestFullscreen().catch((error) => report({ type: "fullscreen", on: "refused", reason: error.name, active, focused }));
 });
 document.addEventListener("fullscreenchange", () => report({ type: "fullscreen", on: String(Boolean(document.fullscreenElement)) }));
 let loaded = false;
@@ -468,6 +518,15 @@ addEventListener("resize", () => requestAnimationFrame(() => {
 }));
 </script></body></html>`;
 
+export const LEAVE_PAGE = SMOKE_PAGE.replace("</script>", `field.addEventListener("input", () => {
+  onbeforeunload = (event) => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
+  report({ type: "leaveArmed" });
+});
+</script>`);
+
 function startSmokeServer() {
   let smokeHits = 0;
   const events = [];
@@ -476,13 +535,14 @@ function startSmokeServer() {
     if (url.pathname === "/event") {
       const event = Object.fromEntries(url.searchParams);
       event.seq = Number(event.seq ?? events.length);
+      event.page = new URL(req.headers.referer ?? "http://127.0.0.1/").searchParams.get("page") ?? "";
       events.push(event);
       res.writeHead(204, { "Cache-Control": "no-store" });
       res.end();
       return;
     }
     if (url.pathname === "/smoke") smokeHits += 1;
-    const body = Buffer.from(SMOKE_PAGE, "utf8");
+    const body = Buffer.from(url.pathname === "/leave" ? LEAVE_PAGE : SMOKE_PAGE, "utf8");
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Content-Length": body.length });
     res.end(body);
   });
@@ -492,8 +552,9 @@ function startSmokeServer() {
       const address = server.address();
       resolvePromise({
         url: `http://127.0.0.1:${address.port}/smoke`,
+        leaveUrl: `http://127.0.0.1:${address.port}/leave`,
         hits: () => smokeHits,
-        events: (type) => events.filter((event) => event.type === type).sort((a, b) => a.seq - b.seq),
+        events: (type, page) => events.filter((event) => event.type === type && (page === undefined || event.page === page)).sort((a, b) => a.seq - b.seq),
         close: () =>
           new Promise((done) => {
             server.close(() => done());
@@ -533,7 +594,9 @@ export const XVFB_SCREEN = { width: 1280, height: 1024 };
 export const XVFB_ARGS = ["-a", "-s", `-screen 0 ${XVFB_SCREEN.width}x${XVFB_SCREEN.height}x24`];
 export const SHARED_WAYLAND_LIBRARY = "libwayland-client.so.0";
 
-export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null }, launcher, baseEnv) {
+export const FIRST_PAGE_WAIT_LOG = ["--enable-logging=stderr", "--vmodule=ac_desktop_ruleset_hold=1"];
+
+export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null, extensionDir = null, logsFirstPageWait = false }, launcher, baseEnv) {
   const env = { ...baseEnv };
   const ardiaArgs = ["--no-onboarding"];
   delete env.WAYLAND_SOCKET;
@@ -551,7 +614,7 @@ export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, 
   if (noSandbox) ardiaArgs.push("--no-sandbox");
   const underXvfb = xvfb && !wayland;
   const composited = compositor && !wayland;
-  const firstArgs = remoteDebuggingPort ? [...ardiaArgs, `--remote-debugging-port=${remoteDebuggingPort}`] : ardiaArgs;
+  const firstArgs = [...ardiaArgs, ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []), ...(extensionDir ? [`--load-extension=${extensionDir}`, LOAD_EXTENSION_SWITCH] : []), ...(logsFirstPageWait ? FIRST_PAGE_WAIT_LOG : [])];
   const [command, args] = wayland ? [launcher, firstArgs] : launchCommand({ launcher, args: firstArgs, xvfb: underXvfb, compositor: composited });
   return { command, args, ardiaArgs, env, xvfb: underXvfb, compositor: composited };
 }
@@ -1023,8 +1086,8 @@ export function texture({ width, pixels }, box) {
   return pairs ? change / pairs : 0;
 }
 
-export const ESCAPE_KEYS = ["-s", "1000", "-k", "Escape"];
-export const FULL_SCREEN_KEYS = ["-s", "1000", "-k", "Return"];
+export const ESCAPE_KEYS = ["-k", "Escape"];
+export const FULL_SCREEN_KEYS = ["-k", "Return", "-"];
 
 export function fillsOutput(viewport, output) {
   if (!viewport || !output) return false;
@@ -1088,9 +1151,20 @@ async function waitUntil(test, timeoutMs, what, exited, now = Date.now) {
   }
 }
 
-export const NEW_TAB_KEYS = ["-s", "1000", "-M", "ctrl", "-k", "t", "-m", "ctrl"];
+export const NEW_TAB_KEYS = ["-M", "ctrl", "-k", "t", "-m", "ctrl"];
 
-export const PAGE_TYPING_KEYS = ["-s", "1000", "-k", "Shift_L", "-s", "200", "-d", "30", TYPED_TEXT, "-"];
+export function typingProblem(values, text) {
+  let before = "";
+  for (const [index, value] of values.entries()) {
+    const at = `input event ${index + 1} of ${values.length}`;
+    if (!text.startsWith(value)) return `wtype typed '${text}', but ${at} held '${value}'`;
+    if (value.length <= before.length) return `wtype typed '${text}', but ${at} held '${value}' after '${before}', with no new character`;
+    before = value;
+  }
+  return before === text ? null : `wtype typed '${text}', but the last input event held '${before}'`;
+}
+
+export const PAGE_TYPING_KEYS = ["-k", "Shift_L", "-s", "200", "-d", "30", TYPED_TEXT, "-"];
 
 const SWAY_VIEW_TYPES = new Set(["con", "floating_con"]);
 
@@ -1106,6 +1180,27 @@ export function focusedSwayView(tree) {
   return null;
 }
 
+export function swayViewState(tree, appId = "ardia") {
+  const pending = tree && typeof tree === "object" ? [tree] : [];
+  while (pending.length) {
+    const node = pending.pop();
+    if (SWAY_VIEW_TYPES.has(node.type) && (node.app_id ?? node.window_properties?.class) === appId) {
+      return { fullscreen: node.fullscreen_mode ?? null, focused: node.focused === true, width: node.rect?.width ?? null, height: node.rect?.height ?? null };
+    }
+    for (const child of [...(node.nodes ?? []), ...(node.floating_nodes ?? [])]) if (child && typeof child === "object") pending.push(child);
+  }
+  return null;
+}
+
+export function fullScreenTrail(fullscreen, ready) {
+  const at = (event) => (Number.isFinite(Number(event.t)) && event.t !== undefined ? `@${event.t}ms` : "");
+  const steps = [
+    ...fullscreen.map((event) => ({ seq: event.seq, text: `fullscreen ${event.on}${event.reason ? ` (${event.reason})` : ""}${at(event)}` })),
+    ...ready.map((event) => ({ seq: event.seq, text: `viewport ${event.width}x${event.height}${at(event)}` })),
+  ].sort((a, b) => a.seq - b.seq);
+  return steps.length ? steps.map((step) => step.text).join(" -> ") : "no page events";
+}
+
 function describeSwayFocus(tree) {
   const pending = tree && typeof tree === "object" ? [tree] : [];
   while (pending.length) {
@@ -1116,9 +1211,11 @@ function describeSwayFocus(tree) {
   return "nothing is focused";
 }
 
-export async function waitForSwayFocusedView({ sway, exited, timeoutMs, swaymsg = "swaymsg" }) {
+const monotonicClock = () => performance.now();
+
+export async function waitForSwayFocusedView({ sway, exited, timeoutMs, swaymsg = "swaymsg", clock = monotonicClock }) {
   const env = clientEnv(sway);
-  const deadline = Date.now() + timeoutMs;
+  const deadline = clock() + timeoutMs;
   let last = "swaymsg listed no tree yet";
   for (;;) {
     const exit = exited();
@@ -1133,43 +1230,76 @@ export async function waitForSwayFocusedView({ sway, exited, timeoutMs, swaymsg 
       }
       if (tree) {
         const view = focusedSwayView(tree);
-        if (view) return view;
-        last = describeSwayFocus(tree);
+        if (view?.appId === "ardia") return view;
+        last = view ? `focus is on pid ${view.pid}, app_id ${view.appId}` : describeSwayFocus(tree);
       }
     } catch (error) {
       last = error.message.slice(0, 300);
     }
-    if (Date.now() >= deadline) return { missing: `sway focused no Ardia window within ${timeoutMs} ms (${last})` };
+    if (clock() >= deadline) return { missing: `sway focused no Ardia window within ${timeoutMs} ms (${last})` };
     await waitTick(150);
   }
 }
 
-export async function verifyWaylandChromeInput({ sway, listTabs, exited, results, allowGap = false, tools = {} }) {
-  const env = clientEnv(sway);
-  const view = await waitForSwayFocusedView({ sway, exited, timeoutMs: tools.stageTimeoutMs ?? 30_000, swaymsg: tools.swaymsg ?? "swaymsg" });
-  if (view.missing) {
-    const gap = `chrome input: ${view.missing}, so wtype has no window to type Ctrl+T into`;
-    if (!allowGap) throw new Error(gap);
-    results.push(`WARN  ${gap} (allowed by --allow-chrome-input-gap)`);
-    return;
+function holdVirtualKeyboard(sway, wtype = "wtype") {
+  const child = spawn(wtype, ["-"], { env: clientEnv(sway), stdio: ["pipe", "ignore", "pipe"] });
+  let failure;
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  child.on("error", (error) => { failure = error; });
+  const stopped = new Promise((resolve) => child.once("close", resolve));
+  return {
+    check() {
+      if (failure) throw failure;
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error(`wtype released the idle keyboard early (${child.signalCode ?? child.exitCode}) ${stderr.trim()}`);
+    },
+    async close() {
+      child.stdin.end();
+      const timer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+      await stopped;
+      clearTimeout(timer);
+    },
+  };
+}
+
+export async function verifyWaylandChromeInput({ sway, keyboardReady, listTabs, exited, results, allowGap = false, tools = {} }) {
+  const gap = (reason) => {
+    if (!allowGap) throw new Error(`chrome input: ${reason}`);
+    results.push(`WARN  chrome input: ${reason} (allowed by --allow-chrome-input-gap)`);
+  };
+  const timeoutMs = tools.stageTimeoutMs ?? 30_000;
+  const now = tools.clock ?? monotonicClock;
+  const view = await waitForSwayFocusedView({ sway, exited, timeoutMs, swaymsg: tools.swaymsg, clock: now });
+  if (view.missing) return gap(`${view.missing}, so wtype has no window to type Ctrl+T into`);
+  results.push(`PASS  chrome input: sway focused Ardia's window (pid ${view.pid}, app_id ${view.appId}) before any key was typed`);
+  const readyDeadline = now() + timeoutMs;
+  while (!keyboardReady()) {
+    const exit = exited();
+    if (exit) throw new Error(`Ardia exited (code=${exit.code}) while waiting for GPUI keyboard focus`);
+    if (now() >= readyDeadline) return gap(`GPUI did not receive modifiers on a focused keyboard within ${timeoutMs} ms, so Ctrl+T was not sent`);
+    await waitTick(100);
   }
-  results.push(`PASS  chrome input: sway focused Ardia's window (pid ${view.pid}${view.appId ? `, app_id ${view.appId}` : ""}) before any key was typed`);
+  results.push("PASS  chrome input: GPUI received modifiers on the focused Wayland keyboard");
   const before = (await listTabs()).length;
-  await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype", 30_000);
+  await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, clientEnv(sway), "wtype");
+  const deadline = now() + (tools.stageTimeoutMs ?? 15_000);
   let count = before;
-  const deadline = Date.now() + (tools.stageTimeoutMs ?? 15_000);
-  while (Date.now() < deadline) {
-    if (exited()) throw new Error(`Ardia exited (code=${exited().code}) while waiting for Ctrl+T to open a tab`);
-    count = (await listTabs()).length;
+  for (;;) {
+    const exit = exited();
+    if (exit) throw new Error(`Ardia exited (code=${exit.code}) while waiting for Ctrl+T to open a tab`);
+    const remaining = deadline - now();
+    if (remaining <= 0) break;
+    try {
+      count = (await listTabs(Math.ceil(remaining))).length;
+    } catch (error) {
+      if (error instanceof ControlReplyTimeout) break;
+      throw error;
+    }
     if (count > before) break;
-    await waitTick(150);
+    await waitTick(Math.min(150, Math.max(0, deadline - now())));
   }
-  if (count <= before) {
-    const gap = `chrome input: wtype typed Ctrl+T into Ardia while no web page was open, but it still has ${count} tab(s), so the app read none of its Wayland input`;
-    if (!allowGap) throw new Error(gap);
-    results.push(`WARN  ${gap} (allowed by --allow-chrome-input-gap)`);
-    return;
-  }
+  if (count <= before) return gap(`wtype typed Ctrl+T into Ardia while no web page was open, but it still has ${count} tab(s) (started with ${before})`);
   results.push(`PASS  chrome input: with no web page open, wtype typed Ctrl+T into Ardia and it opened a tab (${before} -> ${count})`);
 }
 
@@ -1185,15 +1315,60 @@ export function latestViewport(reports) {
   return null;
 }
 
+const settledKeys = (...keys) => ["-k", "Shift_L", "-s", "200", ...keys, "-s", "200"];
+export const CLOSE_TAB_KEYS = settledKeys("-M", "ctrl", "-k", "w", "-m", "ctrl");
+export const TYPE_KEYS = settledKeys("-k", "Shift_R", "-k", "a");
+
+export async function verifyPagesAfterLeavePage({ server, control, locate, click, keys, wheel, exited, results, stageTimeoutMs = 10_000, clock = monotonicClock }) {
+  const count = (type, page) => server.events(type, page).length;
+  const grows = async (page, type, act, what) => {
+    const before = count(type, page);
+    await act();
+    await waitUntil(() => count(type, page) > before, stageTimeoutMs, `leave page: ${what}`, exited, clock);
+  };
+  const tabs = async () => control("list_tabs", {});
+  const open = async (url, page, what) => {
+    let opened;
+    await grows(page, "ready", async () => {
+      opened = await control("new_tab", { url: `${url}?page=${page}` });
+    }, `${what} to load`);
+    return opened.tab;
+  };
+  const kept = (await tabs()).find((tab) => tab.url === server.url)?.id;
+  if (!kept) throw new Error("leave page: the smoke page's tab is gone, so there is no other page to check");
+  const point = await locate();
+  const leaving = await open(server.leaveUrl, "leaving", "the page with a leave handler");
+  await grows("leaving", "click", () => click(point), "a click on the page with a leave handler");
+  await grows("leaving", "leaveArmed", () => keys(TYPE_KEYS), "typing to install its leave handler");
+  await keys(CLOSE_TAB_KEYS);
+  const deadline = clock() + stageTimeoutMs;
+  while ((await tabs()).some((tab) => tab.id === leaving)) {
+    if (clock() >= deadline) throw new Error("leave page: Ctrl+W left the tab with a leave handler open");
+    await waitTick(100);
+  }
+  const takesInput = async (page, what) => {
+    await grows(page, "click", () => click(point), `${what} to take a click after a page with a leave handler closed`);
+    await grows(page, "input", () => keys(TYPE_KEYS), `${what} to take a key after a page with a leave handler closed`);
+    await grows(page, "wheel", () => wheel(point), `${what} to take a wheel event after a page with a leave handler closed`);
+  };
+  await control("activate_tab", { tab: kept });
+  await waitTick(500);
+  await takesInput("", "the page open before it");
+  await open(server.url, "after", "a new page");
+  await takesInput("after", "a page opened afterwards");
+  results.push("PASS  leave page: after Ctrl+W closed the tab of a page with a leave handler, the page open before it and one opened afterwards both took a click, a key and a wheel event");
+}
+
 export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, setSettings = async () => {}, setLook = async () => {}, tools = {} }) {
   const env = clientEnv(sway);
+  const clock = tools.clock ?? monotonicClock;
   const swaymsg = (...args) => runTool(tools.swaymsg ?? "swaymsg", ["-s", sway.ipc, ...args], env, "swaymsg");
-  await waitUntil(() => latestViewport(server.events("ready")), 20_000, "the smoke page to report a valid layout", exited);
+  await waitUntil(() => latestViewport(server.events("ready")), 20_000, "the smoke page to report a valid layout", exited, clock);
   const capture = join(sway.runtimeDir, "frame.ppm");
   let image = null;
   let frame = { ok: false, why: "grim took no frame" };
-  const frameDeadline = Date.now() + (tools.frameTimeoutMs ?? 20_000);
-  while (Date.now() < frameDeadline) {
+  const frameDeadline = clock() + (tools.frameTimeoutMs ?? 20_000);
+  while (clock() < frameDeadline) {
     rmSync(capture, { force: true });
     await runTool(tools.grim ?? "grim", ["-t", "ppm", capture], env, "grim");
     image = parsePpm(readFileSync(capture));
@@ -1216,21 +1391,22 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await swaymsg("seat", "-", "cursor", "press", "button1");
     await waitTick(50);
     await swaymsg("seat", "-", "cursor", "release", "button1");
-    await waitUntil(() => server.events("click").length > 0, tools.stageTimeoutMs ?? 10_000, "the page to count a click", exited);
+    await waitUntil(() => server.events("click").length > 0, tools.stageTimeoutMs ?? 10_000, "the page to count a click", exited, clock);
     await waitTick(500);
     const clicks = server.events("click").length;
     if (clicks !== 1) throw new Error(`pointer: one swaymsg click at (${x},${y}) reached the page ${clicks} times`);
     results.push(`PASS  pointer: swaymsg clicked the page's field at (${x},${y}) through the seat's cursor and the page counted exactly 1 click`);
 
     const typed = () => server.events("input").at(-1)?.value;
-    const received = (finished) => waitUntil(() => finished() || typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, tools.stageTimeoutMs ?? 15_000, `the page to see '${TYPED_TEXT}' typed`, exited, tools.keyboardClock).catch((error) => {
+    const received = (finished) => waitUntil(() => finished() || typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, tools.stageTimeoutMs ?? 15_000, `the page to see '${TYPED_TEXT}' typed`, exited, clock).catch((error) => {
       throw new Error(`keyboard: ${error.message} (it holds '${typed() ?? ""}')`);
     });
     await runTool(tools.wtype ?? "wtype", PAGE_TYPING_KEYS, env, "wtype", 60_000, received);
     await waitTick(500);
     const inputs = server.events("input");
     if (typed() !== TYPED_TEXT) throw new Error(`keyboard: wtype typed '${TYPED_TEXT}' once, but the field holds '${typed()}'`);
-    if (inputs.length !== TYPED_TEXT.length) throw new Error(`keyboard: wtype typed ${TYPED_TEXT.length} characters, but the page saw ${inputs.length} input events`);
+    const typing = typingProblem(inputs.map((event) => event.value ?? ""), TYPED_TEXT);
+    if (typing) throw new Error(`keyboard: ${typing}`);
     results.push(`PASS  keyboard: wtype typed '${TYPED_TEXT}' through a virtual keyboard and the focused field holds it exactly once (${inputs.length} input events)`);
     await waitTick(500);
     const settledClicks = server.events("click").length;
@@ -1239,23 +1415,35 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
 
     const windowed = latestViewport(server.events("ready"));
     const fullScreen = () => server.events("fullscreen").at(-1);
-    await runTool(tools.wtype ?? "wtype", FULL_SCREEN_KEYS, env, "wtype");
-    await waitUntil(() => fullScreen(), tools.stageTimeoutMs ?? 10_000, "the page's requestFullscreen() after Enter in its field to settle", exited).catch((error) => {
-      throw new Error(`full screen: ${error.message}: no fullscreenchange and no refusal, so the hosted page never took Chromium's full screen`);
+    const fullScreenEvidence = async () => {
+      let window = "sway listed no Ardia window";
+      try {
+        const view = swayViewState(JSON.parse(await swaymsg("-t", "get_tree", "-r")));
+        if (view) window = `sway holds Ardia's window ${view.fullscreen ? "in" : "out of"} full screen (fullscreen_mode ${view.fullscreen}) at ${view.width}x${view.height}${view.focused ? ", focused" : ", unfocused"}`;
+      } catch (error) {
+        window = `swaymsg get_tree failed: ${error.message.slice(0, 200)}`;
+      }
+      return `${window}; page events: ${fullScreenTrail(server.events("fullscreen"), server.events("ready"))}`;
+    };
+    const settled = (finished) => waitUntil(() => finished() || fullScreen(), tools.stageTimeoutMs ?? 10_000, "the page's requestFullscreen() after Enter in its field to settle", exited, clock).catch(async (error) => {
+      throw new Error(`full screen: ${error.message}: no fullscreenchange and no refusal, so the hosted page never took Chromium's full screen (${await fullScreenEvidence()})`);
     });
-    if (fullScreen().on === "false") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), and the page left full screen at once`);
-    if (fullScreen().on !== "true") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), which was refused (${fullScreen().reason ?? fullScreen().on})`);
+    await runTool(tools.wtype ?? "wtype", FULL_SCREEN_KEYS, env, "wtype", 30_000, settled);
+    const result = fullScreen();
+    if (!result) throw new Error("full screen: wtype exited before the page acknowledged Enter");
+    if (result.on === "false") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), and the page left full screen at once (${await fullScreenEvidence()})`);
+    if (result.on !== "true") throw new Error(`full screen: Enter in the page's field called requestFullscreen(), which was refused (${result.reason ?? result.on}, user activation=${result.active}, focus=${result.focused}) (${await fullScreenEvidence()})`);
     const output = sway.output;
-    await waitUntil(() => fullScreen().on === "true" && fillsOutput(latestViewport(server.events("ready")), output), tools.stageTimeoutMs ?? 10_000, `the full-screen page to fill the ${output.width}x${output.height} output`, exited).catch((error) => {
+    await waitUntil(() => fullScreen().on === "true" && fillsOutput(latestViewport(server.events("ready")), output), tools.stageTimeoutMs ?? 10_000, `the full-screen page to fill the ${output.width}x${output.height} output`, exited, clock).catch(async (error) => {
       const now = latestViewport(server.events("ready"));
-      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "true" ? "in" : "out of"} full screen and its viewport is ${now ? `${now.width}x${now.height}` : "unknown"}`);
+      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "true" ? "in" : "out of"} full screen and its viewport is ${now ? `${now.width}x${now.height}` : "unknown"} (${await fullScreenEvidence()})`);
     });
     if (fullScreen().on !== "true") throw new Error(`full screen: the page left full screen before Escape`);
     results.push(`PASS  full screen: Enter in the page's field called requestFullscreen(), the page went full screen and fills the ${output.width}x${output.height} output`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
-    await waitUntil(() => fullScreen().on === "false" && sameViewport(latestViewport(server.events("ready")), windowed), tools.stageTimeoutMs ?? 10_000, `Escape to leave full screen with the page back at its ${windowed.width}x${windowed.height} viewport`, exited).catch((error) => {
+    await waitUntil(() => fullScreen().on === "false" && sameViewport(latestViewport(server.events("ready")), windowed), tools.stageTimeoutMs ?? 10_000, `Escape to leave full screen with the page back at its ${windowed.width}x${windowed.height} viewport`, exited, clock).catch(async (error) => {
       const now = latestViewport(server.events("ready"));
-      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "false" ? "out of" : "still in"} full screen at ${now ? `${now.width}x${now.height}` : "an unknown size"}`);
+      throw new Error(`full screen: ${error.message}: the page is ${fullScreen().on === "false" ? "out of" : "still in"} full screen at ${now ? `${now.width}x${now.height}` : "an unknown size"} (${await fullScreenEvidence()})`);
     });
     const shoot = async () => {
       rmSync(capture.path, { force: true });
@@ -1270,8 +1458,8 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     capture.path = join(sway.runtimeDir, "menu.ppm");
     let left = null;
     let back = { ok: false, why: "grim took no frame" };
-    const backDeadline = Date.now() + (tools.stageTimeoutMs ?? 10_000);
-    while (Date.now() < backDeadline) {
+    const backDeadline = clock() + (tools.stageTimeoutMs ?? 10_000);
+    while (clock() < backDeadline) {
       left = await shoot();
       back = pageBackAt(left, windowed, page);
       if (back.ok) break;
@@ -1290,8 +1478,8 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await waitTick(50);
     await swaymsg("seat", "-", "cursor", "release", "button3");
     let covered = 0;
-    const menuDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
-    while (Date.now() < menuDeadline) {
+    const menuDeadline = clock() + (tools.stageTimeoutMs ?? 5_000);
+    while (clock() < menuDeadline) {
       covered = 1 - pageShare(await capture("wayland-menu.png"), box);
       if (covered >= 0.9) break;
       await waitTick(200);
@@ -1300,8 +1488,8 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  menu: the sidebar's context menu draws over the page, covering ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) (wayland-menu.png)`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let shown = 0;
-    const closeDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
-    while (Date.now() < closeDeadline) {
+    const closeDeadline = clock() + (tools.stageTimeoutMs ?? 5_000);
+    while (clock() < closeDeadline) {
       shown = pageShare(await capture("wayland-menu-closed.png"), box);
       if (shown >= 0.98) break;
       await waitTick(200);
@@ -1316,8 +1504,8 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype");
     const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * viewport.scale * viewport.scale);
     let barPixels = 0;
-    const barDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
-    while (Date.now() < barDeadline) {
+    const barDeadline = clock() + (tools.stageTimeoutMs ?? 5_000);
+    while (clock() < barDeadline) {
       barPixels = coveredPagePixels(await capture("wayland-command-bar.png"), page);
       if (barPixels >= barMinimum) break;
       await waitTick(200);
@@ -1326,8 +1514,8 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it, covering ${barPixels} of the page's pixels (wayland-command-bar.png)`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let leftCovered = barPixels;
-    const barCloseDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
-    while (Date.now() < barCloseDeadline) {
+    const barCloseDeadline = clock() + (tools.stageTimeoutMs ?? 5_000);
+    while (clock() < barCloseDeadline) {
       leftCovered = coveredPagePixels(await capture("wayland-command-bar-closed.png"), page);
       if (leftCovered <= page.width * page.height * 0.02) break;
       await waitTick(200);
@@ -1338,10 +1526,10 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
 
     const grainBox = sidebarGrainBox(page, viewport.scale);
     const settle = async (name, done) => {
-      const deadline = Date.now() + (tools.grainTimeoutMs ?? tools.stageTimeoutMs ?? 5_000);
+      const deadline = clock() + (tools.grainTimeoutMs ?? tools.stageTimeoutMs ?? 5_000);
       for (;;) {
         const measured = texture(await capture(name), grainBox);
-        if (done(measured) || Date.now() >= deadline) return measured;
+        if (done(measured) || clock() >= deadline) return measured;
         await waitTick(200);
       }
     };
@@ -1545,6 +1733,16 @@ export function recordingSlot(results, graceMs = RECORDER_STOP_MS) {
   };
 }
 
+export function firstPageHoldVerdict(output) {
+  const cutShort = /navigation hold for \S+ ended before it was ready \([^\n]* after (\d+) ms/.exec(output);
+  if (cutShort) return `NOTE  first page: it stopped waiting for uBlock Origin after ${cutShort[1]} ms, before uBlock Origin was ready`;
+  const waited = /held \d+ navigations for \S+, the first (\d+) ms \(ready (\d+) ms after the hold began\)/.exec(output);
+  if (waited) return `PASS  first page: it waited ${waited[1]} ms for uBlock Origin, which was ready ${waited[2]} ms after the hold began`;
+  const nobodyWaited = /ready (\d+) ms after the navigation hold began; no navigation waited/.exec(output);
+  if (nobodyWaited) return `PASS  first page: uBlock Origin was ready after ${nobodyWaited[1]} ms, before any page had to wait`;
+  return "NOTE  first page: the log doesn't say whether it waited for uBlock Origin";
+}
+
 export function crashedBeforeSocket(exitInfo) {
   return Boolean(exitInfo && (exitInfo.signal || (exitInfo.code ?? 0) > 128));
 }
@@ -1719,9 +1917,9 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
   };
 }
 
-export async function quitOnceReady(dataDir, { signal = null, until = Date.now() + 150_000 } = {}) {
+export async function quitOnceReady(dataDir, { signal = null, now = Date.now, until = now() + 150_000 } = {}) {
   const socketPath = join(dataDir, SOCKET_NAME);
-  const live = () => !signal?.aborted && Date.now() < until;
+  const live = () => !signal?.aborted && now() < until;
   while (live()) {
     if (existsSync(socketPath)) {
       let client = null;
@@ -1820,14 +2018,6 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
   });
 }
 
-export function isTransientStartupTimeout(error) {
-  return Boolean(error && error.code === "failed" && /Ardia didn't answer in time/.test(String(error.message ?? "")));
-}
-
-export function statusReady(status) {
-  return Boolean(status && status.started === true && typeof status.windows === "number" && status.windows >= 1);
-}
-
 export function tabLoaded(tab, url, hits) {
   return Boolean(tab && hits >= 1 && tab.url === url && tab.title === SMOKE_TITLE && tab.loading === false);
 }
@@ -1875,7 +2065,7 @@ export function xDisplayOf(environs, inherited = {}) {
   return movedDisplay ?? movedAuthorityOnly ?? null;
 }
 
-function markedEnvirons(marker) {
+export function markedEnvirons(marker) {
   const environs = [];
   for (const pid of markedPids(marker)) {
     try {
@@ -1911,6 +2101,10 @@ export function captureX11Frame(display, path) {
 
 export function clickX11(display, { x, y }, button) {
   runX11Helper(X11_CLICK, ["--at", `${x},${y}`, "--button", String(button)], display);
+}
+
+export function fieldPress(page, scale) {
+  return { x: page.x + Math.round((FIELD_BOX.x + FIELD_BOX.width / 2) * scale), y: page.y + Math.round((FIELD_BOX.y + FIELD_BOX.height / 2) * scale) };
 }
 
 export function pagePressAway(page) {
@@ -1996,6 +2190,8 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
   };
   try {
     await setSettings({ newTabOpens: "commandBar" });
+    await click(fieldPress(page, scale), 1);
+    await waitTick(300);
     const inputsBefore = server.events("input").length;
     await keys("ctrl+t");
     const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * scale * scale);
@@ -2008,6 +2204,9 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
     }
     if (barPixels < barMinimum) throw new Error(`command bar: Ctrl+T over the page with New Tab set to the command bar left only ${barPixels} of the page's pixels covered on X11, under the ${barMinimum} the bar draws (${X11_COMMAND_BAR_SHOTS.open})`);
     results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it on X11, covering ${barPixels} of the page's pixels (${X11_COMMAND_BAR_SHOTS.open})`);
+    await keys("z");
+    await waitTick(300);
+    if (server.events("input").length !== inputsBefore) throw new Error(`command bar: a key typed in the open command bar with the pointer over the page's field reached that field (#13230)`);
     const clicksBefore = server.events("click").length;
     const press = pagePressAway(page);
     await click(press, 1);
@@ -2031,6 +2230,110 @@ export async function verifyX11CommandBar({ display, server, outRoot, page, scal
   } finally {
     rmSync(framePath, { force: true });
   }
+}
+
+export const PROBE_NAME = "Ardia Smoke Probe";
+export const PROBE_ICON_COLOR = [0, 255, 0];
+export const PROBE_POPUP_COLOR = [0, 255, 255];
+export const PROBE_CLICKED_COLOR = [255, 128, 0];
+export const PROBE_POPUP_SIZE = { width: 320, height: 240 };
+export const PROBE_LOAD_MS = 500;
+export const LOAD_EXTENSION_SWITCH = "--disable-features=DisableLoadExtensionCommandLineSwitch";
+export const EXTENSION_SETTINGS = { windowButtons: "hidden", addressBarButtons: "always" };
+
+export function writeProbeExtension(dir) {
+  const icon = Buffer.alloc(48 * 48 * 3);
+  for (let at = 0; at < icon.length; at += 3) icon.set(PROBE_ICON_COLOR, at);
+  const files = {
+    "manifest.json": JSON.stringify({ manifest_version: 3, name: PROBE_NAME, version: "1.0", action: { default_popup: "popup.html", default_icon: { 32: "icon.png" } }, icons: { 48: "icon.png", 128: "icon.png" } }),
+    "icon.png": encodePng({ width: 48, height: 48, pixels: icon }),
+    "popup.html": `<!doctype html><html><head><meta charset="utf-8"><style>
+html, body { margin: 0; overflow: hidden; }
+body { width: 160px; height: 120px; background: rgb(64, 64, 64); }
+.loaded body { width: ${PROBE_POPUP_SIZE.width}px; height: ${PROBE_POPUP_SIZE.height}px; background: ${css(PROBE_POPUP_COLOR)}; }
+.loaded.clicked body { background: ${css(PROBE_CLICKED_COLOR)}; }
+</style></head><body><script src="popup.js"></script></body></html>`,
+    "popup.js": `const root = document.documentElement;
+setTimeout(() => root.classList.add("loaded"), ${PROBE_LOAD_MS});
+document.addEventListener("click", () => (root.classList.contains("clicked") ? window.close() : root.classList.add("clicked")));`,
+  };
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body);
+  return dir;
+}
+
+export function siteControlsPoint(page, scale) {
+  return { x: page.x + page.width - Math.round(23 * scale), y: page.y - Math.round(21 * scale) };
+}
+
+const centre = (box) => ({ x: box.x + Math.floor(box.width / 2), y: box.y + Math.floor(box.height / 2) });
+const at = (box) => `${box.width}x${box.height} at (${box.x},${box.y})`;
+
+export function probePopup(image, page, scale, colour = PROBE_POPUP_COLOR) {
+  const box = colourBox(image, colour);
+  const want = { width: Math.round(PROBE_POPUP_SIZE.width * scale), height: Math.round(PROBE_POPUP_SIZE.height * scale) };
+  const near = (a, b) => Math.abs(a - b) <= Math.max(2, Math.round(2 * scale));
+  if (!box.count) return { ok: false, why: `none of the popup's ${css(colour)} is on screen` };
+  if (!near(box.width, want.width) || !near(box.height, want.height)) return { ok: false, why: `the popup's ${css(colour)} spans ${at(box)}, not the ${want.width}x${want.height} it draws once loaded` };
+  const inside = box.x >= page.x && box.y >= page.y && box.x + box.width <= page.x + page.width && box.y + box.height <= page.y + page.height;
+  if (!inside) return { ok: false, why: `the popup's ${at(box)} lies outside the page's ${at(page)}, not in a popover over it` };
+  return { ok: true, box };
+}
+
+export async function verifyExtensionPopup({ viewport, capture, click, control, setSettings, pageClicks, exited, results, where, prefix, tools = {} }) {
+  const clock = tools.clock ?? (() => performance.now());
+  const wait = tools.wait ?? waitTick;
+  const shot = (name) => `${prefix}-extension-${name}.png`;
+  const until = async (name, judge, what) => {
+    const deadline = clock() + (tools.stageTimeoutMs ?? 15_000);
+    for (;;) {
+      const exit = exited();
+      if (exit) throw new Error(`extension: Ardia exited (code=${exit.code}, signal=${exit.signal}) while waiting for ${what} (${shot(name)})`);
+      const verdict = judge(await capture(shot(name)));
+      if (verdict.ok || clock() >= deadline) return verdict;
+      await wait(200);
+    }
+  };
+  const listed = await control("extensions.list", {});
+  const names = Array.isArray(listed) ? listed.map((extension) => extension?.name) : [];
+  if (!names.includes(PROBE_NAME)) throw new Error(`extension: the probe loaded with --load-extension is not among the extensions Ardia lists (${names.join(", ") || "none"})`);
+  await setSettings(EXTENSION_SETTINGS);
+  const shown = await until("page", (image) => findPage(image, viewport()), "the page to show");
+  if (!shown.ok) throw new Error(`extension: ${shown.why} (${shot("page")})`);
+  const { page } = shown;
+  const { scale } = viewport();
+  const clicksBefore = pageClicks();
+  const site = siteControlsPoint(page, scale);
+  await click(site);
+  const menu = await until("menu", (image) => {
+    const box = colourBox(image, PROBE_ICON_COLOR);
+    return box.count >= 100 * scale * scale ? { ok: true, box } : { ok: false, why: `${box.count} pixels of the probe's ${css(PROBE_ICON_COLOR)} icon are on screen` };
+  }, "the page menu to list the probe");
+  if (!menu.ok) throw new Error(`extension: a click on Site Controls at (${site.x},${site.y}) showed no page menu listing the probe: ${menu.why} (${shot("menu")})`);
+  results.push(`PASS  extension: a click on Site Controls at (${site.x},${site.y}) opened the page menu ${where}, listing the probe at (${menu.box.x},${menu.box.y}) (${shot("menu")})`);
+  const row = centre(menu.box);
+  await click(row);
+  const popup = await until("popup", (image) => probePopup(image, page, scale), "the probe's popup");
+  if (!popup.ok) throw new Error(`extension: clicking the probe at (${row.x},${row.y}) in the page menu opened no popup ${where}: ${popup.why} (${shot("popup")}, #8400)`);
+  results.push(`PASS  extension: clicking it opened its popup ${where}, the ${at(popup.box)} it draws once loaded, over the page (${shot("popup")})`);
+  const inside = centre(popup.box);
+  await click(inside);
+  const clicked = await until("popup-click", (image) => probePopup(image, page, scale, PROBE_CLICKED_COLOR), "the popup to take a click");
+  if (!clicked.ok) throw new Error(`extension: a click inside the popup at (${inside.x},${inside.y}) never reached it: ${clicked.why} (${shot("popup-click")})`);
+  await click(inside);
+  const closed = await until("popup-closed", (image) => {
+    const left = colourBox(image, PROBE_POPUP_COLOR).count + colourBox(image, PROBE_CLICKED_COLOR).count;
+    const share = pageShare(image, popup.box);
+    return { ok: !left && share >= 0.98, why: `${left} pixels of the popup are on screen and ${(share * 100).toFixed(1)}% of its box shows the page` };
+  }, "the popup to close itself");
+  if (!closed.ok) throw new Error(`extension: a second click in the popup asked it to window.close(), but ${closed.why} (${shot("popup-closed")})`);
+  await wait(tools.settleMs ?? 500);
+  const exit = exited();
+  if (exit) throw new Error(`extension: Ardia exited (code=${exit.code}, signal=${exit.signal}) after the popup closed itself`);
+  const status = await control("status", {});
+  if (!statusReady(status)) throw new Error(`extension: after the popup closed itself, status reported no started window: ${JSON.stringify(status)}`);
+  const reached = pageClicks() - clicksBefore;
+  if (reached !== 0) throw new Error(`extension: clicks on Site Controls, the probe and its popup reached the page (${reached} more page clicks)`);
+  results.push(`PASS  extension: a click inside the popup reached it, a second one closed it with window.close(), no click reached the page and Ardia keeps running (${shot("popup-click")}, ${shot("popup-closed")})`);
 }
 
 export async function waitForPaint(display, sample, deadline) {
@@ -2080,8 +2383,11 @@ export async function runSmoke(options) {
   let quitSent = false;
   let exited = null;
   let sway = null;
+  let keyboard = null;
   let swayStarting = null;
   let swayRuntime = null;
+  let probeDir = null;
+  let keepStack = null;
   const recording = recordingSlot(results, options.recorderStopMs);
   const settleRecording = (strict) => recording.settle(strict);
   const record = async (spec, env) => {
@@ -2108,6 +2414,7 @@ export async function runSmoke(options) {
     (tornDown ??= (async () => {
       try {
         await settleRecording(false);
+        if (keyboard) await keyboard.close();
         if (client) client.close();
         if (family) await family.stop();
         if (server) await server.close().catch(() => {});
@@ -2123,6 +2430,7 @@ export async function runSmoke(options) {
           }
         } finally {
           if (swayRuntime) rmSync(swayRuntime, { recursive: true, force: true });
+          if (probeDir) rmSync(probeDir, { recursive: true, force: true });
         }
         if (scratch) {
           try {
@@ -2187,6 +2495,11 @@ export async function runSmoke(options) {
     }
     const info = checkLayout(layout, { requireUbo: options.requireUbo });
     results.push(`PASS  layout verified (${layout.format}, libardia_app.so present, ubo=${info.hasUbo})`);
+    if (options.requireUbo) {
+      const unseeded = await blockerSeedProblems(join(layout.runtime, "Resources/Extensions/ublock"));
+      if (unseeded.length) throw new Error(`the packaged uBlock Origin is not precompiled, so a new profile's first page waits for it to compile every list: ${unseeded.join("; ")}`);
+      results.push("PASS  uBlock Origin ships its precompiled default filters (ardia-seed/storage.json)");
+    }
 
     if (options.layoutOnly) {
       if (options.record) results.push("SKIP  recording -> --layout-only launches nothing to film");
@@ -2219,16 +2532,26 @@ export async function runSmoke(options) {
 
     seedSession(dataDir);
     server = await startSmokeServer();
+    if (sway || options.menu) probeDir = writeProbeExtension(mkdtempSync(join(tmpdir(), "ardia-smoke-probe-")));
 
     const cdpPort = options.features ? await freePort() : null;
     const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };
+    if (sway) baseEnv.ARDIA_LOG = "info,gpui_wayland_keyboard=debug";
     const { command, args, ardiaArgs, env, xvfb, compositor } = displayLaunch(
-      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort },
+      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort, extensionDir: probeDir, logsFirstPageWait: options.requireUbo },
       layout.launcher,
       baseEnv,
     );
 
     launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb, compositor };
+    keepStack = (file) =>
+      saveMainThreadStack({
+        findPid: () => mainProcess({ rootPid: proc.pid, rows: processTable(), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER) }),
+        file,
+        outRoot,
+        debuggerPath: options.debugger,
+      });
+    const launchedAt = Date.now();
     proc = spawn(command, args, {
       cwd: layout.runtime,
       env,
@@ -2336,14 +2659,34 @@ export async function runSmoke(options) {
     }
     results.push(`PASS  status -> started=${status.started}, windows=${status.windows}, engine=${status.engine}`);
 
+    const firstFrame = await waitForFirstFrame({
+      request: (method, params) => client.request(startupId++, method, params),
+      launchedAt,
+      alive: () => {
+        if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}) before it drew its first frame`);
+      },
+      onUnanswered: async () => {
+        results.push(...(await keepStack("start-main-thread-stack.txt")));
+      },
+      limitMs: options.firstFrameLimitMs,
+    });
+    results.push(...firstFrame.lines);
+
     let chromeId = 1000;
     if (sway) {
-      const listTabs = async () => {
-        chromeId += 1;
-        const listed = await client.request(chromeId, "list_tabs", {});
-        return Array.isArray(listed) ? listed : [];
+      const keyboardStart = stderrText.length;
+      keyboard = holdVirtualKeyboard(sway, options.wtype);
+      const keyboardReady = () => {
+        keyboard.check();
+        return stderrText.includes("focused keyboard received modifiers", keyboardStart);
       };
-      await verifyWaylandChromeInput({ sway, listTabs, exited: () => exitInfo, results, allowGap: options.allowChromeInputGap, tools: { swaymsg: options.swaymsg, wtype: options.wtype, stageTimeoutMs: options.stageTimeoutMs } });
+      const listTabs = async (budget) => {
+        chromeId += 1;
+        const listed = await client.request(chromeId, "list_tabs", {}, budget);
+        if (!Array.isArray(listed)) throw new Error("chrome input: list_tabs did not return a tab list");
+        return listed;
+      };
+      await verifyWaylandChromeInput({ sway, keyboardReady, listTabs, exited: () => exitInfo, results, allowGap: options.allowChromeInputGap, tools: { swaymsg: options.swaymsg, wtype: options.wtype, stageTimeoutMs: options.stageTimeoutMs, clock: options.stageClock } });
     }
 
     let reqId = Math.max(startupId, 3);
@@ -2369,10 +2712,22 @@ export async function runSmoke(options) {
       const lastTab = Array.isArray(tabs) ? tabs.find((item) => item.id === opened.tab) : null;
       throw new Error(`tab ${opened.tab} did not finish loading ${server.url} (hits=${server.hits()}, tab=${JSON.stringify(lastTab)})`);
     }
+    const keepShot = (name, image) => {
+      writeFileSync(join(outRoot, name), encodePng(image));
+      return image;
+    };
+    const extensionStage = {
+      viewport: () => latestViewport(server.events("ready")),
+      control: async (method, params) => client.request(reqId++, method, params),
+      pageClicks: () => server.events("click").length,
+      exited: () => exitInfo,
+      results,
+    };
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
+    if (options.requireUbo) results.push(firstPageHoldVerdict(`${stdoutText}\n${stderrText}`));
 
     if (sway) {
-      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs, stageTimeoutMs: options.stageTimeoutMs, grainTimeoutMs: options.grainTimeoutMs, keyboardClock: options.keyboardClock };
+      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs, stageTimeoutMs: options.stageTimeoutMs, grainTimeoutMs: options.grainTimeoutMs, clock: options.stageClock };
       const setSettings = async (values) => {
         const set = await client.request(reqId, "settings.set", { values });
         reqId += 1;
@@ -2383,7 +2738,55 @@ export async function runSmoke(options) {
         reqId += 1;
         return set;
       };
+      keyboard.check();
       await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), exited: () => exitInfo, results, setSettings, setLook, tools });
+      keyboard.check();
+      if (probeDir) {
+        const env = clientEnv(sway);
+        const seat = (...args) => runTool(options.swaymsg ?? "swaymsg", ["-s", sway.ipc, "seat", "-", "cursor", ...args], env, "swaymsg");
+        const frame = join(sway.runtimeDir, "extension.ppm");
+        const pointer = await holdVirtualPointer(sway);
+        try {
+          await verifyExtensionPopup({ ...extensionStage, setSettings, where: "on Wayland", prefix: "wayland", tools,
+            capture: async (name) => {
+              rmSync(frame, { force: true });
+              await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
+              return keepShot(name, parsePpm(readFileSync(frame)));
+            },
+            click: async ({ x, y }) => {
+              for (const [args, pause] of [[["set", String(x), String(y)], 150], [["press", "button1"], 50], [["release", "button1"], 0]]) await seat(...args).then(() => waitTick(pause));
+            } });
+        } finally {
+          pointer.close();
+        }
+        keyboard.check();
+      }
+      if (options.leavePage === false) results.push("SKIP  leave page: --no-leave-page");
+      else if (options.leavePage) {
+        const env = clientEnv(sway);
+        const cursor = (...args) => runTool(options.swaymsg ?? "swaymsg", ["-s", sway.ipc, "seat", "-", "cursor", ...args], env, "swaymsg");
+        const press = async ({ x, y }, button) => {
+          for (const args of [["set", String(x), String(y)], ["press", button], ["release", button]]) await cursor(...args).then(() => waitTick(100));
+        };
+        const frame = join(sway.runtimeDir, "leave.ppm");
+        const pointer = await holdVirtualPointer(sway);
+        try {
+          await verifyPagesAfterLeavePage({ server, control: extensionStage.control, exited: () => exitInfo, results, stageTimeoutMs: options.stageTimeoutMs, clock: options.stageClock,
+            locate: async () => {
+              rmSync(frame, { force: true });
+              await runTool(options.grim ?? "grim", ["-t", "ppm", frame], env, "grim");
+              const found = findPage(parsePpm(readFileSync(frame)), latestViewport(server.events("ready")));
+              if (!found.ok) throw new Error(`leave page: ${found.why}`);
+              return { x: found.field.x + Math.floor(found.field.width / 2), y: found.field.y + Math.floor(found.field.height / 2) };
+            },
+            click: (point) => press(point, "button1"),
+            wheel: (point) => press(point, "button5"),
+            keys: (args) => runTool(options.wtype ?? "wtype", args, env, "wtype") });
+        } finally {
+          pointer.close();
+        }
+        keyboard.check();
+      }
     } else {
       const display = xDisplay();
       const paint = await waitForPaint(display, options.sampleScreen ?? sampleScreenWithX11, Date.now() + (options.paintSeconds ?? 30) * 1000);
@@ -2399,6 +2802,16 @@ export async function runSmoke(options) {
           return set;
         };
         await verifyX11CommandBar({ display, server, outRoot, page: shown.page, scale: shown.scale, results, setSettings, tools });
+        if (probeDir) {
+          const frame = join(outRoot, "x11-frame.ppm");
+          const shoot = options.captureX11 ?? ((path) => captureX11Frame(display, path));
+          const press = options.clickX11 ?? ((point, button) => clickX11(display, point, button));
+          try {
+            await verifyExtensionPopup({ ...extensionStage, setSettings, where: "on X11", prefix: "x11", tools, capture: async (name) => keepShot(name, await shoot(frame)), click: (point) => press(point, 1) });
+          } finally {
+            rmSync(frame, { force: true });
+          }
+        }
       }
     }
 
@@ -2468,18 +2881,31 @@ export async function runSmoke(options) {
 
     await settleRecording(true);
 
-    quitSent = true;
-    const quit = await client.request(reqId, "quit", {});
-    if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
-    client.close();
-    client = null;
-    const exitDeadline = Date.now() + 30_000;
-    while (!exitInfo && Date.now() < exitDeadline) {
-      await waitTick(200);
+    if (options.logout) {
+      const browser = browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER);
+      await verifyLogoutSaves({
+        dataDir,
+        url: new URL("/logout", server.url).href,
+        openTab: (url) => extensionStage.control("new_tab", { url }),
+        main: () => browserProcess({ browser, results }),
+        exited: () => exitInfo,
+        noneLeft: () => noBrowserProcess({ browser, results }),
+        results,
+      });
+    } else {
+      quitSent = true;
+      const quit = await client.request(reqId, "quit", {});
+      if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
+      client.close();
+      client = null;
+      const exitDeadline = Date.now() + 30_000;
+      while (!exitInfo && Date.now() < exitDeadline) {
+        await waitTick(200);
+      }
+      if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
+      if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
+      results.push("PASS  quit -> exited cleanly with code 0");
     }
-    if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
-    if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
-    results.push("PASS  quit -> exited cleanly with code 0");
 
     const launchLog = join(dataDir, "logs/launch.log");
     if (existsSync(launchLog)) {
@@ -2491,9 +2917,20 @@ export async function runSmoke(options) {
       if (/starting again on X11/.test(stderrText)) throw new Error("the app host fell back to X11 instead of running on Wayland");
       results.push(`PASS  pages ran natively on Wayland (${sway.name})`);
     }
+    if (options.launchWork) {
+      const skipped = skipReason({ ...options, browser: info.chrome });
+      if (skipped) results.push(`SKIP  launch work: ${skipped}`);
+      else {
+        if (family) await family.stop();
+        const lines = await checkLaunchWork({ layout, dataDir, env: process.env, out: outRoot, noSandbox: options.noSandbox, onFamily: trackFamily });
+        results.push(...lines);
+        if (lines.some((line) => line.startsWith("FAIL"))) throw new Error("this launch does more work before its first window than scripts/linux/launch-work.json allows");
+      }
+    }
     return { ok: true, results };
   } catch (error) {
     results.push(`FAIL  ${error.message}`);
+    if (keepStack && !exitInfo && ranOutOfTime(error, ControlReplyTimeout)) results.push(...(await keepStack("main-thread-stack.txt")));
     await settleRecording(false);
     if (quitSent && exited && !exitInfo) {
       await Promise.race([exited, new Promise((settle) => setTimeout(settle, 10_000).unref())]);
@@ -2537,7 +2974,7 @@ async function main() {
     return;
   }
   try {
-    await runSmoke(options);
+    await runSmoke({ ...options, launchWork: true });
   } catch (error) {
     console.error(`smoke-gpui.mjs: ${error.message}`);
     process.exit(1);

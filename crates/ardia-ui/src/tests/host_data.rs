@@ -128,6 +128,7 @@ fn the_extensions_menu_shows_logos_and_keeps_extension_order(cx: &mut TestAppCon
             from_sync: false,
         });
     });
+    let puzzle = browser.drawn(cx, "toolbar-extensions");
     browser.click(cx, "toolbar-extensions");
     let bravo = browser.drawn(cx, "menu-extension:b");
     let alpha = browser.drawn(cx, "menu-extension:a");
@@ -157,6 +158,9 @@ fn the_extensions_menu_shows_logos_and_keeps_extension_order(cx: &mut TestAppCon
     assert!(browser.bounds(cx, "menu-add").is_some());
     let tab = browser.active();
     browser.click(cx, "menu-extension:a");
+    let anchor = browser.host.take_extension_anchor().expect("menu anchor");
+    assert!((anchor.x + anchor.w - f32::from(puzzle.right())).abs() < 1.0);
+    assert!((anchor.y + anchor.h - f32::from(puzzle.bottom())).abs() < 1.0);
     assert!(browser.host.calls().contains(&HostCall::Extension {
         tab,
         extension: "a".into(),
@@ -210,9 +214,11 @@ fn an_extension_popup_cuts_no_page_hole_until_it_is_sized_and_shown(cx: &mut Tes
     let browser = Browser::open_with(cx, |host| host.enable_page_slots());
     let popup = |sized| ExtensionPopupView {
         extension_id: "a".into(),
+        anchor: None,
         name: "Alpha".into(),
         view: None,
         size: (400.0, 300.0),
+        content_scale: None,
         sized,
     };
     browser.redraw(cx);
@@ -247,9 +253,11 @@ fn an_extension_popup_waits_for_its_size_and_closes_on_escape(cx: &mut TestAppCo
     let browser = Browser::open(cx);
     let popup = |sized| ExtensionPopupView {
         extension_id: "a".into(),
+        anchor: None,
         name: "Alpha".into(),
         view: None,
         size: (2000.0, 300.0),
+        content_scale: None,
         sized,
     };
     browser
@@ -319,6 +327,42 @@ fn the_cast_picker_matches_the_old_one(cx: &mut TestAppContext) {
     cx.run_until_parked();
     browser.redraw(cx);
     assert!(browser.bounds(cx, "cast-network-settings").is_some());
+}
+
+#[gpui::test]
+fn the_cast_search_message_wraps_between_the_spinner_and_the_panel_inset(cx: &mut TestAppContext) {
+    use ardia_theme::layout::panel;
+    use ardia_theme::tokens::{TypeSize, space};
+    use gpui::px;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let mut panel = cast_panel(&tab, vec![]);
+    panel.header = "Cast www.youtube.com".into();
+    browser.host.set_cast_panel(tab.clone(), Some(panel));
+    show(&browser, cx, Some(Popover::Cast(tab, 7)));
+    let card = browser.drawn(cx, "cast-popover");
+    let row = browser.drawn(cx, "cast-looking");
+    let spinner = browser.drawn(cx, "cast-looking-spinner");
+    let message = browser.drawn(cx, "cast-looking-message");
+    let hint = browser.drawn(cx, "cast-looking-hint");
+    let done = browser.drawn(cx, "cast-done");
+    assert!((message.left() - card.left() - px(panel::TEXT_COLUMN)).abs() <= px(1.));
+    assert!((spinner.center().y - message.center().y).abs() <= px(0.5));
+    assert!(spinner.right() + px(panel::ICON_GAP) <= message.left() + px(0.5));
+    assert_eq!(message.left(), hint.left());
+    for line in [message, hint] {
+        assert!(line.right() <= card.right() - px(panel::INSET) + px(0.5));
+    }
+    assert!(hint.top() >= message.bottom() + px(space::XS) - px(0.5));
+    let line = px(TypeSize::Small.line_height());
+    assert!(
+        [line, line * 2.]
+            .iter()
+            .any(|h| (hint.size.height - *h).abs() <= px(1.)),
+        "the network hint needs one or two full lines: {hint:?}"
+    );
+    assert!(hint.bottom() <= row.bottom() && row.bottom() < done.top());
 }
 
 #[gpui::test]
@@ -1094,4 +1138,37 @@ fn a_recent_device_tab_asks_for_the_profile_its_menu_showed(cx: &mut TestAppCont
         )],
         "the click asks for the profile whose devices the menu listed, not the one the window shows now"
     );
+}
+
+#[gpui::test]
+fn the_cast_sources_menu_hangs_below_its_button(cx: &mut TestAppContext) {
+    for (width, layout) in [(1280.0, "sidebar"), (700.0, "sidebar"), (1280.0, "top")] {
+        let browser = Browser::open(cx);
+        browser.patch(cx, SettingsPatch::new().set("tabLayout", layout));
+        cx.simulate_window_resize(
+            browser.handle.into(),
+            gpui::size(gpui::px(width), gpui::px(800.0)),
+        );
+        let tab = browser.active();
+        browser
+            .host
+            .set_cast_panel(tab.clone(), Some(cast_panel(&tab, vec![sink("tv", 2 | 4)])));
+        show(&browser, cx, Some(Popover::Cast(tab, 7)));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        browser.redraw(cx);
+        let button = browser.drawn(cx, "cast-sources");
+        browser.click(cx, "cast-sources");
+        browser.redraw(cx);
+        let menu = browser.drawn(cx, "context-menu");
+        let case = format!("{width} pt window, {layout} tabs");
+        assert!(
+            menu.top() >= button.bottom() && menu.top() <= button.bottom() + gpui::px(8.),
+            "{case}: the Sources menu {menu:?} hangs below its button {button:?}"
+        );
+        assert!(
+            menu.left() < button.right() && menu.right() > button.left(),
+            "{case}: the Sources menu {menu:?} sits under its button {button:?}"
+        );
+    }
 }

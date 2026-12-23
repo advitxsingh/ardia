@@ -5,6 +5,7 @@ use gpui::{Modifiers, TestAppContext};
 
 use super::support::Browser;
 use super::usage_sharing::sharing_on;
+use crate::host::UiHost;
 use crate::host_data::ExtensionItem;
 use crate::sidebar::{row_look, scroll_hold};
 
@@ -75,6 +76,34 @@ fn a_still_list_hovers_at_once(cx: &mut TestAppContext) {
     point_at(&browser, cx, row);
     assert!(row_look::is_hovered(browser.window.as_str(), tab.as_str()));
     assert_eq!(sharing.take_one("sidebar_scroll_held_hovers"), 0);
+}
+
+#[gpui::test]
+fn sidebar_row_actions_follow_the_live_row_height(cx: &mut TestAppContext) {
+    for (minimal, size) in [(true, "default"), (false, "larger"), (false, "default")] {
+        let browser = Browser::open_with(cx, |host| {
+            host.dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("minimalismMode", minimal)
+                    .set("sidebarTextSize", size)
+                    .set("showTabMenuButton", true),
+                from_sync: false,
+            });
+        });
+        let row = super::support::id_selector("tab-row", browser.active().as_str());
+        browser.settle_rows(cx);
+        point_at(&browser, cx, row);
+        for (container, action) in [(row, "row-close"), ("new-tab-row", "new-tab-overflow")] {
+            let outer = browser.drawn(cx, container);
+            let button = browser.drawn(cx, action);
+            let inset = (outer.size.height - button.size.height) / 2.;
+            assert_eq!(
+                outer.right() - button.right(),
+                inset,
+                "{action} {minimal} {size}"
+            );
+        }
+    }
 }
 
 fn pinned(id: &str) -> ExtensionItem {
@@ -220,6 +249,21 @@ fn narrow_toolbar_keeps_page_controls_inside_the_field_beside_a_pin(cx: &mut Tes
             "{field:?} {first:?}"
         );
         assert!(trailing.right() <= field.right() && field.right() <= pin.left());
+    }
+}
+
+#[gpui::test]
+fn toolbar_field_action_insets_follow_the_button_size(cx: &mut TestAppContext) {
+    let browser = pinned_toolbar(cx, 1100.);
+    for compact in [true, false] {
+        browser.patch(
+            cx,
+            ardia_state::settings::SettingsPatch::new().set("compactToolbar", compact),
+        );
+        browser.redraw(cx);
+        let field = browser.drawn(cx, "url-field");
+        let button = browser.drawn(cx, "url-site-controls");
+        assert_eq!(field.right() - button.right(), button.top() - field.top());
     }
 }
 
@@ -448,7 +492,7 @@ fn a_pin_follows_the_address_bar_and_remains_in_site_controls_in_minimalism(
     assert!(browser.bounds(cx, "toolbar-action:fixture").is_some());
     browser.keys(cx, "cmd-s");
     browser.update(cx, |view, window, cx| {
-        view.dock.snap(0.0);
+        view.snap_dock(0.0);
         view.handle(Msg::EdgeHover(true), window, cx);
         view.peek.snap(1.0);
     });
@@ -629,6 +673,35 @@ fn a_pages_sidebar_field_shows_them_too_without_counting_empty_tab_presses(
     let _ = sharing.taken();
     browser.click(cx, "sidebar-field-extensions");
     assert_eq!(sharing.take_one("empty_tab_sidebar_extension_presses"), 0);
+}
+
+#[gpui::test]
+fn sidebar_site_controls_share_the_click_policy_in_both_positions(cx: &mut TestAppContext) {
+    for (mode, selector) in [("always", "field-site"), ("hover", "field-site-trailing")] {
+        let browser = Browser::open(cx);
+        setting(&browser, cx, "addressBar", "sidebar");
+        setting(&browser, cx, "addressBarButtons", mode);
+        browser.new_tab(cx, "https://example.com/");
+        browser.redraw(cx);
+        if mode == "hover" {
+            point_at(&browser, cx, "arc-address-actions");
+        }
+        let pressed = std::rc::Rc::new(std::cell::Cell::new(None));
+        let _watch = browser.visual(cx).update(|window, _| {
+            let pressed = pressed.clone();
+            window.on_control_click(move |event, _, _| {
+                if let gpui::ControlClick::Pressed(tag) = event {
+                    pressed.set(Some(tag));
+                }
+            })
+        });
+        browser.click(cx, selector);
+        assert_eq!(
+            pressed.get(),
+            Some(crate::press_telemetry::dead_click::SITE_CONTROLS),
+            "{selector}"
+        );
+    }
 }
 
 #[gpui::test]

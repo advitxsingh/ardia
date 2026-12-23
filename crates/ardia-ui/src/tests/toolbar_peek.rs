@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use ardia_state::Action;
 use ardia_state::model::TabLayout;
 use ardia_state::settings::SettingsPatch;
@@ -8,6 +6,7 @@ use gpui::{Modifiers, TestAppContext, point, px};
 use super::support::{Browser, InWindow, SteppedClock};
 use crate::UiHost;
 use crate::content::auto_hide::{GLIDE, PEEK_DELAY, STRIP_HEIGHT, UNPEEK_DELAY, with_motion};
+use crate::sidebar::motion_clock;
 
 #[gpui::test]
 fn the_hovered_toolbar_paints_and_takes_input_above_the_page(cx: &mut TestAppContext) {
@@ -20,6 +19,7 @@ fn the_hovered_compact_toolbar_paints_and_takes_input_above_the_page(cx: &mut Te
 }
 
 fn assert_toolbar_peek(cx: &mut TestAppContext, compact: bool) {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     let tab = browser.active();
     browser.host.set_native_views(
@@ -40,8 +40,8 @@ fn assert_toolbar_peek(cx: &mut TestAppContext, compact: bool) {
     browser.redraw(cx);
     with_motion(&browser.window, |motion| {
         assert!(motion.collapsed);
-        motion.start = Some(Instant::now() - GLIDE);
     });
+    motion_clock::advance(GLIDE);
     browser.redraw(cx);
 
     let page = browser.drawn(cx, "page");
@@ -60,8 +60,8 @@ fn assert_toolbar_peek(cx: &mut TestAppContext, compact: bool) {
     );
     with_motion(&browser.window, |motion| {
         assert!(motion.hover_since.is_some());
-        motion.hover_since = Some(Instant::now() - PEEK_DELAY);
     });
+    motion_clock::advance(PEEK_DELAY);
     browser.redraw(cx);
     assert_eq!(browser.bounds(cx, "toolbar"), Some(full));
     assert_eq!(browser.bounds(cx, "page"), Some(page));
@@ -103,8 +103,8 @@ fn assert_toolbar_peek(cx: &mut TestAppContext, compact: bool) {
     visual.simulate_mouse_move(page.center(), None, Modifiers::none());
     with_motion(&browser.window, |motion| {
         assert!(motion.leave_at.is_some());
-        motion.leave_at = Some(Instant::now() - UNPEEK_DELAY);
     });
+    motion_clock::advance(UNPEEK_DELAY);
     browser.redraw(cx);
     assert!(browser.bounds(cx, "toolbar").is_none());
     assert_eq!(browser.bounds(cx, "page"), Some(page));
@@ -116,6 +116,7 @@ fn assert_toolbar_peek(cx: &mut TestAppContext, compact: bool) {
 
 #[gpui::test]
 fn the_toolbar_can_shrink_above_a_bookmarks_bar(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let browser = Browser::open(cx);
     browser.patch(
         cx,
@@ -136,9 +137,7 @@ fn the_toolbar_can_shrink_above_a_bookmarks_bar(cx: &mut TestAppContext) {
     let bookmarks = browser.drawn(cx, "bookmarks-bar");
     browser.host.scroll_toolbar_down(&browser.active());
     browser.redraw(cx);
-    with_motion(&browser.window, |motion| {
-        motion.start = Some(Instant::now() - GLIDE);
-    });
+    motion_clock::advance(GLIDE);
     browser.redraw(cx);
 
     assert!(browser.bounds(cx, "toolbar").is_none());
@@ -165,7 +164,7 @@ fn scrolling_down_glides_the_toolbar_shut_on_its_own_frames(cx: &mut TestAppCont
         cx.run_until_parked();
         let mut frames = 0;
         for _ in 0..30 {
-            crate::sidebar::motion_clock::advance(GLIDE / 8);
+            motion_clock::advance(GLIDE / 8);
             frames += cx.in_window(browser.handle.into(), |_, window, cx| {
                 window.simulate_next_frame(cx)
             });
@@ -180,7 +179,7 @@ fn scrolling_down_glides_the_toolbar_shut_on_its_own_frames(cx: &mut TestAppCont
         browser.host.reveal_toolbar(&tab);
         cx.run_until_parked();
         for _ in 0..30 {
-            crate::sidebar::motion_clock::advance(GLIDE / 8);
+            motion_clock::advance(GLIDE / 8);
             cx.in_window(browser.handle.into(), |_, window, cx| {
                 window.simulate_next_frame(cx)
             });
@@ -192,7 +191,7 @@ fn scrolling_down_glides_the_toolbar_shut_on_its_own_frames(cx: &mut TestAppCont
 }
 
 fn assert_settled(browser: &Browser, cx: &mut TestAppContext) {
-    crate::sidebar::motion_clock::advance(GLIDE);
+    motion_clock::advance(GLIDE);
     let frames = cx.in_window(browser.handle.into(), |_, window, cx| {
         window.simulate_next_frame(cx)
     });
@@ -241,7 +240,7 @@ fn page_frame(browser: &Browser, cx: &mut TestAppContext) -> PageFrame {
 fn glide_frames(browser: &Browser, cx: &mut TestAppContext) -> Vec<PageFrame> {
     let mut frames = vec![page_frame(browser, cx)];
     for _ in 0..40 {
-        crate::sidebar::motion_clock::advance(GLIDE / 32);
+        motion_clock::advance(GLIDE / 32);
         cx.in_window(browser.handle.into(), |_, window, cx| {
             window.simulate_next_frame(cx)
         });
@@ -411,5 +410,68 @@ fn the_floating_command_bar_leaves_a_scroll_compacted_toolbar_and_page_still(
                 assert_eq!(browser.bounds(cx, "page"), Some(page), "{case}");
             }
         }
+    }
+}
+
+#[gpui::test]
+fn the_collapsed_toolbar_slides_below_a_peeked_hidden_strip(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    browser.host.set_native_views(
+        tab.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            0x4200_0300 as *mut std::ffi::c_void,
+        )),
+        None,
+    );
+    browser.set_tab_layout(cx, TabLayout::Top);
+    browser.patch(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("hideToolbarWhileScrolling", true),
+    );
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
+    browser.redraw(cx);
+    browser.host.scroll_toolbar_down(&tab);
+    browser.redraw(cx);
+    motion_clock::advance(GLIDE);
+    browser.redraw(cx);
+    let resting = browser.drawn(cx, "toolbar-collapsed");
+    assert!(browser.bounds(cx, "strip-peek").is_none());
+
+    browser.visual(cx).simulate_mouse_move(
+        point(resting.center().x, px(2.0)),
+        None,
+        Modifiers::none(),
+    );
+    assert!(
+        crate::sidebar::tab_strip::with_peek(&browser.window, |peek| peek.out),
+        "hovering the top edge opens the auto-hidden strip over the collapsed toolbar"
+    );
+    motion_clock::advance(crate::sidebar::tab_strip::PEEK_IN);
+    browser.redraw(cx);
+
+    let card_top = px(ardia_theme::layout::tab_strip::CARD_TOP);
+    let peek = browser.drawn(cx, "strip-peek");
+    assert_eq!((peek.top(), peek.bottom()), (px(0.0), card_top));
+    let slid = browser.drawn(cx, "toolbar-collapsed");
+    assert_eq!(
+        slid.top(),
+        card_top,
+        "the collapsed toolbar slides down below the peeked strip, as the full toolbar does, instead of covering it under the traffic lights"
+    );
+    assert_eq!(slid.size.width, resting.size.width);
+    let lights = browser.view(cx, |view| {
+        let layout = view.layout.expect("a laid out window");
+        layout.shown_lights(layout.strip_cover(1.0))
+    });
+    if let Some([_, center]) = lights {
+        assert!(
+            px(center) < slid.top(),
+            "the traffic lights at y={center} sit in the strip band above the collapsed toolbar at {:?}",
+            slid.top()
+        );
     }
 }

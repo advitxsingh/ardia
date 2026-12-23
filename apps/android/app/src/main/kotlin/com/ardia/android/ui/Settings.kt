@@ -16,36 +16,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import com.ardia.android.ArdiaRustApp
-import com.ardia.android.BuildConfig
 import com.ardia.android.browse.Browser
 import com.ardia.android.sync.AndroidSync
-import com.ardia.android.sync.SyncHealth
 import com.ardia.android.sync.SyncSettingsPage
-import com.ardia.android.sync.SyncState
-import com.ardia.android.sync.syncProblemTitle
-import com.ardia.android.sync.syncStatusWords
 import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
 import com.ardia.android.telemetry.TelemetryWords
 import com.ardia.android.telemetry.WhatsSentPane
 import com.ardia.android.update.AppUpdates
 import com.ardia.design.ArdiaSymbols
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 internal enum class SettingsPane(val title: String) {
     Root("Settings"),
@@ -58,6 +51,7 @@ internal enum class SettingsPane(val title: String) {
     Search("Search"),
     SearchEngine("Search Engine"),
     CustomSiteSearches(SiteSearchWords.title),
+    AirTraffic("Air Traffic Control"),
     PictureInPicture("Picture in Picture"),
     SiteSettings("Site Settings"),
     FilterLists(FilterListWords.title),
@@ -68,13 +62,27 @@ internal enum class SettingsPane(val title: String) {
     PinchToSummarize("Pinch to Summarize"),
     ClearData("Clear Browsing Data"),
     About("About Ardia"),
+    Licenses("Open Source Licenses"),
     WhatsSent(TelemetryWords.whatsSent),
     AppIcon(AppIconWords.title),
     Debug(DesignGalleryWords.debug),
     DesignSystem(DesignGalleryWords.title),
 }
 
-private class RootEntry(val pane: SettingsPane, val tint: SettingsBadgeTint, val vector: ImageVector?)
+internal object SettingsNav {
+    private val target = MutableStateFlow<SettingsPane?>(null)
+    val pending = target.asStateFlow()
+
+    fun request(pane: SettingsPane) {
+        target.value = pane
+    }
+
+    fun take(): SettingsPane? {
+        val next = target.value ?: return null
+        target.value = null
+        return next
+    }
+}
 
 internal fun MutableList<SettingsPane>.selectCategory(category: SettingsPane): Boolean {
     if (size == 2 && last() == category) return false
@@ -103,6 +111,12 @@ fun SettingsScreen(browser: Browser) {
             stack.clear()
             stack.addAll(listOf(SettingsPane.Root, SettingsPane.General, SettingsPane.About))
         }
+    }
+    val navPending by SettingsNav.pending.collectAsState()
+    LaunchedEffect(navPending) {
+        val next = SettingsNav.take() ?: return@LaunchedEffect
+        stack.clear()
+        stack.addAll(listOf(SettingsPane.Root, next))
     }
     val directive = calculatePaneScaffoldDirective(currentWindowAdaptiveInfoV2())
     val strategy = rememberListDetailSceneStrategy<SettingsPane>(
@@ -181,19 +195,24 @@ private fun SettingsDestination(
     onOpenFilterList: (String) -> Unit,
     select: (SettingsPane) -> Unit,
 ) {
-    val isRoot = pane == SettingsPane.Root
+    if (pane == SettingsPane.Root) {
+        SettingsHome(browser, sync, selectedCategory, select)
+        return
+    }
     if (pane == SettingsPane.DesignSystem) {
         DesignSystemGallery(back = pop)
+        return
+    }
+    if (pane == SettingsPane.AirTraffic) {
+        AirTrafficPane(browser, onClose = pop)
         return
     }
     SettingsFrame(
         title = pane.title,
         back = if (hideBack) null else pop,
-        close = if (isRoot) browser::closeSettings else null,
-        mediumAppBar = isRoot,
+        close = null,
     ) {
         when (pane) {
-            SettingsPane.Root -> RootPane(sync, selectedCategory, select)
             SettingsPane.Sync -> sync?.let { Column(Modifier.fillMaxWidth()) { SyncSettingsPage(it) } }
             SettingsPane.General -> GeneralPane(browser, push)
             SettingsPane.Passwords -> PasswordsPane(syncOffered = sync != null, openSync = { push(SettingsPane.Sync) })
@@ -219,57 +238,12 @@ private fun SettingsDestination(
             SettingsPane.BrowseForMe -> com.ardia.android.reading.BrowseForMeSettingsPane(browser.reading)
             SettingsPane.PinchToSummarize -> PinchToSummarizePane(browser)
             SettingsPane.ClearData -> ClearDataPane(browser, syncOffered = sync != null, done = pop)
-            SettingsPane.About -> AboutPane(browser, syncOffered = sync != null)
+            SettingsPane.About -> AboutPane(browser, syncOffered = sync != null, open = push)
+            SettingsPane.Licenses -> LicensesPane(browser)
             SettingsPane.WhatsSent -> WhatsSentPane()
             SettingsPane.AppIcon -> AppIconPane(browser)
             SettingsPane.Debug -> DebugPane(push)
-            SettingsPane.DesignSystem -> Unit
-        }
-    }
-}
-
-private val rootGroups = listOf(
-    listOf(
-        RootEntry(SettingsPane.General, SettingsBadgeTints.blue, ArdiaSymbols.gear),
-        RootEntry(SettingsPane.Passwords, SettingsBadgeTints.green, ArdiaSymbols.lockFill),
-        RootEntry(SettingsPane.Tabs, SettingsBadgeTints.amber, ArdiaSymbols.squareOnSquare),
-    ),
-    listOf(
-        RootEntry(SettingsPane.Appearance, SettingsBadgeTints.peach, null),
-        RootEntry(SettingsPane.Search, SettingsBadgeTints.sky, ArdiaSymbols.magnifyingglass),
-        RootEntry(SettingsPane.PictureInPicture, SettingsBadgeTints.pink, ArdiaSymbols.pipEnter),
-    ),
-    listOf(
-        RootEntry(SettingsPane.SiteSettings, SettingsBadgeTints.teal, ArdiaSymbols.globe),
-        RootEntry(SettingsPane.Experimental, SettingsBadgeTints.purple, ArdiaSymbols.sparkles),
-    ),
-)
-
-@Composable
-private fun RootPane(sync: AndroidSync?, selectedCategory: SettingsPane?, open: (SettingsPane) -> Unit) {
-    val updateDot = rememberUpdateDot()
-    if (sync != null) {
-        SettingsGroup {
-            item { SyncRow(sync, selectedCategory == SettingsPane.Sync) { open(SettingsPane.Sync) } }
-        }
-    }
-    rootGroups.forEach { group ->
-        SettingsGroup {
-            group.forEach { entry ->
-                item {
-                    SettingsNavRow(
-                        title = entry.pane.title,
-                        isSelected = entry.pane == selectedCategory,
-                        leading = { RootIcon(entry) },
-                        dot = entry.pane == SettingsPane.General && updateDot,
-                    ) { open(entry.pane) }
-                }
-            }
-        }
-    }
-    if (BuildConfig.DEBUG) {
-        SettingsGroup {
-            item { SettingsNavRow(SettingsPane.Debug.title, isSelected = selectedCategory == SettingsPane.Debug, leading = { SettingsIconBadge(ArdiaSymbols.gear, SettingsBadgeTints.purple) }) { open(SettingsPane.Debug) } }
+            SettingsPane.Root, SettingsPane.DesignSystem, SettingsPane.AirTraffic -> Unit
         }
     }
 }
@@ -279,47 +253,4 @@ private fun DebugPane(open: (SettingsPane) -> Unit) {
     SettingsGroup(header = "Design") {
         item { SettingsNavRow(SettingsPane.DesignSystem.title, detail = "Foundations, components and patterns") { open(SettingsPane.DesignSystem) } }
     }
-}
-
-@Composable
-private fun RootIcon(entry: RootEntry) {
-    val vector = entry.vector
-    if (vector != null) {
-        SettingsIconBadge(vector, entry.tint)
-    } else {
-        SettingsIconBadge(entry.tint) { ink -> HalfFilledCircle(20.dp, ink) }
-    }
-}
-
-private data class SyncLine(val text: String, val isWarning: Boolean)
-
-private fun syncLine(state: SyncState, now: Long): SyncLine = when (state.health) {
-    SyncHealth.Off -> if (state.legacySyncProblem != null) SyncLine("Sync Paused", true) else SyncLine("Every tab, anywhere.", false)
-    SyncHealth.FolderProblem -> SyncLine(syncProblemTitle(state), true)
-    SyncHealth.NeedsReset -> SyncLine("Out of Sync", true)
-    SyncHealth.ChainMissing -> SyncLine(syncStatusWords(state, now), true)
-    else -> SyncLine(syncStatusWords(state, now), false)
-}
-
-@Composable
-private fun rememberMinute(): State<Long> = produceState(System.currentTimeMillis()) {
-    while (true) {
-        delay(60_000L)
-        value = System.currentTimeMillis()
-    }
-}
-
-@Composable
-private fun SyncRow(sync: AndroidSync, isSelected: Boolean, onClick: () -> Unit) {
-    val state by sync.state.collectAsState()
-    val now by rememberMinute()
-    val line = syncLine(state, now)
-    SettingsNavRow(
-        title = SettingsPane.Sync.title,
-        isSelected = isSelected,
-        value = line.text,
-        valueWarning = line.isWarning,
-        leading = { SettingsIconBadge(ArdiaSymbols.macbookAndIphone, SettingsBadgeTints.sky) },
-        onClick = onClick,
-    )
 }

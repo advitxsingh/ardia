@@ -23,7 +23,7 @@ fn state_name(d: &Download) -> &'static str {
 }
 
 fn row(d: &Download) -> Value {
-    json!({
+    let mut row = json!({
         "id": d.id,
         "url": d.url,
         "filename": d.filename,
@@ -38,7 +38,13 @@ fn row(d: &Download) -> Value {
         "mimeType": d.mime_type,
         "profile": download_engine_profile(d),
         "startTime": d.start_time.map(ardia_state::json::js_number),
-    })
+    });
+    if d.state == DownloadState::Failed
+        && let Some(reason) = d.failure_reason
+    {
+        row["failureReason"] = json!(reason);
+    }
+    row
 }
 
 fn own_downloads(s: &BrowserState) -> Vec<Download> {
@@ -218,12 +224,16 @@ fn open(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     });
 }
 
-fn reveal(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
-    let d = finished_file(c, p, true)?;
-    if !crate::native_ui::reveal_path(&d.path) {
-        return Err(gone(&d, true));
-    }
-    Ok(json!({ "ok": true }))
+fn reveal(c: &AppCoordinator, _: u64, p: Value, done: Done) {
+    let d = or_done!(finished_file(c, &p, true), done);
+    let shown = crate::native_ui::shell::reveal_path_result(&d.path);
+    later(c, done, async move {
+        if shown.await {
+            Ok(json!({ "ok": true }))
+        } else {
+            Err(gone(&d, true))
+        }
+    });
 }
 
 fn remove(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
@@ -341,6 +351,9 @@ fn download_params() -> Value {
     )
 }
 
+const REVEAL_WAIT: std::time::Duration =
+    crate::native_ui::shell::REVEAL_TIMEOUT.saturating_add(std::time::Duration::from_secs(1));
+
 pub const METHODS: &[SocketMethod] = &[
     method! {
         "downloads.list", false, Now(list), "{items: [download], total, nextOffset}",
@@ -378,7 +391,7 @@ pub const METHODS: &[SocketMethod] = &[
         download_params()
     },
     method! {
-        "downloads.reveal", true, Now(reveal), "{ok}",
+        "downloads.reveal", true, Later(reveal) wait Some(REVEAL_WAIT), "{ok}",
         "Show a finished download in Finder",
         download_params()
     },
@@ -417,6 +430,31 @@ mod tests {
     use ardia_state::{BrowserStore, ProfileId};
     use ardia_theme::ProfileColor;
     use std::sync::Arc;
+
+    #[test]
+    fn reveal_allows_time_for_the_folder_fallback_after_the_file_manager_times_out() {
+        let method = crate::control_ops::table::find("downloads.reveal").unwrap();
+        assert!(matches!(
+            method.run,
+            crate::control_ops::table::Run::Later(_)
+        ));
+        assert!(
+            method
+                .wait
+                .is_some_and(|wait| wait > crate::native_ui::shell::REVEAL_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn download_rows_only_include_a_known_failure_reason() {
+        let mut download: Download =
+            serde_json::from_value(json!({"id": "d", "state": "failed"})).unwrap();
+        assert!(row(&download).get("failureReason").is_none());
+        download.failure_reason = Some(ardia_state::downloads::DownloadFailureReason::AccessDenied);
+        assert_eq!(row(&download)["failureReason"], "accessDenied");
+        download.state = DownloadState::Finished;
+        assert!(row(&download).get("failureReason").is_none());
+    }
 
     #[test]
     fn list_keeps_trailing_space_and_nested_profile_folders_distinct() {

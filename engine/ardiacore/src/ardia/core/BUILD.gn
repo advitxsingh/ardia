@@ -153,7 +153,6 @@ source_set("core") {
     "ardiacore_engine.mm",
     "ardiacore_engine_cli_holds.mm",
     "ardiacore_engine_idle_profiles.mm",
-    "ardiacore_engine_tracing.mm",
     "ardiacore_hooks.mm",
     "ardiacore_internal.h",
     "ardiacore_profile.mm",
@@ -168,6 +167,7 @@ source_set("core") {
     "public/ArdiaCore.h",
     "renderer/ac_content_renderer_client.cc",
     "renderer/ac_content_renderer_client.h",
+    "renderer/ac_render_thread_observer.h",
   ]
 
   all_dependent_configs = [ ":exports" ]
@@ -195,6 +195,7 @@ source_set("core") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tab_contents",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs:utils",
     "//chrome/browser/ui/startup:startup_tab",
     "//chrome/browser/ui/views/exclusive_access",
     "//chrome/browser/ui/views/eye_dropper",
@@ -204,6 +205,7 @@ source_set("core") {
     "//crypto",
     "//chrome/common/profiler",
     "//components/component_updater",
+    "//components/javascript_dialogs",
     "//components/keep_alive_registry",
     "//components/favicon/content",
     "//components/find_in_page",

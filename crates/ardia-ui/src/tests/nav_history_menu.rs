@@ -6,7 +6,7 @@ use gpui::{Modifiers, MouseButton, TestAppContext};
 
 use super::sharing::on as sharing_on;
 use super::support::{Browser, float_the_sidebar};
-use crate::content::nav_buttons::{HANDOFF, LONG_PRESS, STATE_IN, STATE_OUT};
+use crate::content::nav_buttons::{HANDOFF, LONG_PRESS_TIMEOUT, STATE_IN, STATE_OUT};
 use crate::window::page_overlays::{HISTORY_MENU_WIDTH, NavigationStep, fit_left, under_button};
 
 fn with_history(cx: &mut TestAppContext, layout: &[(&str, &str)]) -> Browser {
@@ -75,7 +75,7 @@ fn long_press(browser: &Browser, cx: &mut TestAppContext, selector: &'static str
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     visual.run_until_parked();
-    cx.executor().advance_clock(LONG_PRESS);
+    cx.executor().advance_clock(LONG_PRESS_TIMEOUT);
     cx.run_until_parked();
     browser.redraw(cx);
     assert!(
@@ -154,7 +154,7 @@ fn a_short_click_on_back_still_goes_back_in_every_layout(cx: &mut TestAppContext
             .filter(|call| matches!(call, crate::mock::HostCall::Back(_)))
             .count();
         assert_eq!(backs, 1, "{name}: clicking {back} goes back once");
-        cx.executor().advance_clock(LONG_PRESS);
+        cx.executor().advance_clock(LONG_PRESS_TIMEOUT);
         browser.redraw(cx);
         assert!(
             browser.bounds(cx, "history-menu").is_none(),
@@ -180,6 +180,41 @@ fn a_history_click_paints_then_retires_the_handoff_in_both_layouts(cx: &mut Test
         cx.executor().advance_clock(HANDOFF);
         browser.redraw(cx);
         assert!(browser.bounds(cx, incoming).is_none(), "{name}: settled");
+    }
+}
+
+#[gpui::test]
+fn stop_uses_a_larger_centered_glyph_without_resizing_reload(cx: &mut TestAppContext) {
+    for reduced in [false, true] {
+        cx.update(|cx| cx.set_reduce_motion(reduced));
+        for (name, layout, back) in LAYOUTS {
+            let browser = with_history(cx, layout);
+            let button = if *back == "arc-back" {
+                "arc-reload"
+            } else {
+                "toolbar-reload"
+            };
+            let before = browser.drawn(cx, button);
+            browser.update_page(
+                cx,
+                &browser.active(),
+                PageUpdate {
+                    loading: Some(true),
+                    ..PageUpdate::default()
+                },
+            );
+            browser.redraw(cx);
+            cx.executor().advance_clock(STATE_IN);
+            browser.redraw(cx);
+            let stop = browser.drawn(cx, "nav-stop-glyph");
+            assert_eq!(browser.drawn(cx, button), before, "{name}");
+            assert_eq!(stop.center(), before.center(), "{name}");
+            assert_eq!(
+                stop.size,
+                gpui::size(gpui::px(20.), gpui::px(20.)),
+                "{name}"
+            );
+        }
     }
 }
 
@@ -324,6 +359,69 @@ const NAV_BUTTON_SETS: &[NavButtonSet] = &[
         "arc-reload",
     ),
 ];
+
+#[gpui::test]
+fn navigation_focus_skips_disabled_forward_and_tracks_reload_to_stop(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+
+    cx.update(|cx| crate::platform::set(ardia_state::platform::Platform::Linux, cx));
+    for &(name, layout, back, forward, reload) in NAV_BUTTON_SETS {
+        let browser = with_history(cx, layout);
+        let tab = browser.active();
+        browser.update_page(
+            cx,
+            &tab,
+            PageUpdate {
+                url: Some("https://c.example/".into()),
+                can_go_back: Some(true),
+                can_go_forward: Some(false),
+                ..PageUpdate::default()
+            },
+        );
+        browser.update(cx, |view, window, cx| window.focus(&view.focus, cx));
+        browser.redraw(cx);
+        let focused = |cx: &mut TestAppContext, selector| {
+            let button = browser.drawn(cx, selector);
+            browser
+                .bounds(cx, "focus-ring")
+                .is_some_and(|ring| button.contains(&ring.center()))
+        };
+        assert!(
+            (0..40).any(|_| {
+                browser.keys(cx, "tab");
+                browser.redraw(cx);
+                focused(cx, back)
+            }),
+            "{name}: Focus reaches Back"
+        );
+        browser.keys(cx, "tab");
+        browser.redraw(cx);
+        assert!(!focused(cx, forward), "{name}: disabled Forward");
+        assert!(focused(cx, reload), "{name}: Focus reaches Reload");
+        browser.update_page(
+            cx,
+            &tab,
+            PageUpdate {
+                loading: Some(true),
+                ..PageUpdate::default()
+            },
+        );
+        browser.redraw(cx);
+        assert!(focused(cx, reload), "{name}: Stop retains focus");
+        browser.host.take_calls();
+        browser.press_and_release(cx, "space");
+        assert_eq!(
+            browser
+                .host
+                .take_calls()
+                .iter()
+                .filter(|call| matches!(call, HostCall::Stop(id) if id == &tab))
+                .count(),
+            1,
+            "{name}: Space stops loading once"
+        );
+    }
+}
 
 #[gpui::test]
 fn double_clicking_disabled_nav_buttons_zooms_once_without_dragging(cx: &mut TestAppContext) {
@@ -620,7 +718,7 @@ fn the_history_menu_holds_a_floating_sidebar_and_closes_when_it_moves(cx: &mut T
         "the open menu holds the floating sidebar out"
     );
     browser.keys(cx, "cmd-s");
-    browser.update(cx, |view, _, _| view.dock.snap(1.0));
+    browser.update(cx, |view, _, _| view.snap_dock(1.0));
     browser.redraw(cx);
     browser.redraw(cx);
     assert!(
@@ -642,7 +740,7 @@ fn holding_a_sidebar_history_button_opens_the_menu_under_it(cx: &mut TestAppCont
 fn a_toolbar_history_menu_stays_open_while_a_floating_sidebar_slides_out(cx: &mut TestAppContext) {
     let browser = with_history_both_ways(cx, &[]);
     browser.keys(cx, "cmd-s");
-    browser.update(cx, |view, _, _| view.dock.snap(0.0));
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
     right_click(&browser, cx, "toolbar-back");
     assert!(browser.bounds(cx, "history-menu").is_some());

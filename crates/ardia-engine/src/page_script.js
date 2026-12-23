@@ -58,12 +58,13 @@
         return apply(fn, this, arguments);
       } catch (e) {}
     };
+  const scheduleLater = setTimeout;
   const later = (fn, ms) => {
     let queued = false;
     return () => {
       if (queued) return;
       queued = true;
-      setTimeout(() => {
+      scheduleLater(() => {
         queued = false;
         guard(fn)();
       }, ms);
@@ -679,7 +680,95 @@
     lastNowPlaying = null;
     reportNowPlaying();
   };
-  handlers.media = ({ action: asked, seconds }) => {
+  let captionWatch;
+  const watchPictureInPictureCaptions = (session) => {
+    if (typeof session !== "string" || !session) return;
+    captionWatch?.stop();
+    let video, observer, player, previous;
+    const tracks = new Set();
+    const events = ["addtrack", "removetrack", "change"];
+    const detach = () => {
+      if (!video) return;
+      video.removeEventListener("leavepictureinpicture", detach);
+      for (const event of events) video.textTracks.removeEventListener(event, sync);
+      for (const track of tracks) track.removeEventListener("cuechange", update);
+      tracks.clear();
+      observer?.disconnect();
+      video = observer = player = null;
+      if (captionWatch === watch && previous) send("pipCaptions", { session, text: "" });
+      previous = "";
+    };
+    const stop = () => {
+      document.removeEventListener("enterpictureinpicture", attach, true);
+      window.removeEventListener("pagehide", stop, true);
+      captionWatch = null;
+      detach();
+    };
+    const watch = { session, stop };
+    const update = guard(() => {
+      if (captionWatch !== watch || !video) return;
+      if (pictureInPictureMedia(document) !== video) return attach();
+      let text = "";
+      const append = (line, separator = "\n") => {
+        line = line?.trim();
+        if (line) text = (text ? text + separator : "") + line.slice(0, 1024);
+      };
+      for (const track of tracks) {
+        for (const cue of track.activeCues || []) {
+          append(cue.getCueAsHTML?.().textContent ?? cue.text);
+          if (text.length >= 1024) break;
+        }
+        if (text.length >= 1024) break;
+      }
+      if (!text && player && !player.querySelector('.ytp-subtitles-button[aria-pressed="false"]')) {
+        for (const line of player.querySelectorAll("#ytp-caption-window-container .caption-visual-line")) {
+          append(line.textContent, " ");
+          if (text.length >= 1024) break;
+        }
+      }
+      text = text.slice(0, 1024).replace(/[\uD800-\uDBFF]$/, "");
+      if (text === previous) return;
+      previous = text;
+      send("pipCaptions", { session, text });
+    });
+    const sync = guard(() => {
+      for (const track of tracks) track.removeEventListener("cuechange", update);
+      tracks.clear();
+      for (const track of video.textTracks) {
+        if (track.mode !== "showing" || !["captions", "subtitles"].includes(track.kind)) continue;
+        tracks.add(track);
+        track.addEventListener("cuechange", update);
+      }
+      update();
+    });
+    const attach = guard(() => {
+      const target = pictureInPictureMedia(document);
+      if (target === video) return;
+      detach();
+      if (target?.tagName !== "VIDEO") return;
+      video = target;
+      video.addEventListener("leavepictureinpicture", detach);
+      for (const event of events) video.textTracks.addEventListener(event, sync);
+      if (/(^|\.)youtube(-nocookie)?\.com$/i.test(location.hostname)) {
+        player = video.closest("#movie_player, #shorts-player, .html5-video-player");
+        if (player) {
+          observer = new nativeMutationObserver(update);
+          observer.observe(player, { subtree: true, childList: true, characterData: true, attributeFilter: ["aria-pressed"] });
+        }
+      }
+      sync();
+    });
+    captionWatch = watch;
+    window.addEventListener("pagehide", stop, true);
+    document.addEventListener("enterpictureinpicture", attach, true);
+    attach();
+  };
+  handlers.media = ({ action: asked, seconds, session: captionSession }) => {
+    if (asked === "watchPictureInPictureCaptions") return watchPictureInPictureCaptions(captionSession);
+    if (asked === "stopPictureInPictureCaptions") {
+      if (captionWatch?.session === captionSession) captionWatch?.stop();
+      return;
+    }
     if (asked === "report") return refreshNowPlaying();
     const target = mediaCommandTarget(asked, pictureInPictureMedia(document), () => pickMedia() || playableMedia([...document.querySelectorAll("video,audio")]));
     if (!target) return;
@@ -744,7 +833,7 @@
 
   const fieldProviderKit = (env) => {
     const { document, send, guard, later, onReady, revealed, addListener, apply, FrameMutationObserver, setTimeout, addEventListener, requestAnimationFrame, isTop } = env;
-    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA } = env.intrinsics;
+    const { charCodeAt, promiseThen, imul, Detector, detect, toRGBA, Set, WeakSet, WeakMap } = env.intrinsics;
     const USERNAME_TOKEN = /(^|\s)(username|email|webauthn)(\s|$)/i;
     const ONE_TIME_CODE = /(^|\s)one-time-code(\s|$)/i;
     const USERNAME_HINT = /user|e-?mail|login|account/i;
@@ -1055,18 +1144,20 @@
       const field = wants(kind) ? kind : null;
       if (field !== reportedFocus) sendFocus(field);
     });
-    const reportFocusSoon = () => setTimeout(reportFocus, 0);
+    const reportFocusSoon = later(reportFocus, 0);
     const focusQuery = guard((query) => {
       if (!isTop || !config || typeof query !== "string" || !query || query.length > 64) return;
       const kind = loginFieldKind(deepActive(document, 0), revealed());
       sendFocus(wants(kind) ? kind : null, query);
     });
     const focusGained = () => {
+      if (!config) return;
       reportFocus();
       reportFocusSoon();
     };
     const focusLost = guard(() => {
-      if (isTop && config && reportedFocus !== null) sendFocus(null);
+      if (!config) return;
+      if (reportedFocus !== null) sendFocus(null);
       reportFocusSoon();
     });
     const codeKey = (url) => {
@@ -1148,22 +1239,24 @@
     const listen = () => {
       if (listening) return;
       listening = true;
-      watchDocument(document);
+      if (isTop) {
+        watchDocument(document);
+        addEventListener("focus", focusGained, true);
+        addEventListener("blur", focusLost, true);
+        document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
+        document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
+        document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
+        addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
+      }
       document.addEventListener("focusin", updateKey, true);
-      document.addEventListener("focusin", () => findsCodes() && scanSoon(), true);
       document.addEventListener(
         "focusout",
         guard((e) => {
-          setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
+          if (config) setTimeout(() => document.activeElement !== e.target && updateKey(), 0);
         }),
         true,
       );
       document.addEventListener("input", noteInput, true);
-      document.addEventListener("load", (e) => findsCodes() && e.target && e.target.localName === "img" && scanSoon(), true);
-      document.addEventListener("visibilitychange", () => findsCodes() && scanSoon());
-      addEventListener("pageshow", (e) => e.isTrusted && e.persisted && forgetFound());
-      addEventListener("focus", focusGained, true);
-      addEventListener("blur", focusLost, true);
       addEventListener("scroll", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())), { passive: true, capture: true });
       addEventListener("resize", () => keyField && requestAnimationFrame(() => (placeKey(), placeHint())));
       addEventListener("pagehide", hideHint);
@@ -1239,6 +1332,9 @@
     const Detector = typeof scope.BarcodeDetector === "function" ? scope.BarcodeDetector : null;
     const detect = Detector && Detector.prototype ? Detector.prototype.detect : null;
     return {
+      Set,
+      WeakSet,
+      WeakMap,
       charCodeAt: String.prototype.charCodeAt,
       promiseThen: Promise.prototype.then,
       imul: Math.imul,
@@ -1250,7 +1346,7 @@
   const nativeMutationObserver = window.MutationObserver;
   const nativeAddListener = EventTarget.prototype.addEventListener;
   const fieldIntrinsics = fieldProviderIntrinsics(window);
-  const fieldProviders = fieldProviderKit({
+  const fieldEnvironment = {
     document,
     send,
     guard,
@@ -1265,10 +1361,14 @@
     requestAnimationFrame,
     isTop,
     intrinsics: fieldIntrinsics,
-  });
-  handlers.fieldProvider = fieldProviders.configure;
-  handlers.fieldFocusQuery = (message) => fieldProviders.focusQuery(message && message.query);
-  handlers.fieldProviderHint = fieldProviders.hint;
+  };
+  let fieldProviders;
+  const getFieldProviders = () => (fieldProviders ??= fieldProviderKit(fieldEnvironment));
+  handlers.fieldProvider = (state) => {
+    if (state || fieldProviders) getFieldProviders().configure(state);
+  };
+  handlers.fieldFocusQuery = (message) => fieldProviders?.focusQuery(message && message.query);
+  handlers.fieldProviderHint = (state) => fieldProviders?.hint(state);
   const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const typedByUser = new WeakSet();
   let revealedField = null;
@@ -1280,7 +1380,6 @@
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2.1"/></svg>';
   const EYE_SLASH =
     '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 3.8A6.6 6.6 0 0 1 8 3.5c4.1 0 6.5 4.5 6.5 4.5a11 11 0 0 1-1.7 2.2M4.3 4.9C2.5 6.1 1.5 8 1.5 8s2.4 4.5 6.5 4.5c1.2 0 2.3-.4 3.2-.9"/><path d="M6.6 6.6a2.1 2.1 0 0 0 2.8 2.8"/><path d="M2 2l12 12"/></svg>';
-  const { hasOwnToggle } = fieldProviders;
   const placeEye = () => {
     if (!eyeHost || !eyeField) return;
     const r = eyeField.getBoundingClientRect();
@@ -1304,6 +1403,7 @@
     revealedField = null;
     if (el.type === "text") el.type = "password";
     if (eyeButton) eyeButton.innerHTML = EYE;
+    syncEyeInput();
   };
   const ensureEye = () => {
     if (eyeHost && eyeHost.isConnected) return;
@@ -1346,7 +1446,7 @@
       if (!(el instanceof HTMLInputElement && isPassword(el)) && !revealedField) setEyeListeners(false);
       return;
     }
-    if (eyeField !== el && hasOwnToggle(el)) return hideEye();
+    if (eyeField !== el && getFieldProviders().hasOwnToggle(el)) return hideEye();
     setEyeListeners(true);
     ensureEye();
     eyeField = el;
@@ -1354,9 +1454,26 @@
     placeEye();
   });
   let eyeListening = false;
+  let eyeInputListening = false;
+  const setEyeInputListener = (on) => {
+    if (on === eyeInputListening) return;
+    eyeInputListening = on;
+    apply(on ? listen : unlisten, window, ["input", onEyeInput, true]);
+  };
+  const syncEyeInput = () => {
+    if (revealedField && revealedField.isConnected === false) conceal();
+    if (eyeField && eyeField.isConnected === false) hideEye();
+    const active = document.activeElement;
+    const focused = active instanceof HTMLInputElement;
+    if (!eyeField && !revealedField && !(focused && isPassword(active))) setEyeListeners(false);
+    setEyeInputListener(focused || !!eyeField || !!revealedField);
+  };
   const onEyeInput = guard((e) => {
     const el = e.target;
-    if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    if (!(el instanceof HTMLInputElement) || !isPassword(el)) {
+      if (!(el instanceof HTMLInputElement) || el !== document.activeElement) syncEyeInput();
+      return;
+    }
     setEyeListeners(true);
     if (!el.value) typedByUser.delete(el);
     else if (e.isTrusted) typedByUser.add(el);
@@ -1371,6 +1488,7 @@
       if (document.activeElement === e.target) return;
       if (revealedField === e.target) conceal();
       updateEye();
+      syncEyeInput();
     }, 0);
   });
   const onEyeKeyDown = (e) => revealedField && e.key === "Enter" && conceal();
@@ -1385,25 +1503,27 @@
     if (on === eyeListening) return;
     eyeListening = on;
     const method = on ? listen : unlisten;
-    apply(method, document, ["focusout", onEyeFocusOut, true]);
     apply(method, document, ["keydown", onEyeKeyDown, true]);
     apply(method, document, ["click", onEyeClick, true]);
     apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
     apply(method, window, ["resize", onEyeResize]);
   };
-  document.addEventListener("input", onEyeInput, true);
+  if (typeof HTMLInputElement === "function") syncEyeInput();
   addEventListener("submit", conceal, true);
   addEventListener("pagehide", conceal, true);
-  document.addEventListener(
+  addEventListener(
     "focusin",
+    guard(() => {
+      syncEyeInput();
+      if (eyeListening || (eyeInputListening && isPassword(document.activeElement))) updateEye();
+    }),
+    true,
+  );
+  addEventListener(
+    "focusout",
     guard((e) => {
-      const el = e.target instanceof HTMLInputElement ? e.target : document.activeElement;
-      if (el instanceof HTMLInputElement && isPassword(el)) {
-        setEyeListeners(true);
-        updateEye();
-      } else if (eyeListening) {
-        updateEye();
-      }
+      if (eyeListening) onEyeFocusOut(e);
+      if (eyeInputListening) syncEyeInput();
     }),
     true,
   );
@@ -1718,11 +1838,12 @@
     const selectionOf = Document.prototype.getSelection;
     const collapsed = getter(Selection.prototype, "isCollapsed");
     const now = () => apply(dateNow, Date, []);
+    const svgHref = (el) => apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
     const linkUrl = (el) => {
       const name = localName(el);
       if (name !== "a" && name !== "area") return null;
       if (namespace(el) === SVG) {
-        const raw = apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
+        const raw = svgHref(el);
         return raw === null ? "" : urlHref(new URLCtor(raw, baseURI(el)));
       }
       if (!apply(hasAttribute, el, ["href"])) return "";
@@ -1751,6 +1872,25 @@
       }
       return false;
     };
+    let linkFocused = false;
+    const reportLinkFocus = guard((event) => {
+      if (!event.isTrusted) return;
+      let focused = false;
+      if (event.type === "focusin") {
+        const target = apply(composedPath, event, [])[0];
+        if (target && nodeType(target) === 1 && (localName(target) === "a" || localName(target) === "area")) {
+          const hasHref = namespace(target) === SVG ? svgHref(target) !== null : apply(hasAttribute, target, ["href"]);
+          focused = hasHref && !(namespace(target) === XHTML && isContentEditable(target))
+            && !apply(test, /^(textbox|searchbox)$/i, [apply(getAttribute, target, ["role"])]);
+        }
+      }
+      if (linkFocused === focused) return;
+      linkFocused = focused;
+      send("linkFocus", focused);
+    });
+    addEventListener("focusin", reportLinkFocus, true);
+    addEventListener("focusout", reportLinkFocus, true);
+    addEventListener("pagehide", reportLinkFocus, true);
     const peekable = (hit) =>
       !!hit && !!hit.url && !apply(hasAttribute, hit.link, ["download"]) && apply(test, /^https?:/i, [hit.url]) && !inEditable(hit.path);
     const keys = (e) => ({ alt: altKey(e), shift: shiftKey(e), meta: metaKey(e), ctrl: ctrlKey(e) });
@@ -1855,17 +1995,14 @@
       }),
       true,
     );
-    addEventListener(
-      "click",
-      guard((e) => {
-        const shown = peeked;
-        if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
-        peeked = null;
-        apply(preventDefault, e, []);
-        apply(stopImmediatePropagation, e, []);
-      }),
-      true,
-    );
+    const consumePeekClick = guard((e) => {
+      const shown = peeked;
+      if (!shown || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return false;
+      peeked = null;
+      apply(preventDefault, e, []);
+      apply(stopImmediatePropagation, e, []);
+      return true;
+    });
     const defaultPrevented = getter(Event.prototype, "defaultPrevented");
     const scheduleTimeout = window.setTimeout;
     const carriesUrl = (url) => apply(test, /[?&][^=&#]*=(https?(:|%3A)(\/\/|%2F%2F))/i, [url]);
@@ -1925,41 +2062,48 @@
         noteOpening(url, cancelled, mouse);
       }
     };
-    addEventListener(
-      "click",
-      guard((e) => {
-        const site = siteClick;
-        siteClick = null;
-        if (!e.isTrusted || button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
-        const hit = linkAt(e);
-        noteAppLinkTab(e, hit);
-        if (!peekable(hit)) return;
-        const path = apply(composedPath, e, []);
-        const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
-        const link = forSite ? site.link : hit.link;
-        const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
-        clickInFlight = click;
-        let decided = false;
-        const decide = guard((ev) => {
-          if (ev !== e || decided) return;
+    const noteLinkClick = guard((e) => {
+      const site = siteClick;
+      siteClick = null;
+      if (button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
+      const hit = linkAt(e);
+      noteAppLinkTab(e, hit);
+      if (!peekable(hit)) return;
+      const path = hit.path;
+      const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
+      const link = forSite ? site.link : hit.link;
+      const click = { event: e, notedBefore: openingsNoted, openedWindow: null };
+      clickInFlight = click;
+      let decided = false;
+      const decide = guard((ev) => {
+        if (ev !== e || decided) return;
+        decided = true;
+        if (clickInFlight === click) clickInFlight = null;
+        if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+        noteNewTabLink(e, link, click);
+      });
+      apply(listen, window, ["click", decide]);
+      apply(scheduleTimeout, window, [
+        guard(() => {
+          apply(unlisten, window, ["click", decide]);
+          if (decided) return;
           decided = true;
           if (clickInFlight === click) clickInFlight = null;
-          if (forSite && replacesPage(link)) return peekSiteLink(e, link);
+          if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
           noteNewTabLink(e, link, click);
-        });
-        apply(listen, window, ["click", decide]);
-        apply(scheduleTimeout, window, [
-          guard(() => {
-            apply(unlisten, window, ["click", decide]);
-            if (decided) return;
-            decided = true;
-            if (clickInFlight === click) clickInFlight = null;
-            if (forSite && replacesPage(link)) return trace("the click never reached the window", {});
-            noteNewTabLink(e, link, click);
-          }),
-          0,
-        ]);
-      }),
+        }),
+        0,
+      ]);
+    });
+    addEventListener(
+      "click",
+      (e) => {
+        if (!e.isTrusted) {
+          siteClick = null;
+          return;
+        }
+        if (!consumePeekClick(e)) noteLinkClick(e);
+      },
       true,
     );
     const userActivationOf = window.Navigator && Object.getOwnPropertyDescriptor(Navigator.prototype, "userActivation");
@@ -1985,7 +2129,16 @@
           if (peekable({ link, url, path: [link] })) noteOpening(url);
         });
       });
+      const isLink = (el) => {
+        try {
+          const name = localName(el);
+          return name === "a" || name === "area";
+        } catch {
+          return false;
+        }
+      };
       const click = asNative(clickDescriptor.value, (target, self, args) => {
+        if (!isLink(self)) return apply(target, self, args);
         const settle = watchScriptedLinkClick(self);
         try {
           return apply(target, self, args);
@@ -2038,7 +2191,6 @@
       Object.defineProperty(window, "open", { ...openDescriptor, value: open });
     }
     addEventListener("pageshow", guard((e) => e.isTrusted && persisted(e) && send("peekHello", {})));
-    addEventListener("pagehide", guard((e) => e.isTrusted && send("peekGone", {})));
   } catch (e) {}
 
   try {
@@ -2048,6 +2200,7 @@
       const protectedSystem = /^com\.(widevine\.alpha|microsoft\.playready|apple\.fps)/;
       const test = matchesPattern;
       const then = Promise.prototype.then;
+      const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
       const GRACE_MS = 5000;
       const KEYS_GRACE_MS = 2000;
       const MEDIA_ERR_DECODE = 3;
@@ -2080,7 +2233,12 @@
         return found;
       };
       const shadowMedia = () => shadowMediaIn(document, 0, []);
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
+      const pageMedia = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()];
+      const anyProgressed = () => pageMedia().some(progressed);
+      const NETWORK_LOADING = 2;
+      const loadingFile = (m) => m.networkState === NETWORK_LOADING && !!m.currentSrc && !m.currentSrc.startsWith("blob:");
+      const frameShown = () => innerWidth > 1 && innerHeight > 1;
+      const keysHoldItBack = (stage) => stage !== "createMediaKeys" || (frameShown() && !pageMedia().some(loadingFile));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
       let pendingOffer = 0;
       let pendingOfferAddress = "";
@@ -2105,7 +2263,7 @@
         pendingOfferAddress = location.href;
         pendingOffer = after(GRACE_MS, () => {
           pendingOffer = 0;
-          if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+          if (location.href === pendingOfferAddress && !anyProgressed() && keysHoldItBack(refusedStage || stage)) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
         });
       };
       const watchedShadowMedia = new WeakSet();
@@ -2125,13 +2283,13 @@
       };
       const isVideo = (m) => m.localName === "video";
       const showsPlayer = guard(() => {
-        if (!(innerWidth > 1 && innerHeight > 1)) return false;
+        if (!frameShown()) return false;
         return [...document.querySelectorAll("video"), ...shadowMedia().filter(isVideo)].some(shownVideo);
       });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
-          if (refused && stalled(m)) needsProtectedPlayback(refused, refusedStage);
+          if (refused && stalled(m) && keysHoldItBack(refusedStage)) needsProtectedPlayback(refused, refusedStage);
         });
       const onAttempt = (m) => {
         if (attempted.size >= 16) attempted.delete(attempted.values().next().value);
@@ -2177,14 +2335,17 @@
           refusedAddress = location.href;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
+        if (stage === "createMediaKeys" ? (isTop || activated) && showsPlayer() : activated) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);
         const keySystem = args[0];
         if (!drmSent && typeof keySystem === "string" && apply(test, protectedSystem, [keySystem])) {
           const activated = !!(navigator.userActivation && navigator.userActivation.isActive);
-          const remember = guard((access) => activated && access && typeof access === "object" && grantedOnActivation.add(access));
+          const remember = guard((access) => {
+            watchKeys(access);
+            if (activated) grantedOnActivation.add(access);
+          });
           apply(then, result, [remember, () => onRefused(keySystem, activated, "access")]);
         }
         return result;
@@ -2193,10 +2354,13 @@
         ...Object.getOwnPropertyDescriptor(NavigatorType.prototype, "requestMediaKeySystemAccess"),
         value: wrapped,
       });
-      const AccessType = window.MediaKeySystemAccess;
-      const createKeys = AccessType && AccessType.prototype.createMediaKeys;
-      const keySystemOf = AccessType && Object.getOwnPropertyDescriptor(AccessType.prototype, "keySystem");
-      if (typeof createKeys === "function" && keySystemOf && typeof keySystemOf.get === "function") {
+      let watchingKeys = false;
+      const watchKeys = guard((access) => {
+        if (watchingKeys) return;
+        watchingKeys = true;
+        const accessProto = getPrototypeOf(access);
+        const createKeys = accessProto.createMediaKeys;
+        const keySystemOf = getOwnPropertyDescriptor(accessProto, "keySystem");
         const keySystemFrom = guard((access) => apply(keySystemOf.get, access, []));
         const wrappedCreate = asNative(createKeys, (target, self, args) => {
           const result = apply(target, self, args);
@@ -2210,15 +2374,15 @@
           }
           return result;
         });
-        Object.defineProperty(AccessType.prototype, "createMediaKeys", {
-          ...Object.getOwnPropertyDescriptor(AccessType.prototype, "createMediaKeys"),
+        defineProperty(accessProto, "createMediaKeys", {
+          ...getOwnPropertyDescriptor(accessProto, "createMediaKeys"),
           value: wrappedCreate,
         });
         const KeysType = window.MediaKeys;
         const SessionType = window.MediaKeySession;
         const createSession = KeysType && KeysType.prototype.createSession;
         const updateSession = SessionType && SessionType.prototype.update;
-        const keyStatusesOf = SessionType && Object.getOwnPropertyDescriptor(SessionType.prototype, "keyStatuses");
+        const keyStatusesOf = SessionType && getOwnPropertyDescriptor(SessionType.prototype, "keyStatuses");
         const StatusMap = window.MediaKeyStatusMap;
         const eachStatus = StatusMap && StatusMap.prototype.forEach;
         const listenOn = window.EventTarget && window.EventTarget.prototype.addEventListener;
@@ -2250,16 +2414,16 @@
             if (!drmSent && protectedSessions.has(self)) apply(then, result, [null, guard(() => onSessionFailed(self, "licence"))]);
             return result;
           });
-          Object.defineProperty(KeysType.prototype, "createSession", {
-            ...Object.getOwnPropertyDescriptor(KeysType.prototype, "createSession"),
+          defineProperty(KeysType.prototype, "createSession", {
+            ...getOwnPropertyDescriptor(KeysType.prototype, "createSession"),
             value: wrappedSession,
           });
-          Object.defineProperty(SessionType.prototype, "update", {
-            ...Object.getOwnPropertyDescriptor(SessionType.prototype, "update"),
+          defineProperty(SessionType.prototype, "update", {
+            ...getOwnPropertyDescriptor(SessionType.prototype, "update"),
             value: wrappedUpdate,
           });
         }
-      }
+      });
     }
   } catch (e) {}
 
@@ -2321,11 +2485,15 @@
   const pointerLockGetter = documentGetter("pointerLockElement");
   const fullscreenGetter = documentGetter("fullscreenElement");
   const holds = (get) => !!(get && apply(get, document, []));
+  let hadExclusive = false;
   const tellExclusive = guard((e) => {
     if (!e.isTrusted) return;
     const pointerLock = holds(pointerLockGetter);
-    send("exclusive", { held: pointerLock || holds(fullscreenGetter), pointerLock });
+    const held = pointerLock || holds(fullscreenGetter);
+    hadExclusive ||= held;
+    send("exclusive", { held, pointerLock });
   });
+  addEventListener("pagehide", guard((e) => e.isTrusted && hadExclusive && send("peekGone", {})));
   document.addEventListener("pointerlockchange", tellExclusive);
   document.addEventListener("fullscreenchange", tellExclusive);
   const documentHasFocus = Document.prototype.hasFocus;
@@ -2585,7 +2753,19 @@
       if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
     for (const ms of [300, 1000, 3000]) after(() => whenIdle(scheduleTheme), ms);
   };
-  onReady(startTheme);
+  const THEME_FIRST_PAINT_WAIT_MS = 100;
+  const startThemeAfterFirstPaint = () => {
+    if (document.hidden) return startTheme();
+    let started = false;
+    const startOnce = () => {
+      if (started) return;
+      started = true;
+      startTheme();
+    };
+    nextFrame(() => after(startOnce, 0));
+    after(startOnce, THEME_FIRST_PAINT_WAIT_MS);
+  };
+  onReady(startThemeAfterFirstPaint);
   const resetScrollBandCaches = () => {
     nonBandScrollers = new WeakMap();
     bandScrollers = new WeakSet();
@@ -3071,6 +3251,28 @@
     ],
   ];
   let directionListening = false;
+  let startTold = false;
+  let backFromCache = false;
+  const scrolledDown = () => {
+    const down = (el) => el.scrollTop > 2 && el.clientHeight >= innerHeight * 0.5 && el.clientWidth >= innerWidth * 0.5;
+    const doc = document.scrollingElement || document.documentElement;
+    if (doc?.scrollTop > 2 || (scroller && down(scroller))) return true;
+    let el = document.elementFromPoint?.(innerWidth / 2, innerHeight / 2);
+    while (el && !down(el)) el = el.parentElement;
+    return !!el;
+  };
+  const tellTop = (onlyAtTop) => {
+    if (directionListening && !(onlyAtTop && scrolledDown())) send("scroll", { state: "top" });
+  };
+  const tellStart = () => {
+    if (startTold || !directionListening) return;
+    const opened = performance.getEntriesByType?.("navigation")[0]?.type;
+    if (!opened) return;
+    startTold = true;
+    const keepsPlace = backFromCache || opened === "reload" || opened === "back_forward";
+    if (!keepsPlace || document.readyState === "complete") tellTop(keepsPlace);
+    else addEventListener("load", (e) => e.isTrusted && requestAnimationFrame(() => tellTop(true)));
+  };
   handlers.scrollDirection = (on) => {
     if (!on === !directionListening) return;
     directionListening = !!on;
@@ -3080,10 +3282,82 @@
     smallScrollers = new WeakMap();
     for (const [type, listener, options] of directionListeners)
       on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+    tellStart();
   };
   const askScrollDirection = () => send("scrollDirectionAsk", {});
-  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  addEventListener("pageshow", (e) => {
+    if (!e.isTrusted || !e.persisted) return;
+    askScrollDirection();
+    startTold = false;
+    backFromCache = true;
+    tellStart();
+  });
   document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
+
+  if (web && isTop && typeof ToggleEvent === "function" && typeof CSSStyleDeclaration === "function") {
+    const toggleNewState = Object.getOwnPropertyDescriptor(ToggleEvent.prototype, "newState")?.get;
+    const toggleTarget = Object.getOwnPropertyDescriptor(Event.prototype, "target")?.get;
+    const popoverNodeType = Object.getOwnPropertyDescriptor(Node.prototype, "nodeType")?.get;
+    const popoverLocalName = Object.getOwnPropertyDescriptor(Element.prototype, "localName")?.get;
+    const popoverNamespace = Object.getOwnPropertyDescriptor(Element.prototype, "namespaceURI")?.get;
+    const popoverAttr = Element.prototype.getAttribute;
+    const popoverShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")?.get;
+    const popoverFirstChild = Object.getOwnPropertyDescriptor(Node.prototype, "firstChild")?.get;
+    const popoverNextSibling = Object.getOwnPropertyDescriptor(Node.prototype, "nextSibling")?.get;
+    const popoverStyle = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "style")?.get;
+    const setPopoverStyle = CSSStyleDeclaration.prototype.setProperty;
+    const icloudCompletionFrame =
+      /^chrome-extension:\/\/(?:pejdijmoenmkgeppbflobdenhhabjlaj|mfbcdcnpokpoajjciilocoachedjkima)\/completion_list\.html(?:[?#]|$)/;
+    const manualPopover = /^manual$/i;
+    const xhtmlNamespace = "http://www.w3.org/1999/xhtml";
+    if (
+      toggleNewState &&
+      toggleTarget &&
+      popoverNodeType &&
+      popoverLocalName &&
+      popoverNamespace &&
+      popoverAttr &&
+      popoverShadowRoot &&
+      popoverFirstChild &&
+      popoverNextSibling &&
+      popoverStyle &&
+      setPopoverStyle
+    ) {
+      addEventListener(
+        "beforetoggle",
+        guard((e) => {
+          if (e.isTrusted !== true || apply(toggleNewState, e, []) !== "open") return;
+          const target = apply(toggleTarget, e, []);
+          if (!target || apply(popoverNodeType, target, []) !== 1) return;
+          if (apply(popoverLocalName, target, []) !== "div" || apply(popoverNamespace, target, []) !== xhtmlNamespace) return;
+          const popover = apply(popoverAttr, target, ["popover"]);
+          if (typeof popover !== "string" || !apply(matchesPattern, manualPopover, [popover])) return;
+          const shadow = apply(popoverShadowRoot, target, []);
+          if (!shadow) return;
+          let isICloudList = false;
+          for (
+            let child = apply(popoverFirstChild, shadow, []), seen = 0;
+            child && seen < 8;
+            child = apply(popoverNextSibling, child, []), seen++
+          ) {
+            if (apply(popoverNodeType, child, []) !== 1) continue;
+            if (apply(popoverLocalName, child, []) !== "iframe" || apply(popoverNamespace, child, []) !== xhtmlNamespace) continue;
+            const src = apply(popoverAttr, child, ["src"]);
+            if (typeof src === "string" && apply(matchesPattern, icloudCompletionFrame, [src])) {
+              isICloudList = true;
+              break;
+            }
+          }
+          if (!isICloudList) return;
+          const style = apply(popoverStyle, target, []);
+          if (!style) return;
+          apply(setPopoverStyle, style, ["transition", "none", "important"]);
+          apply(setPopoverStyle, style, ["animation", "none", "important"]);
+        }),
+        { capture: true, passive: true },
+      );
+    }
+  }
 
   return receive;
 })

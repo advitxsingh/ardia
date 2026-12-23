@@ -201,7 +201,8 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     process, read from macOS's `Chromium Helper*.ips` reports of this copy's helpers; the process type comes from the
     crashed process's main thread name, `CrRendererMain`, `CrGpuMain`, `CrUtilityMain`). New fields: `crash_process`
     (`browser`, `renderer`, `gpu`, `utility`, `alerts`, `plugin`), `crashed_version` and `crashed_build` (the app version
-    that crashed, which is the previous one when the report is found after an update; empty for helpers),
+    that crashed, which is the previous one when the report is found after an update; on a Mac from the note Ardia
+    keeps at launch, since macOS's report can name a newer one; `crashed_build` is empty for helpers),
     `crashed_engine_version` (helpers), `crash_termination` (`SIGNAL`, `CODESIGNING`…), and since #2371
     `crash_termination_code` (the report's termination code: the signal number for `SIGNAL`),
     `crash_termination_indicator` (the system's indicator as a fixed kind, its trailing code dropped: `trace_trap`,
@@ -234,8 +235,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     older version was dropped (the native reader required the running binary's UUID, JS the running version), so a
     crash found at the first launch after an update never arrived. Crash reports are now read 1 s after an unclean
     launch (5 s otherwise) and again every hour, and the queue goes out 2 s after an unclean launch.
-  - `app_launched` adds, every launch: `chip`, `gpu`, `memory_gb`, `displays`, `max_scale`, `hw_decode_av1`,
-    `hw_decode_vp9`, `hw_decode_hevc`, `hw_decode_h264` (VideoToolbox's `VTIsHardwareDecodeSupported`). After an
+  - `app_launched` adds, every launch: `chip`, `gpu`, `memory_gb`, `displays`, `max_scale`. After an
     unclean session it adds that session's last context as `prev_*` (the `ctx_*` names) and `rebooted_since` (the Mac
     restarted since that session started).
   - `page_process_gone` (a page's renderer stopped: `reason` `crashed`, `killed`, `oom`, `launchFailed`, `integrity`,

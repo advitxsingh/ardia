@@ -54,21 +54,21 @@ public struct VoiceSearchRoot: View {
     switch voice.phase {
     case .denied:
       VStack(spacing: Spacing.small) {
-        Text("Speech and Mic permissions required.").font(.title2.weight(.semibold))
+        Text("Speech and Mic permissions required.").textRole(.heading)
         Text("Allow Microphone and Speech Recognition for Ardia in Settings to search with your voice.")
-          .font(.body)
+          .textRole(.body)
           .foregroundStyle(.white.opacity(0.8))
       }
       .multilineTextAlignment(.center)
       .foregroundStyle(.white)
     case .unavailable(let problem):
       Text(problem.message)
-        .font(.title2.weight(.semibold))
+        .textRole(.heading)
         .multilineTextAlignment(.center)
         .foregroundStyle(.white)
     default:
       Text(voice.transcript.isEmpty ? "Listening…" : voice.transcript)
-        .font(.title2.weight(.semibold))
+        .textRole(.heading)
         .multilineTextAlignment(.center)
         .foregroundStyle(voice.transcript.isEmpty ? Color.white.opacity(0.85) : .white)
         .padding(.horizontal, Spacing.medium)
@@ -122,10 +122,11 @@ public struct VoiceSearchRoot: View {
   private func search() {
     let text = SearchInput.typed(voice.transcript)
     guard !text.isEmpty else { return }
-    let query = SearchQuery(core: model.core, incognito: model.isIncognito)
+    let isPrivate = model.isIncognito
+    let query = SearchQuery(core: model.core, incognito: isPrivate)
     guard let url = query.searchURL(for: text) else { return }
     model.send(.dismissCover)
-    model.openPage(url, isPrivate: model.isIncognito)
+    model.openPage(url, isPrivate: isPrivate)
   }
 
   private func browseForMe() {

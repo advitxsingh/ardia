@@ -16,7 +16,7 @@ use crate::msg::Msg;
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton, profile_swatch, text_field};
 use crate::primitives::icons::Icon;
-use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title, sheet_label, sheet_note};
+use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title, sheet_label, sheet_message};
 use crate::primitives::text_input::{InputEvent, TextInput};
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::tokens::space;
@@ -25,7 +25,7 @@ use crate::profiles::PROFILE_SYMBOLS;
 use crate::profiles::layer::{ProfilePlace, picker_actions};
 use crate::scale::px;
 use crate::settings::SettingsWindowView;
-use crate::settings::panes::{self, ROW_MIN_HEIGHT, ROW_PAD_X, ROW_PAD_Y};
+use crate::settings::panes::{self, ROW_PAD_X, ROW_PAD_Y};
 use crate::settings::rows::Row;
 use crate::settings::subpages;
 
@@ -77,11 +77,11 @@ pub fn section(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                 .into_any_element(),
         );
     }
-    div()
-        .id(SharedString::from(format!("setting:{}", row.id)))
-        .debug_selector(move || format!("setting:{}", row.id))
-        .child(crate::primitives::list::group(&p, rows).into_any_element())
-        .into_any_element()
+    panes::revealed_block(
+        view,
+        row,
+        div().child(crate::primitives::list::group(&p, rows)),
+    )
 }
 
 fn add_row(view: &SettingsWindowView, empty: bool) -> AnyElement {
@@ -117,31 +117,27 @@ fn container_row(view: &SettingsWindowView, container: &Container, supported: bo
     let row_id = format!("container:{id}");
     let debug = row_id.clone();
     let remove = Msg::Command(SharedString::from(format!("{REMOVE}{id}")));
-    div()
-        .id(SharedString::from(row_id))
-        .debug_selector(move || debug)
-        .min_h(px(ROW_MIN_HEIGHT))
-        .px(px(ROW_PAD_X))
-        .py(px(ROW_PAD_Y))
-        .flex()
-        .items_center()
-        .gap(px(space::ML))
-        .child(
+    let row = crate::primitives::list::Row::new(SharedString::from(row_id), &p)
+        .icon(
             div()
-                .size(px(swatch::SIZE))
-                .p(px(swatch::INSET + swatch::RING))
+                .flex()
+                .items_center()
+                .gap(px(space::ML))
                 .child(
                     div()
-                        .size_full()
-                        .rounded_full()
-                        .bg(hsla(container.color.preset().spec().swatch)),
-                ),
+                        .size(px(swatch::SIZE))
+                        .p(px(swatch::INSET + swatch::RING))
+                        .child(
+                            div()
+                                .size_full()
+                                .rounded_full()
+                                .bg(hsla(container.color.preset().spec().swatch)),
+                        ),
+                )
+                .child(icon_glyph(view, container.icon.as_deref())),
         )
-        .child(icon_glyph(view, container.icon.as_deref()))
-        .child(
+        .title_element(
             div()
-                .flex_1()
-                .min_w_0()
                 .truncate()
                 .text_size(px(type_size::body()))
                 .text_color(p.text)
@@ -188,7 +184,10 @@ fn container_row(view: &SettingsWindowView, container: &Container, supported: bo
                 &[("name", &container.name)],
             ))
             .on_click(view.emit.click(remove)),
-        ))
+        ));
+    div()
+        .debug_selector(move || debug)
+        .child(row)
         .into_any_element()
 }
 
@@ -244,11 +243,11 @@ pub fn sheet(view: &SettingsWindowView) -> Vec<AnyElement> {
                 .debug_selector(|| "container-name-field".into()),
         )
         .when(sheet.unnamed, |this| {
-            this.child(
-                sheet_note(p.destructive)
-                    .debug_selector(|| "container-error".into())
-                    .child(crate::i18n::t("Enter a name.")),
-            )
+            this.child(sheet_message(
+                p.destructive,
+                "container-error",
+                crate::i18n::t("Enter a name."),
+            ))
         })
         .child(sheet_label(&p).child(crate::i18n::t("Color")))
         .child(

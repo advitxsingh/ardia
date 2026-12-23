@@ -1,6 +1,6 @@
 use super::foundations::metric;
 use super::*;
-use crate::primitives::controls::{ButtonKind, push_look};
+use crate::primitives::controls::{Badge, ButtonKind, push_look};
 use ardia_theme::RgbaColor;
 
 struct Swatch {
@@ -89,6 +89,7 @@ fn color_roles(theme: &Theme) -> Vec<Swatch> {
         ("destructive", r.destructive),
         ("warning", r.warning),
         ("success", r.success),
+        ("done", r.done),
         ("search_flash", r.search_flash),
         ("badge_fill", r.badge_fill),
         ("chip_fill", r.chip_fill),
@@ -300,18 +301,14 @@ impl Gallery {
                             .text_size(px(type_size::small()))
                             .child(value),
                     )
-                    .child(row().flex_1().min_w_0().gap(px(space::S)).children(
-                        group.names.into_iter().map(|name| {
-                            div()
-                                .rounded(px(radius::badge()))
-                                .bg(p.group_fill)
-                                .px(px(space::M))
-                                .py(px(space::XS))
-                                .text_size(px(type_size::small()))
-                                .text_color(p.text_tab)
-                                .child(name)
-                        }),
-                    ))
+                    .child(
+                        row().flex_1().min_w_0().gap(px(space::S)).children(
+                            group
+                                .names
+                                .into_iter()
+                                .map(|name| Badge::new(name, p).tag()),
+                        ),
+                    )
             });
         stack()
             .debug_selector(|| "gallery-inventory".into())
@@ -385,7 +382,7 @@ mod tests {
                     assert!(roles.insert(name));
                 }
             }
-            assert_eq!(roles.len(), 85);
+            assert_eq!(roles.len(), 86);
             assert!(values.len() < roles.len());
         }
     }

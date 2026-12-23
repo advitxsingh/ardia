@@ -1,10 +1,9 @@
 use ardia_state::commands::Command;
 use ardia_state::model::{SidebarSide, TabLayout, TabPin};
-use ardia_state::omnibox::url::clean_url;
 use ardia_state::settings::{AddressBar, BookmarksBar, NewTabOpens, SettingsPatch};
 use ardia_state::splits::{PaneDirection, SplitSide};
 use ardia_state::tabs::Tab;
-use ardia_state::windows::{NewTabTarget, Popover, WindowKind};
+use ardia_state::windows::{NewTabTarget, Popover, ToastKind, WindowKind};
 use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
@@ -113,16 +112,8 @@ impl BrowserWindowView {
             return;
         }
         let home = self.host.new_tab_home(&self.window_id);
-        if let Some(url) = home.url.clone() {
-            let before = self.active_tab().map(|t| t.id.clone());
-            self.host.dispatch(Action::NewTab {
-                window: self.window_id.clone(),
-                tab: NewTab {
-                    url: Some(url),
-                    ..NewTab::default()
-                },
-            });
-            self.note_opened_new_tab_home(before.as_ref(), &home);
+        if home.url.is_some() {
+            let _ = self.open_new_tab_home(&home);
             self.on_store(ardia_state::Topics::ALL, window, cx);
             return;
         }
@@ -142,9 +133,16 @@ impl BrowserWindowView {
             .snapshot()
             .active_tab(self.window_id.as_str())
             .map(|t| t.id.clone());
+        self.panel.came_from = opened
+            .clone()
+            .zip(before)
+            .filter(|(opened, before)| opened != before)
+            .map(|(opened, from)| crate::omnibox::CommandTOrigin { opened, from });
+        let state = std::sync::Arc::clone(&self.state);
+        self.panel.warm_index(&state, &self.window_id, cx);
         if home.waits
             && let Some(tab) = opened
-            && Some(&tab) != before.as_ref()
+            && self.panel.came_from.is_some()
         {
             self.host.settle_new_tab_home(&self.window_id, &tab);
         }
@@ -230,32 +228,8 @@ impl BrowserWindowView {
             }
             return;
         }
-        let Some(tab) = page.filter(|t| !t.url.is_empty()) else {
-            return;
-        };
-        let Some(text) = link_text(&[tab.as_ref()], markdown) else {
-            return;
-        };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        ardia_telemetry::counts::count("url_copies");
-        if self.host.awaits_first_page(&tab.id) {
-            ardia_telemetry::counts::count("url_copies_while_pending");
-        }
-        if !markdown {
-            if clean_url(&tab.url) != tab.url {
-                ardia_telemetry::counts::count("url_copies_cleaned");
-            }
-            let message = crate::popovers::menu_items::copied_link_message(&tab.url);
-            if !self
-                .host
-                .toast_copied_url(tab.id.clone(), message.to_owned())
-            {
-                self.push_toast(
-                    crate::popovers::toast::copied(message, crate::sidebar::motion_clock::now_ms()),
-                    window,
-                    cx,
-                );
-            }
+        if let Some(tab) = page {
+            self.copy_tab_url(&tab, markdown, window, cx);
         }
     }
 
@@ -502,13 +476,11 @@ impl BrowserWindowView {
     ) {
         match target {
             Some(target) => {
-                for tab in tabs {
-                    self.host.dispatch(Action::MoveTab {
-                        tab,
-                        window: target.clone(),
-                        index: usize::MAX,
-                    });
-                }
+                self.host.dispatch(Action::MoveTabs {
+                    tabs,
+                    window: target,
+                    before: None,
+                });
             }
             None => {
                 self.host
@@ -808,6 +780,12 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
+        if let Some(reason) = command.refusal_on(crate::platform::current(cx)) {
+            let (reason, now) = (crate::i18n::t(reason), motion_clock::now_ms());
+            let refusal = crate::popovers::toast::toast(reason, ToastKind::Info, None, now);
+            self.push_toast(refusal, window, cx);
+            return;
+        }
         let _span = ardia_profile::command(command.id());
         if self.blocked_here(command)
             || crate::plugins::hooks::dispatch(command.id(), self.window_id.as_str(), cx)
@@ -1017,7 +995,7 @@ impl BrowserWindowView {
                         window,
                         cx,
                     );
-                    self.site_msg(crate::site::SiteMsg::ZoomChanged(tab), window, cx);
+                    self.site_msg(crate::site::SiteMsg::ZoomCommand(tab), window, cx);
                 }
             }
             Command::DevTools
@@ -1067,7 +1045,7 @@ impl BrowserWindowView {
                     }
                     crate::sidebar::tab_switcher::Step::Opened => {
                         use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
-                        use ardia_state::shortcuts::{Modifiers, Platform};
+                        use ardia_state::shortcuts::Modifiers;
 
                         let binding = if arg == Some("backward") {
                             SWITCHER_BACKWARD
@@ -1076,7 +1054,7 @@ impl BrowserWindowView {
                         };
                         self.switcher_modifiers = shortcut_modifiers.unwrap_or_else(|| {
                             self.state
-                                .shortcut_map(Platform::current())
+                                .shortcut_map(crate::platform::current(cx))
                                 .primary(binding)
                                 .map_or(Modifiers::NONE, |shortcut| shortcut.modifiers)
                         });
@@ -1463,7 +1441,11 @@ impl BrowserWindowView {
             Command::MoveTabDown => self.move_tab_by(1, window, cx),
             Command::MoveTabUp => self.move_tab_by(-1, window, cx),
             Command::OpenProfileMenu => {
-                let at = gpui::point(gpui::px(80.), gpui::px(40.));
+                let anchor = crate::sidebar::header::PROFILE_BUTTON_ANCHOR;
+                let button = crate::popovers::drawn_anchor::bounds(&self.window_id, anchor);
+                let at = button.map_or(gpui::point(gpui::px(80.), gpui::px(40.)), |b| {
+                    b.bottom_left()
+                });
                 self.handle(
                     Msg::Menu(Some((crate::msg::MenuTarget::Profile, at))),
                     window,
@@ -1498,21 +1480,14 @@ impl BrowserWindowView {
                     .iter()
                     .filter(|id| **id != window_id)
                     .filter_map(|id| self.state.window(id.as_str()).cloned())
-                    .filter(|w| w.kind == WindowKind::Main)
+                    .filter(|w| w.kind == WindowKind::Main && !w.tab_ids.is_empty())
                     .collect();
-                let mut index = self
-                    .state
-                    .window(window_id.as_str())
-                    .map_or(0, |w| w.tab_ids.len());
                 for other in others {
-                    for moving in other.tab_ids.iter() {
-                        self.host.dispatch(Action::MoveTab {
-                            tab: moving.clone(),
-                            window: window_id.clone(),
-                            index,
-                        });
-                        index += 1;
-                    }
+                    self.host.dispatch(Action::MoveTabs {
+                        tabs: other.tab_ids.clone(),
+                        window: window_id.clone(),
+                        before: None,
+                    });
                 }
                 self.on_store(ardia_state::Topics::ALL, window, cx);
             }
@@ -1638,7 +1613,7 @@ impl BrowserWindowView {
             | Command::SearchWithLittleArdia
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo | Command::Redo
-                if crate::window::command_home::home(command)
+                if crate::window::command_home::home_on(crate::platform::current(cx), command)
                     == crate::window::command_home::CommandHome::App =>
             {
                 self.host.run_app_command(window_id, id)

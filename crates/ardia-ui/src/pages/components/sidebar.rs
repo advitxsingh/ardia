@@ -8,7 +8,7 @@ use crate::primitives::unread::{tile_unread, unread_count};
 use crate::scale::points;
 use crate::sidebar::selected_pill::{self, Side};
 use crate::sidebar::{
-    group_list, hover_card, peek_backdrop, pinned_grid, row_look, tab_row, update_button,
+    folders, group_list, hover_card, peek_backdrop, pinned_grid, row_look, tab_row, update_button,
 };
 use crate::window::chrome::{CardPage, ChromeUi, TabHoverCard};
 use ardia_state::groups::GroupColor;
@@ -90,40 +90,31 @@ impl SidebarState {
             Action::Reset => ("Reset", Icon::Undo, false),
         };
         let p = &look.p;
-        let ink = pinned_grid::tile_ink_of(p, &row_look::tokens_for(look), false);
         let name = match index {
             0 => format!("{label} example"),
             1 => format!("{label} video example"),
             _ => format!("{label} pinned example"),
         };
-        hover_card::action_face(
-            (label, index),
-            look,
-            look.glass,
-            ink,
-            icon(
-                glyph,
-                type_size::body(),
-                if active { p.accent } else { p.icon },
-            ),
-            label,
-        )
-        .a11y_button(name)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let state = &mut this.sidebar;
-            match action {
-                Action::Pin => state.toggle_pin(index),
-                Action::Bookmark => state.toggle_bookmark(index),
-                Action::Split => state.split ^= true,
-                Action::Pip => state.video ^= true,
-                Action::Reset => state.returned = true,
-            }
-            cx.notify();
-        }))
-        .into_any_element()
+        let tile = hover_card::action_face((label, index), p, label)
+            .icon(glyph)
+            .selected(active)
+            .accessible_name(name)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let state = &mut this.sidebar;
+                match action {
+                    Action::Pin => state.toggle_pin(index),
+                    Action::Bookmark => state.toggle_bookmark(index),
+                    Action::Split => state.split ^= true,
+                    Action::Pip => state.video ^= true,
+                    Action::Reset => state.returned = true,
+                }
+                cx.notify();
+            }));
+        div().flex_1().min_w_0().child(tile).into_any_element()
     }
 
     fn card(&self, index: usize, look: &Look, window: &Window, cx: &Context<Gallery>) -> Div {
+        let look = peek_backdrop::hover_card_look(look);
         let away = index == 2 && self.pinned(index) && !self.returned;
         let (name, title, url) = match index {
             0 => (
@@ -184,7 +175,7 @@ impl SidebarState {
     }
 }
 
-fn pinned_tiles(look: &Look, chosen: Option<usize>, cx: &Context<Gallery>) -> Div {
+fn pinned_tiles(look: &Look, window: &Window, chosen: Option<usize>, cx: &Context<Gallery>) -> Div {
     use SelectedTopApp::{Fill, Outline, Ring};
     let theme = IconTheme::Default;
     row().justify_around().children(
@@ -196,6 +187,7 @@ fn pinned_tiles(look: &Look, chosen: Option<usize>, cx: &Context<Gallery>) -> Di
             ("Outline", Outline),
             ("Selected", Ring),
             ("Minimal", Ring),
+            ("Folder", Ring),
         ]
         .into_iter()
         .enumerate()
@@ -218,35 +210,44 @@ fn pinned_tiles(look: &Look, chosen: Option<usize>, cx: &Context<Gallery>) -> Di
                 theme,
                 glass_group: 0x67616c6c,
                 backdrop: None,
+                transition: None,
             };
             let width = pinned_grid::MIN_TILE;
-            let tile =
-                pinned_grid::tile_face(("example-tile", i).into(), width, look, style, state)
+            let control = style.control(look, state.glass_group);
+            let id = ("example-tile", i).into();
+            let tile = if i == 7 {
+                control
+                    .folder(id, width, active, None)
+                    .a11y_button("Pinned folder")
+                    .aria_expanded(active)
+            } else {
+                control
+                    .app(id, width, state.app(look, mode, width))
                     .a11y_button(format!("{name} pinned tile"))
                     .aria_selected(active)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar.tile = (this.sidebar.tile != Some(i)).then_some(i);
-                        cx.notify();
-                    }))
-                    .child(if quiet {
-                        pinned_grid::letter_face(
-                            look,
-                            style.tokens,
-                            "A".into(),
-                            width,
-                            false,
-                            false,
-                        )
-                    } else {
-                        icon(Icon::Globe, type_size::large(), look.p.icon).into_any_element()
-                    })
-                    .when(i == 0, |tile| {
-                        tile.child(tile_unread(&Unread::Dot, look.dark))
-                    })
-                    .when(i == 1, |tile| {
-                        tile.child(tile_unread(&Unread::Count("12".into()), look.dark))
-                    });
+            }
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sidebar.tile = (this.sidebar.tile != Some(i)).then_some(i);
+                cx.notify();
+            }))
+            .child(if i == 7 {
+                folders::mosaic(
+                    &[Icon::Globe, Icon::Pin, Icon::Folder, Icon::Globe],
+                    pinned_grid::DeviceScale::in_window(window),
+                    |glyph, cell| icon(*glyph, cell, look.p.icon),
+                )
+            } else if quiet {
+                pinned_grid::letter_face(look, style.tokens, "A".into(), width, false, false)
+            } else {
+                icon(Icon::Globe, type_size::large(), look.p.icon).into_any_element()
+            })
+            .when(i == 0, |tile| {
+                tile.child(tile_unread(&Unread::Dot, look.dark))
+            })
+            .when(i == 1, |tile| {
+                tile.child(tile_unread(&Unread::Count("12".into()), look.dark))
+            });
             stack()
                 .items_center()
                 .child(tile)
@@ -338,6 +339,7 @@ impl Gallery {
             sections: &Default::default(),
             toast_focus: None,
             drag_source: Default::default(),
+            memo: Default::default(),
         };
         let fit = if compact {
             update_button::Fit::Icon
@@ -387,7 +389,7 @@ impl Gallery {
         let folders = row().justify_around().children(
             [
                 ("Neutral", None),
-                ("Grey", Some(GroupColor::Grey)),
+                ("Gray", Some(GroupColor::Grey)),
                 ("Blue", Some(GroupColor::Blue)),
                 ("Red", Some(GroupColor::Red)),
                 ("Yellow", Some(GroupColor::Yellow)),
@@ -503,7 +505,7 @@ impl Gallery {
                 self.preview_stage(
                     "gallery-pins-backdrop",
                     p,
-                    pinned_tiles(chrome, self.sidebar.tile, cx),
+                    pinned_tiles(chrome, window, self.sidebar.tile, cx),
                 ),
             ))
             .child(group(

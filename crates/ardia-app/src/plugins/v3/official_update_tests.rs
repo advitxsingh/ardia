@@ -1,73 +1,30 @@
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_ui::host::{OfficialPlugin, OfficialPluginState};
 
+pub(super) use super::command_line_fixtures_tests::{CLI_URL, Shelf, pinned};
+use super::fake_engine::WAIT;
+use super::hot_reload::HotReloader;
 use super::manager::Manager;
 use super::official::read_receipts;
-use super::official::tests::{archive, entry, saved};
+use super::official::tests::{archive, saved};
 use super::programs::LinkState;
 use super::programs_tests::{Bench, bench, enable, launcher};
 use crate::plugins::folders::PinEntry;
 use crate::plugins::official::tests::{Entry, file, gz, tar};
-use crate::plugins::official::{FetchCause, FetchCode, FetchFailure, Limits};
-
-struct Shelf {
-    archives: BTreeMap<String, Vec<u8>>,
-    asked: AtomicUsize,
-}
+use crate::plugins::official::{FetchFailure, Limits};
 
 impl Shelf {
-    fn holding(archives: &[(&str, &[u8])]) -> Arc<Shelf> {
-        Arc::new(Shelf {
-            archives: archives
-                .iter()
-                .map(|(url, bytes)| ((*url).to_owned(), bytes.to_vec()))
-                .collect(),
-            asked: AtomicUsize::new(0),
-        })
-    }
-
-    fn asked(&self) -> usize {
+    pub(super) fn asked(&self) -> usize {
         self.asked.load(Ordering::Acquire)
     }
 }
 
-impl crate::plugins::official::Download for Shelf {
-    fn download(
-        &self,
-        url: &str,
-        to: &Path,
-        _cancel: &Arc<AtomicBool>,
-        _progress: &mut dyn FnMut(u64, u64),
-        _limits: &Limits,
-    ) -> Result<(), FetchFailure> {
-        self.asked.fetch_add(1, Ordering::AcqRel);
-        let Some(bytes) = self.archives.get(url) else {
-            return Err(FetchFailure {
-                code: FetchCode::Offline,
-                cause: FetchCause::Network,
-                detail: "you're offline".into(),
-            });
-        };
-        std::fs::write(to, bytes).unwrap();
-        Ok(())
-    }
-}
+pub(super) const NOTES_URL: &str = "https://example.invalid/notes.tar.gz";
 
-const CLI_URL: &str = "https://example.invalid/cli.tar.gz";
-const NOTES_URL: &str = "https://example.invalid/notes.tar.gz";
-
-fn pinned(bytes: &[u8], version: &str) -> PinEntry {
-    PinEntry {
-        version: version.into(),
-        ..entry(bytes, None)
-    }
-}
-
-fn notes_archive(version: &str) -> Vec<u8> {
+pub(super) fn notes_archive(version: &str) -> Vec<u8> {
     let manifest = format!(
         r#"{{"manifest":3,"id":"notes","name":"Notes","version":"{version}","main":"main.js","capabilities":{{}}}}"#
     );
@@ -83,7 +40,7 @@ fn notes_archive(version: &str) -> Vec<u8> {
     ]))
 }
 
-fn notes_pinned(bytes: &[u8], version: &str) -> PinEntry {
+pub(super) fn notes_pinned(bytes: &[u8], version: &str) -> PinEntry {
     PinEntry {
         name: "notes".into(),
         title: "Notes".into(),
@@ -94,7 +51,7 @@ fn notes_pinned(bytes: &[u8], version: &str) -> PinEntry {
     }
 }
 
-fn installed_at(bench: &Bench, version: &str) -> Vec<u8> {
+pub(super) fn installed_at(bench: &Bench, version: &str) -> Vec<u8> {
     let bytes = archive(version, "");
     bench
         .manager
@@ -106,7 +63,7 @@ fn installed_at(bench: &Bench, version: &str) -> Vec<u8> {
     bytes
 }
 
-fn update_shown(manager: &Manager, name: &str) -> Option<String> {
+pub(super) fn update_shown(manager: &Manager, name: &str) -> Option<String> {
     let mut shown = vec![OfficialPlugin {
         name: name.into(),
         title: String::new(),
@@ -121,14 +78,14 @@ fn update_shown(manager: &Manager, name: &str) -> Option<String> {
     shown.remove(0).update
 }
 
-fn running_version(manager: &Manager, name: &str) -> Option<String> {
+pub(super) fn running_version(manager: &Manager, name: &str) -> Option<String> {
     manager
         .is_running(name)
         .then(|| manager.official_detail(name)?.version)
         .flatten()
 }
 
-fn receipt_version(bench: &Bench, name: &str) -> Option<String> {
+pub(super) fn receipt_version(bench: &Bench, name: &str) -> Option<String> {
     read_receipts(&bench.data)
         .get(name)
         .map(|receipt| receipt.version.clone())
@@ -175,6 +132,34 @@ fn an_enabled_official_plugin_updates_at_start_and_runs_the_new_version_with_its
     assert!(bench.manager.official_updates_due().is_empty());
     assert!(!bench.manager.installing_official("cli"));
     bench.manager.shutdown();
+}
+
+#[test]
+fn a_late_folder_event_after_a_manual_update_does_not_restart_the_new_copy() {
+    let bench = bench();
+    installed_at(&bench, "1.0.0");
+    let manager = &bench.manager;
+    enable(manager, "cli");
+    let hot = HotReloader::new(manager);
+    manager.install_hot(Arc::clone(&hot));
+    hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
+
+    let newer = archive("1.1.0", "");
+    manager.set_official_catalog(vec![pinned(&newer, "1.1.0")]);
+    let shelf = Shelf::holding(&[(CLI_URL, &newer)]);
+    manager
+        .update_official("cli", shelf.as_ref())
+        .unwrap()
+        .unwrap();
+    let running = manager.running("cli").unwrap();
+    assert_eq!(running.manifest.version, "1.1.0");
+    assert!(hot.idle(WAIT));
+    assert_eq!(hot.rescan("cli"), None);
+
+    std::fs::write(running.dir.join("main.js"), "export default {};").unwrap();
+    assert!(hot.rescan("cli").unwrap().restarts_runtime());
+    manager.shutdown();
 }
 
 #[test]

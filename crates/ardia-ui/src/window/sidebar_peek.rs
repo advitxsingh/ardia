@@ -19,7 +19,7 @@ pub(crate) struct SidebarEdge {
     pub(crate) peek: EdgePeek,
     sent: Option<SidebarEdgeWatch>,
     sink: SidebarEdgeSink,
-    timer: Option<Task<()>>,
+    pub(super) timer: Option<Task<()>>,
     full_screen_peek_at: Option<Instant>,
     pub(crate) empty: EmptyWindowPeek,
     _events: Task<()>,
@@ -33,13 +33,11 @@ impl SidebarEdge {
             let _ = sender.unbounded_send(event);
         });
         let events = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(event) = receiver.next().await {
-                if view
-                    .update_in(cx, |view, window, cx| {
-                        view.native_sidebar_edge(event, window, cx)
-                    })
-                    .is_err()
-                {
+                if !crate::store_link::deliver(&view, cx, &mut missed_one, |view, window, cx| {
+                    view.native_sidebar_edge(event, window, cx)
+                }) {
                     break;
                 }
             }
@@ -65,7 +63,7 @@ impl SidebarEdge {
 }
 
 fn watches_edge(layout: &ChromeLayout) -> bool {
-    layout.sidebar.is_none() && layout.strip.is_none()
+    layout.sidebar.is_none() && layout.strip.is_none() && layout.float_morph <= 0.0
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,6 +71,7 @@ pub(crate) struct EmptyWindowPeek {
     seen: Option<bool>,
     pub(crate) shown: bool,
     asked: bool,
+    pub(super) pressed_away: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +190,11 @@ impl BrowserWindowView {
         self.sidebar_edge.peek.pointer_at_edge()
             || self.ui.peek_hover
             || self.sidebar_edge.empty.shown
-            || (self.panel.is_open() && self.panel.variant == crate::omnibox::Variant::Dropdown)
+            || self.sidebar_peek_in_use(window)
+    }
+
+    pub(super) fn sidebar_peek_in_use(&self, window: &Window) -> bool {
+        (self.panel.is_open() && self.panel.variant == crate::omnibox::Variant::Dropdown)
             || crate::sidebar::hover_card::pointer_on_card(
                 self.window_id.as_str(),
                 window.mouse_position(),
@@ -378,21 +381,23 @@ impl BrowserWindowView {
         let wait = at.saturating_duration_since(crate::sidebar::motion_clock::now());
         if wait.is_zero() {
             self.sidebar_edge.timer = None;
-            self.sidebar_close_due(at, window, cx);
+            self.sidebar_close_due(window, cx);
             return;
         }
         self.sidebar_edge.timer = Some(cx.spawn_in(window, async move |view, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = view.update_in(cx, |view, window, cx| {
-                view.sidebar_close_due(at, window, cx)
-            });
+            crate::sidebar::motion_clock::sleep_until(cx.background_executor().clone(), at).await;
+            let _ = view.update_in(cx, |view, window, cx| view.sidebar_close_due(window, cx));
         }));
     }
 
-    fn sidebar_close_due(&mut self, at: Instant, window: &mut Window, cx: &mut Context<Self>) {
+    fn sidebar_close_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let held = self.sidebar_peek_held(window);
         self.sidebar_edge.timer = None;
-        if self.sidebar_edge.peek.due(at, held) {
+        if self
+            .sidebar_edge
+            .peek
+            .due(crate::sidebar::motion_clock::now(), held)
+        {
             self.ui.url_hover = false;
             self.ui.url_buttons_hover = false;
             self.update_peek(window, cx);
@@ -491,16 +496,22 @@ impl BrowserWindowView {
         {
             self.schedule_sidebar_close(Some(at), window, cx);
         }
-        let cover_page = crate::window::caption_buttons::platform()
-            == ardia_state::shortcuts::Platform::Linux
-            && layout.frame.inset < pointer.band
-            && self.sidebar_edge_enabled();
+        let over_page = if layout.frame.inset < pointer.band && self.sidebar_edge_enabled() {
+            ardia_state::platform::PlatformProfile::for_os(
+                crate::window::caption_buttons::platform(),
+            )
+            .input
+            .edge_strip_over_pages
+        } else {
+            ardia_state::platform::EdgeStripOverPages::LeftToPage
+        };
         Some(edge_watch(
             &self.emit,
             pointer,
             self.sidebar_edge.peek.strip_over,
             !self.sidebar_edge.peek.arm.armed || self.sidebar_edge.peek.dwelling(),
-            cover_page,
+            over_page,
+            self.sidebar_edge.empty.shown && holding,
         ))
     }
 
@@ -518,7 +529,7 @@ impl BrowserWindowView {
             let reduce = self.reduce_motion(cx);
             let (duration, curve) = crate::window::motion::PEEK_MOVE;
             if !reduce {
-                window.hold_interactive_motion();
+                crate::window::motion::begin_chrome_motion(window);
             }
             if wanted {
                 if !reduce && cx.power_mode() == gpui::PowerMode::LowPower {

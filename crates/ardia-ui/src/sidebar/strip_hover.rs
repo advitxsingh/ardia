@@ -10,8 +10,8 @@ use gpui::{
 
 use crate::window::chrome::{Chrome, TabHoverCard};
 
-pub const SHOW_MS: u64 = 500;
-pub const LEAVE_MS: u64 = 160;
+pub const SHOW_DEBOUNCE_MS: u64 = 500;
+pub const LEAVE_DEBOUNCE_MS: u64 = 160;
 pub const CARD_WIDTH: f32 = 264.0;
 pub const CARD_GAP: f32 = ardia_theme::tokens::space::XS;
 pub const CARD_MARGIN: f32 = ardia_theme::tokens::space::M;
@@ -237,7 +237,7 @@ fn fade_out_later(key: String, window: &mut Window, cx: &mut App) {
     if wait.is_zero() {
         return;
     }
-    crate::sidebar::hover_card::refresh_after(window, cx, wait, move |_| {
+    crate::sidebar::hover_card::refresh_once_faded(window, cx, now + wait, move |_| {
         with(&key, |s| {
             let done = s
                 .leaving
@@ -323,7 +323,7 @@ pub fn chip_hovered(window_key: &str, tab: &TabId, chip: Chip, window: &mut Wind
             Next::ShowAfter(ticket) => crate::sidebar::hover_card::refresh_after(
                 window,
                 cx,
-                Duration::from_millis(SHOW_MS),
+                Duration::from_millis(SHOW_DEBOUNCE_MS),
                 move |cx| {
                     let held = blocked(&key, cx);
                     let now = crate::sidebar::motion_clock::now_in(cx);
@@ -356,7 +356,7 @@ pub fn chip_hovered(window_key: &str, tab: &TabId, chip: Chip, window: &mut Wind
     window
         .spawn(cx, async move |cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(LEAVE_MS))
+                .timer(Duration::from_millis(LEAVE_DEBOUNCE_MS))
                 .await;
             let _ = cx.update(|window, cx| {
                 if with(&key, |s| s.leave_due(leave)) {
@@ -438,8 +438,10 @@ impl RenderOnce for FadingStripCard {
         if running {
             window.request_animation_frame();
         }
-        self.panel
-            .when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
+        let panel = self.panel;
+        #[cfg(test)]
+        let panel = super::hover_card::text_probe::trace(panel, cx);
+        panel.when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
     }
 }
 
@@ -472,7 +474,7 @@ pub fn overlay(c: &Chrome, strip_bottom: f32) -> Option<AnyElement> {
         c.favicon(tab),
         crate::sidebar::strip_layout::FAVICON,
         c.state.settings.show_full_url_in_tab_hover_menu,
-        c.p,
+        &super::peek_backdrop::hover_card_look(c.look).p,
     )
     .body();
     let panel_frame = crate::sidebar::peek_backdrop::measured_panel(

@@ -41,6 +41,55 @@ fn stage(cx: &mut TestAppContext, handle: WindowHandle<ImportWindowView>) -> Sta
     handle.read_view(cx, |view, _| view.stage().clone())
 }
 
+#[gpui::test]
+fn scrolling_import_keeps_the_viewport_below_the_traffic_lights(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+
+    let (host, handle) = open(cx, chrome());
+    let browsers = (0..12)
+        .map(|i| ImportBrowser {
+            id: format!("source-{i}"),
+            ..chrome()
+        })
+        .collect();
+    host.set_import_browsers(Some(browsers));
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let body = visual.debug_bounds("import-body").unwrap();
+    let first = visual.debug_bounds("import-source:source-0").unwrap();
+    let footer = visual.debug_bounds("import-start").unwrap();
+    assert!(body.top() >= px(crate::primitives::sheets::WINDOW_DRAG_HEIGHT));
+    assert!(body.bottom() <= footer.top());
+    let edge = |visual: &mut VisualTestContext| {
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let viewport = body.scale(window.scale_factor());
+            window
+                .rendered_scene()
+                .groups
+                .iter()
+                .filter_map(|group| group.scroll_blur)
+                .find(|blur| blur.bounds == viewport)
+                .expect("scrolled edges stay inside the body")
+        })
+    };
+    let rest = edge(&mut visual);
+    assert_eq!(rest.top.0, 0.);
+    assert!(rest.bottom.0 > 0.);
+    visual.simulate_event(ScrollEvent {
+        position: body.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-72.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("import-source:source-0").unwrap().top() < first.top());
+    assert_eq!(visual.debug_bounds("import-body"), Some(body));
+    assert_eq!(visual.debug_bounds("import-start"), Some(footer));
+    let scrolled = edge(&mut visual);
+    assert!(scrolled.top.0 > 0. && scrolled.bottom.0 > 0.);
+}
+
 fn chrome() -> ImportBrowser {
     ImportBrowser {
         id: "chrome".into(),
@@ -56,6 +105,47 @@ fn chrome() -> ImportBrowser {
         kinds: vec!["bookmarks".into(), "passwords".into(), "cookies".into()],
         needs_keychain: true,
         ..Default::default()
+    }
+}
+
+#[gpui::test]
+fn import_target_keeps_profile_colors_beside_the_check_in_both_menus(cx: &mut TestAppContext) {
+    use super::support::bounds;
+
+    let (host, handle) = open(cx, chrome());
+    host.dispatch(ardia_state::Action::CreateProfile {
+        name: "Work".into(),
+        color: Some(ardia_theme::ProfileColor::Green),
+        icon: None,
+    });
+    cx.run_until_parked();
+    let state = host.store().snapshot();
+    let selected = handle.read_view(cx, |view, _| view.target.clone()).unwrap();
+    host.set_menu_pick(Some(None));
+    click(cx, handle, "import-target");
+    let native = host
+        .take_calls()
+        .into_iter()
+        .find_map(|call| match call {
+            HostCall::ShowMenu(items) => Some(items),
+            _ => None,
+        })
+        .expect("native profile picker");
+    assert_eq!(native.len(), 2);
+    host.set_menu_pick(None);
+    click(cx, handle, "import-target");
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let check = bounds(&mut visual, &format!("import-target:{selected}:check"));
+    for (item, id) in native.iter().zip(state.profile_order.iter()) {
+        let profile = state.profile(id.as_str()).unwrap();
+        let accent = ardia_theme::profile_accent(profile.look());
+        assert_eq!(item.id, id.as_str());
+        assert_eq!(item.title, profile.name);
+        assert_eq!(item.checked, *id == selected);
+        assert_eq!(item.swatch, Some(accent.to_u32() >> 8));
+        let dot = bounds(&mut visual, &format!("import-target:{id}:swatch"));
+        let title = bounds(&mut visual, &format!("import-target:{id}:title"));
+        assert!(check.right() <= dot.left() && dot.right() < title.left());
     }
 }
 
@@ -282,6 +372,47 @@ fn arc_spaces_are_picked_and_carried_in_the_plan(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn arc_without_readable_spaces_still_imports_its_profiles(cx: &mut TestAppContext) {
+    let mut browser = arc();
+    browser.kinds = vec!["bookmarks".into(), "tabs".into()];
+    browser.profiles[0].spaces.clear();
+    browser.profiles.push(ImportBrowserProfile {
+        id: "Profile 1".into(),
+        name: "Work".into(),
+        path: "/browsers/arc-work".into(),
+        ..Default::default()
+    });
+    let (host, handle) = open(cx, browser);
+    click(cx, handle, "import-start");
+    assert_eq!(stage(cx, handle), Stage::Profiles);
+    click(cx, handle, "import-profile:Profile 1");
+    click(cx, handle, "import-start");
+    let plan = last_plan(&host);
+    let picked: Vec<&str> = plan.profiles.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(picked, ["Default", "Profile 1"]);
+    assert!(plan.kinds.contains(&"bookmarks".to_owned()));
+}
+
+#[gpui::test]
+fn an_arc_profile_without_spaces_is_listed_beside_the_spaces(cx: &mut TestAppContext) {
+    let mut browser = arc();
+    browser.profiles.push(ImportBrowserProfile {
+        id: "Profile 1".into(),
+        name: "Work".into(),
+        path: "/browsers/arc-work".into(),
+        ..Default::default()
+    });
+    let (host, handle) = open(cx, browser);
+    click(cx, handle, "import-start");
+    click(cx, handle, "import-space:work");
+    click(cx, handle, "import-profile:Profile 1");
+    click(cx, handle, "import-start");
+    let plan = last_plan(&host);
+    assert_eq!(plan.spaces, ["home"]);
+    assert_eq!(plan.profiles.len(), 2);
+}
+
+#[gpui::test]
 fn closing_the_window_mid_import_cancels_it_and_forgets_the_key(cx: &mut TestAppContext) {
     let (host, handle) = open(cx, chrome());
     click(cx, handle, "import-start");
@@ -427,6 +558,27 @@ fn coming_back_to_the_app_rechecks_full_disk_access(cx: &mut TestAppContext) {
     handle.with_view(cx, |_, window, _| window.activate_window());
     cx.run_until_parked();
     assert!(rechecks() > before);
+}
+
+#[gpui::test]
+fn the_open_window_follows_a_system_appearance_change(cx: &mut TestAppContext) {
+    let (host, handle) = open(cx, chrome());
+    host.dispatch(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("appearance", "auto"),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    let dark = |cx: &mut TestAppContext| handle.read_view(cx, |view, _| view.look.dark);
+    assert!(!dark(cx), "the window starts light");
+
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_appearance_change(gpui::WindowAppearance::Dark);
+    assert!(
+        dark(cx),
+        "the look follows the system without a store change"
+    );
+    visual.simulate_appearance_change(gpui::WindowAppearance::Light);
+    assert!(!dark(cx), "the look follows the system back to light");
 }
 
 #[gpui::test]

@@ -1,3 +1,4 @@
+pub mod add_extension;
 pub mod automations;
 mod confirmations;
 pub mod containers;
@@ -12,12 +13,14 @@ pub mod indicator_previews;
 #[cfg(test)]
 mod keyword_phrase_table;
 pub mod keyword_phrases;
+mod leaving_key;
 pub(crate) mod memo;
 pub mod mini_window;
 mod navigation;
 pub mod panes;
 mod platform_rows;
 pub mod profiles;
+pub mod reveal_targets;
 pub mod rows;
 mod search_field;
 pub mod section_telemetry;
@@ -48,35 +51,23 @@ use crate::host_data::{HostLink, HostTopics, SyncStatus};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
-use crate::primitives::icons::{Icon, icon};
+use crate::primitives::icons::Icon;
+use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
-use crate::primitives::tokens::{radius, space, type_size};
+use crate::primitives::tokens::typography::TextRole;
+use crate::primitives::tokens::{line_height, radius, space, type_size};
 use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
+use crate::window::caption_buttons;
 
 pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
 pub const PANE_ROW_HEIGHT: f32 = 32.;
 pub const PANE_TILE: f32 = 20.0;
 pub const PANE_SYMBOL: f32 = 11.0;
-pub const FLASH_IN_MS: f32 = 100.0;
-pub const FLASH_HOLD_MS: f32 = 900.0;
-pub const FLASH_OUT_MS: f32 = 400.0;
-pub const FLASH_MS: u64 = (FLASH_IN_MS + FLASH_HOLD_MS + FLASH_OUT_MS) as u64;
-
-pub fn flash_envelope(elapsed_ms: f32) -> f32 {
-    use crate::primitives::tokens::Curve;
-    if elapsed_ms < FLASH_IN_MS {
-        Curve::Enter.ease(elapsed_ms / FLASH_IN_MS)
-    } else if elapsed_ms < FLASH_IN_MS + FLASH_HOLD_MS {
-        1.0
-    } else {
-        1.0 - Curve::Move.ease((elapsed_ms - FLASH_IN_MS - FLASH_HOLD_MS) / FLASH_OUT_MS)
-    }
-}
-pub const PREVIEW_DELAY_MS: u64 = 140;
+pub use ardia_theme::motion::SETTINGS_PREVIEW_DELAY_MS as PREVIEW_DELAY_MS;
 const PROFILE_COMMAND: &str = "settings:profile:";
 pub const SETTINGS_PEOPLE_WINDOW: &str = "settings";
 const KEYS_COMMAND: &str = "settings:revealKeys:";
@@ -159,7 +150,9 @@ pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Short
     ))
 }
 
-pub use delete_profile::delete_profile_question;
+pub use delete_profile::{
+    DeletedData, DeletedReply, delete_profile_question, delete_profile_question_on,
+};
 pub use destination::{SettingsDestination, request};
 
 pub fn request_pane(pane: Pane, cx: &mut App) {
@@ -211,9 +204,10 @@ pub struct SettingsWindowView {
     pub(crate) menu_focus: FocusHandle,
     pub(crate) menu_scroll: gpui::ScrollHandle,
     pub(crate) menu_active: Option<usize>,
-    menu_return: Option<FocusHandle>,
+    pub(crate) menu_return: Option<FocusHandle>,
     pub(crate) system: rows::System,
     pub(crate) login: Option<crate::host::LoginItemState>,
+    pub(crate) popup: Entity<fitted_menu::Popup>,
     pub(crate) menu: Option<SharedString>,
     pub(crate) profile: Option<ardia_state::ProfileId>,
     pub(crate) selected_result: usize,
@@ -348,10 +342,16 @@ impl SettingsWindowView {
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.sync(Topics::ALL, window, cx)
             }),
+            cx.observe_global_in::<gpui::HotReloadGeneration>(window, |this, window, cx| {
+                crate::look::clear_dev_caches();
+                this.look.forget();
+                this.sync(Topics::ALL, window, cx)
+            }),
             cx.observe_button_layout_changed(window, |this, _, cx| {
                 crate::scale::sync(&this.state, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.host.window_activation_changed();
                 this.report_pane(window.is_window_active());
                 this.window_active = crate::window::looks_active(window);
                 if window.is_window_active() && this.pane == Pane::Automations {
@@ -363,8 +363,9 @@ impl SettingsWindowView {
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
                     this.stop_recording(cx);
+                    this.close_menus_left_open(window, cx);
                 } else {
-                    this.refresh_system();
+                    this.refresh_system(cx);
                 }
                 this.sync(Topics::ALL, window, cx)
             }),
@@ -394,6 +395,7 @@ impl SettingsWindowView {
         let host_link = HostLink::new(
             host.host_signal(),
             HostTopics::SYNC
+                | HostTopics::APP_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::PEOPLE
                 | HostTopics::UPDATES
@@ -432,6 +434,7 @@ impl SettingsWindowView {
             menu_return: None,
             system: rows::System::default(),
             login: None,
+            popup: cx.new(|_| fitted_menu::Popup::default()),
             menu: None,
             profile: requested.as_ref().and_then(|d| d.profile.clone()),
             selected_result: 0,
@@ -490,7 +493,7 @@ impl SettingsWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
-        view.refresh_system();
+        view.refresh_system(cx);
         sync_sheets::start(&mut view, cx);
         window.focus(&view.focus, cx);
         if let Some(destination) = requested {
@@ -803,14 +806,10 @@ impl SettingsWindowView {
         !self.history.forward.is_empty()
     }
 
-    pub(crate) fn flashing(&self, id: &str) -> bool {
-        self.flash == Some(id)
-    }
-
     pub(crate) fn flash_glow(&self, id: &str) -> f32 {
         match self.flash_at {
             Some(at) if self.flash == Some(id) => {
-                flash_envelope(motion_clock::since(at).as_secs_f32() * 1000.0)
+                reveal_highlight::reveal_glow(motion_clock::since(at))
             }
             _ => 0.0,
         }
@@ -846,7 +845,8 @@ impl SettingsWindowView {
     }
 
     pub fn reveal(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(row) = rows::find(id) else {
+        let id = reveal_targets::stand_in(id, &self.state);
+        let Some(row) = reveal_targets::target(id, &self.state.settings, &self.system) else {
             return;
         };
         let destination = subpages::Preferences::for_row(row).map(subpages::Detail::Preferences);
@@ -856,21 +856,30 @@ impl SettingsWindowView {
                 self.visit_detail(destination, cx);
             }
         }
-        let flash_at = motion_clock::now();
+        let now = motion_clock::now();
+        let flash_at = if self.flash_glow(row.id) > 0.0 {
+            reveal_highlight::reveal_relit_at(now)
+        } else {
+            now
+        };
         self.flash = Some(row.id);
         self.flash_at = Some(flash_at);
         if let Some(index) =
             panes::block_index(&self.state.settings, &self.system, row.pane, row.id)
         {
-            self.scroll
-                .scroll_to_item_with_insets(index, px(TITLEBAR), px(panes::PANE_BOTTOM));
+            let room = reveal_highlight::reveal_outset();
+            self.scroll.scroll_to_item_with_insets(
+                index,
+                px(TITLEBAR + room),
+                px(panes::PANE_BOTTOM + room),
+            );
         } else {
             ardia_telemetry::counts::count("settings_reveal_misses");
         }
         self.flash_task = Some(cx.spawn(async move |this, cx| {
             motion_clock::sleep_until(
                 cx.background_executor().clone(),
-                flash_at + std::time::Duration::from_millis(FLASH_MS),
+                flash_at + std::time::Duration::from_millis(reveal_highlight::REVEAL_MS),
             )
             .await;
             let _ = this.update(cx, |view, cx| {
@@ -924,6 +933,10 @@ impl SettingsWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics == HostTopics::APP_ICONS {
+            cx.notify();
+            return;
+        }
         let blocker = self.host.content_blocker();
         let blocker_changed = blocker != self.last_blocker;
         self.last_blocker = blocker;
@@ -943,8 +956,10 @@ impl SettingsWindowView {
         }
         self.sync_status = self.host.sync_status();
         subpages::close_password_sheet_when_locked(self, window, cx);
-        sync_sheets::refresh(self, cx);
-        self.refresh_system();
+        if sync_sheets::refresh(self, cx) && sync_sheets::close_menu(self, window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        self.refresh_system(cx);
         cx.notify();
     }
 
@@ -1004,7 +1019,7 @@ impl SettingsWindowView {
         );
     }
 
-    pub(crate) fn refresh_system(&mut self) {
+    pub(crate) fn refresh_system(&mut self, cx: &App) {
         self.login = self.host.open_at_login();
         let official = self.host.official_plugins();
         self.system = rows::System {
@@ -1034,9 +1049,10 @@ impl SettingsWindowView {
             official_ai: official
                 .as_deref()
                 .is_some_and(|plugins| extras::official_offered(plugins, "ai")),
-            input: rows::InputCapabilities {
+            desktop: rows::DesktopCapabilities {
                 global_shortcut: self.host.offers_global_shortcut(),
                 haptics: crate::primitives::haptics::available(),
+                keep_on_top: crate::window::offers_keep_on_top_button(cx),
             },
             top_tabs: Some(self.shows_top_tabs()),
         };
@@ -1137,6 +1153,7 @@ impl SettingsWindowView {
                         self.selected_result,
                         !row.shown_in(&self.state.settings, &self.system),
                     );
+                    self.preview_task = None;
                     self.reveal(row.id, cx);
                 }
             }
@@ -1308,9 +1325,16 @@ impl SettingsWindowView {
             NativeMenuItem::separator(),
             NativeMenuItem::new("delete", "Delete Profile…", "trash").enabled(!only),
         ]);
-        let Some(choice) = self.host.show_menu(items) else {
-            return;
-        };
+        let trigger = gpui::Bounds::new(window.mouse_position(), gpui::Size::default());
+        let choice = fitted_menu::Popup::show(
+            &self.popup,
+            self.host.as_ref(),
+            items,
+            trigger,
+            self.look.p,
+            window,
+            cx,
+        );
         cx.spawn_in(window, async move |view, cx| {
             let Ok(Some(choice)) = choice.await else {
                 return;
@@ -1743,6 +1767,7 @@ impl SettingsWindowView {
             return;
         }
         self.recording = None;
+        window.focus(&self.focus, cx);
         self.key_searching = true;
         let own = window.window_handle().window_id();
         let view = cx.weak_entity();
@@ -1844,12 +1869,12 @@ impl SettingsWindowView {
             }
             "settings:makeDefaultBrowser" => {
                 self.host.make_default_browser();
-                self.refresh_system();
+                self.refresh_system(cx);
                 cx.notify();
             }
             "settings:openAtLogin:true" | "settings:openAtLogin:false" => {
                 self.host.set_open_at_login(id.ends_with(":true"));
-                self.refresh_system();
+                self.refresh_system(cx);
                 cx.notify();
             }
             "settings:resetShortcuts" => self.confirm_shortcut_reset(window, cx),
@@ -2055,6 +2080,7 @@ impl SettingsWindowView {
                         panes::result_rows(self)[rank].shown_in(&self.state.settings, &self.system);
                     note_search_reveal(false, rank + panes::key_hits(self).len(), !shown);
                 }
+                self.preview_task = None;
                 self.reveal(id, cx);
             }
             other if other.starts_with(FILTER_COMMAND) => {
@@ -2220,7 +2246,9 @@ impl SettingsWindowView {
     }
 
     pub(crate) fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
+        if automations::cancel_rule_drag(window, cx) {
+            cx.notify();
+        } else if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
             sync_sheets::close(self, window, cx);
         } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
@@ -2287,6 +2315,7 @@ impl SettingsWindowView {
                     .child(pane.label());
                 div()
                     .debug_selector(move || format!("settings-pane:{}", pane.title()))
+                    .block_mouse_except_scroll()
                     .flex_none()
                     .text_size(px(type_size::body()))
                     .text_color(p.text)
@@ -2304,39 +2333,27 @@ impl SettingsWindowView {
         let handle = crate::primitives::virtual_list::scroll_handle(RESULTS_LIST);
         if hits.is_empty() && key_hits.is_empty() {
             handle.set_offset(gpui::point(px(0.), px(0.)));
+            let detail = match Shortcut::parse_search(&self.query, Platform::current()) {
+                Some(combo) => crate::i18n::tf(
+                    "No command or setting uses {keys}.",
+                    &[("keys", &combo.format(Platform::current()))],
+                ),
+                None => crate::i18n::tf(
+                    "Nothing matches \u{201c}{query}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
+                    &[("query", self.query.trim())],
+                ),
+            };
             return div()
                 .debug_selector(|| "settings-no-results".into())
-                .px(px(space::XL))
-                .pt(px(40.))
+                .w_full()
+                .pt(px(space::HUGE))
                 .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(space::S))
-                .child(icon(Icon::Search, 24., p.text_tertiary))
-                .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::body()))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(crate::i18n::t("No Results")),
-                )
-                .child(
-                    div()
-                        .text_center()
-                        .text_size(px(crate::primitives::tokens::type_size::caption()))
-                        .text_color(p.text_secondary)
-                        .child(
-                            match Shortcut::parse_search(&self.query, Platform::current()) {
-                                Some(combo) => crate::i18n::tf(
-                                    "No command or setting uses {keys}.",
-                                    &[("keys", &combo.format(Platform::current()))],
-                                ),
-                                None => crate::i18n::tf(
-                                    "Nothing matches \u{201c}{query}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
-                                    &[("query", self.query.trim())],
-                                ),
-                            },
-                        ),
-                )
+                .child(crate::primitives::list::empty_state(
+                    Icon::Search,
+                    crate::i18n::t("No Results"),
+                    Some(detail.into()),
+                    &p,
+                ))
                 .into_any_element();
         }
         let settings = &self.state.settings;
@@ -2348,6 +2365,7 @@ impl SettingsWindowView {
             let key = SharedString::from(format!("settings-keys:{id}"));
             div()
                 .debug_selector(move || format!("settings-keys:{id}"))
+                .block_mouse_except_scroll()
                 .flex_none()
                 .child(
                     ListRow::new(key, &p)
@@ -2407,9 +2425,10 @@ impl SettingsWindowView {
                 row.pane.label().to_owned()
             };
             let needs = (!row.shown_in(settings, &self.system) && !row.needs.is_empty())
-                .then_some(crate::i18n::t(row.needs));
+                .then(|| crate::primitives::fade_label::without_orphan(crate::i18n::t(row.needs)));
             div()
                 .debug_selector(move || format!("settings-result:{}", row.id))
+                .block_mouse_except_scroll()
                 .flex_none()
                 .child(
                     ListRow::new(
@@ -2449,8 +2468,8 @@ impl SettingsWindowView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::primitives::tokens::type_size::caption()))
-                                    .text_color(secondary)
+                                    .debug_selector(move || format!("settings-place:{}", row.id))
+                                    .flex()
                                     .child({
                                         let offset = place.len().saturating_sub(section.len());
                                         let marks: Vec<_> = if place.ends_with(section)
@@ -2459,16 +2478,19 @@ impl SettingsWindowView {
                                             rows::match_ranges(section, &self.query)
                                                 .into_iter()
                                                 .map(|range| {
-                                                    (
-                                                        range.start + offset..range.end + offset,
-                                                        bold(),
-                                                    )
+                                                    range.start + offset..range.end + offset
                                                 })
                                                 .collect()
                                         } else {
                                             Vec::new()
                                         };
-                                        gpui::StyledText::new(place).with_highlights(marks)
+                                        crate::primitives::fade_label::fade_label(
+                                            place,
+                                            secondary,
+                                            type_size::caption(),
+                                        )
+                                        .line_height(line_height::caption())
+                                        .bold(marks)
                                     }),
                             )
                             .when_some(
@@ -2547,7 +2569,7 @@ impl SettingsWindowView {
 
     fn nav(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let searching = !self.query.trim().is_empty();
-        div()
+        crate::sidebar::header::window_drag(div())
             .id("settings-nav")
             .bg(self.look.p.canvas().blend(self.look.p.group_fill))
             .flex_none()
@@ -2609,7 +2631,8 @@ impl SettingsWindowView {
                 }),
             })
             .child(
-                div()
+                TextRole::TitleEmphasis
+                    .apply(div())
                     .debug_selector(|| "settings-title".into())
                     .absolute()
                     .left(px(TITLEBAR * 2.))
@@ -2618,8 +2641,6 @@ impl SettingsWindowView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(type_size::title()))
-                    .font_weight(gpui::FontWeight::MEDIUM)
                     .truncate()
                     .child(self.title()),
             )
@@ -2677,6 +2698,7 @@ impl SettingsWindowView {
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
+        extras::pairing_probe::ensure_pairing_probe(self, cx);
         let blocks = panes::content(self);
         div()
             .id("settings-window")
@@ -2715,17 +2737,6 @@ impl SettingsWindowView {
                     },
                 ))
             })
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(px(NAV_WIDTH))
-                    .h(px(TITLEBAR))
-                    .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        crate::sidebar::header::titlebar_press(event, window)
-                    }),
-            )
             .child(self.nav(window, cx))
             .child(crate::primitives::shapes::Divider::vertical(&p).thick())
             .child(
@@ -2754,17 +2765,18 @@ impl SettingsWindowView {
                 this.child(panes::rename_sheet(self))
             })
             .children(containers::sheet(self))
-            .children(crate::window::caption_buttons::caption_buttons(
+            .children(caption_buttons::caption_buttons(
                 ardia_theme::layout::lights::SETTINGS_CENTER,
                 &p,
-                crate::window::caption_buttons::platform(),
-                window.is_maximized(),
-                crate::window::caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
-                crate::window::caption_buttons::removes_the_window(),
+                caption_buttons::platform(),
+                caption_buttons::maximized_for_buttons(caption_buttons::platform(), window),
+                caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
+                caption_buttons::removes_the_window(),
             ))
             .children(subpages::sheet(self, cx))
             .children(sync_sheets::sheet(self, cx))
             .child(self.people.clone())
+            .child(self.popup.clone())
             .map(|root| crate::window::client_frame::decorate(root, window))
     }
 }
@@ -2791,12 +2803,7 @@ pub fn mouse_stored(button: gpui::MouseButton, modifiers: gpui::Modifiers) -> Op
 }
 
 pub fn sidebar_material(spec: gpui::BackdropLayerSpec) -> gpui::BackdropLayerSpec {
-    let clear = gpui::Rgba {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 0.0,
-    };
+    let clear: gpui::Rgba = gpui::transparent_black().into();
     gpui::BackdropLayerSpec {
         top: clear,
         mid: clear,
@@ -2935,16 +2942,6 @@ fn note_search_reveal(keyboard: bool, rank: usize, unshown: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_search_flash_rises_holds_and_fades_like_the_old_form() {
-        assert_eq!(flash_envelope(0.0), 0.0);
-        assert!(flash_envelope(50.0) > 0.8);
-        assert_eq!(flash_envelope(500.0), 1.0);
-        assert!((flash_envelope(1_200.0) - 0.5).abs() < 1e-4);
-        assert_eq!(flash_envelope(1_400.0), 0.0);
-        assert_eq!(FLASH_MS, 1_400);
-    }
 
     #[test]
     fn recorded_keys_become_shortcuts() {

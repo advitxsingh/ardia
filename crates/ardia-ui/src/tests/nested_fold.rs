@@ -48,7 +48,7 @@ fn group(browser: &Browser, cx: &mut TestAppContext, tabs: &[TabId], name: &str)
 pub fn nested(cx: &mut TestAppContext, total: usize, active: Active) -> Nested {
     let browser = Browser::open(cx);
     let tabs: Vec<TabId> = (0..total)
-        .map(|i| browser.new_tab(cx, &format!("https://nest{i}.test/page")))
+        .map(|i| browser.dispatch_new_tab(&format!("https://nest{i}.test/page")))
         .collect();
     browser.redraw(cx);
     browser.settle_rows(cx);
@@ -168,6 +168,7 @@ pub fn fold_cost(
     folds: Folds,
     collapse: bool,
 ) -> FrameCost {
+    let _clock = super::support::SteppedClock::start();
     let world = nested(cx, total, active);
     let target = match folds {
         Folds::Outer => world.outer.clone(),
@@ -181,7 +182,6 @@ pub fn fold_cost(
     super::support::outlast_page_focus_wait(cx);
     cx.run_until_parked();
     paint_log::record(true);
-    motion_clock::step_by_hand();
     for _ in 0..SETTLE {
         step(cx);
         draw_once(&world.browser, cx);
@@ -205,7 +205,6 @@ pub fn fold_cost(
         cx.run_until_parked();
     }
     paint_log::record(false);
-    motion_clock::run_freely();
     close(&world.browser, cx);
     cost
 }
@@ -403,8 +402,10 @@ fn a_folder_taller_than_the_window_unfolds_at_the_old_apps_pace(cx: &mut TestApp
         crate::scale::points(window.viewport_size().height)
     });
     let travel_now = |t: f32| {
-        crate::sidebar::group_list::motion::FOLD_CURVE
-            .ease((t / crate::sidebar::group_list::motion::FOLD_MS as f32) as f64) as f32
+        crate::sidebar::group_list::motion::FOLD_CURVE.ease(
+            (t / ardia_theme::motion::duration::ms(crate::sidebar::group_list::motion::FOLD))
+                as f64,
+        ) as f32
     };
     let film = nested_film(cx, "big unfold", world, Folds::Outer, false);
     let frame_ms = 1000.0 / 60.0;

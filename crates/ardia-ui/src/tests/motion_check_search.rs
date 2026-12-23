@@ -3,7 +3,7 @@ use ardia_state::settings::SettingsPatch;
 use gpui::{Bounds, Pixels, Quad, TestAppContext, px, size};
 
 use super::motion_check::{scroll_at, visual, with_win};
-use super::support::{Browser, FRAME, InWindow, SteppedClock, apply_settings, setting};
+use super::support::{Browser, FRAME, InWindow, MacGlass, SteppedClock, apply_settings, setting};
 use crate::UiHost as _;
 use crate::mock::HostCall;
 use crate::omnibox::Variant;
@@ -810,6 +810,13 @@ fn short_command_bars_keep_the_field_selection_and_actions_in_view(cx: &mut Test
     }
 }
 
+fn settle_panel(browser: &Browser, cx: &mut TestAppContext) {
+    for _ in 0..budget(MORPH.resize).max(budget(MORPH.open)) {
+        step(cx);
+    }
+    browser.redraw(cx);
+}
+
 fn resize(browser: &Browser, cx: &mut TestAppContext, width: f32, height: f32) {
     cx.simulate_window_resize(browser.handle.into(), size(px(width), px(height)));
     cx.run_until_parked();
@@ -930,6 +937,7 @@ fn short_command_bar_keeps_incognito_text_readable_and_scrollable(cx: &mut TestA
         read_to_end(cx);
         assert_eq!(bounds(cx, "command-panel"), bar);
         browser.typed(cx, "site");
+        settle_panel(&browser, cx);
         if bookmarks_shown {
             assert!(browser.bounds(cx, "ntp-incognito-heading").is_none());
             assert_eq!(bounds(cx, "command-panel").top(), page_top);
@@ -940,6 +948,7 @@ fn short_command_bar_keeps_incognito_text_readable_and_scrollable(cx: &mut TestA
         visible_row(&browser, cx, "suggestion-0");
         footer_targets(&browser, cx);
         browser.keys(cx, "cmd-a backspace");
+        settle_panel(&browser, cx);
         assert_eq!(bounds(cx, "command-panel"), bar);
         assert_eq!(bounds(cx, "ntp-incognito-heading"), heading);
         wheel(&browser, cx, "ntp-incognito-heading", 400.);
@@ -951,6 +960,7 @@ fn short_command_bar_keeps_incognito_text_readable_and_scrollable(cx: &mut TestA
 
 #[gpui::test]
 fn short_command_bar_on_a_scaled_new_tab_has_room_for_a_result(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let browser = stage(cx, Opener::NewTabHero);
     setting(&browser, cx, "interfaceScale", 1.5);
     resize(&browser, cx, 500., 400.);
@@ -961,6 +971,7 @@ fn short_command_bar_on_a_scaled_new_tab_has_room_for_a_result(cx: &mut TestAppC
     assert!(empty.bottom() <= px(400.));
     assert!(!browser.view(cx, |v| v.panel.go_enabled()));
     browser.typed(cx, "site");
+    settle_panel(&browser, cx);
     browser.keys(cx, "pagedown");
     visible_row(&browser, cx, "suggestion-7");
     assert!(browser.view(cx, |v| v.panel.go_enabled()));
@@ -1005,7 +1016,7 @@ fn short_command_bar_footer_clicks_reach_each_action_after_resize(cx: &mut TestA
     for (opener, scale, layout, address, minimal, hide) in [
         (CentredBar, 1.25, "sidebar", "toolbar", true, false),
         (ToolbarField, 1.5, "sidebar", "toolbar", false, true),
-        (ToolbarField, 1.5, "top", "toolbar", true, false),
+        (ToolbarField, 1.5, "top", "toolbar", false, false),
         (ToolbarField, 1.5, "sidebar", "toolbar", false, false),
         (NewTabHero, 1.5, "sidebar", "toolbar", false, false),
         (NewTabHero, 1.5, "sidebar", "sidebar", false, false),
@@ -1028,7 +1039,7 @@ fn short_command_bar_footer_clicks_reach_each_action_after_resize(cx: &mut TestA
                 let tab = browser.new_tab(cx, "");
                 browser.act(cx, ardia_state::Action::ActivateTab { tab });
             }
-            if opener == ToolbarField && minimal {
+            if opener == ToolbarField && layout == "top" {
                 browser.click(cx, "url-field");
             } else {
                 browser.keys(cx, opener.keys());
@@ -1234,6 +1245,230 @@ fn the_checker_catches_an_overshoot_a_jump_and_a_dropped_frame() {
     .check(10);
     assert!(
         out.iter().any(|v| v.what.contains("dropped frame")),
+        "{out:?}"
+    );
+}
+
+const ROW_TEXTS: [&str; 4] = ["", "zqxj", "site3", "site"];
+
+#[derive(Debug)]
+struct ListFrame {
+    panel: f32,
+    viewport: Option<f32>,
+    drawn_rows: usize,
+    glass: Option<Bounds<Pixels>>,
+    outline: Option<Bounds<Pixels>>,
+}
+
+fn list_frame(browser: &Browser, cx: &mut TestAppContext) -> ListFrame {
+    cx.in_window(browser.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        let scale = window.scale_factor();
+        let outline = window.debug_bounds("command-panel");
+        let viewport = window
+            .debug_bounds("command-suggestions-viewport")
+            .map(|b| f32::from(b.size.height));
+        let drawn_rows = (0..32)
+            .filter(|i| window.debug_bounds(&format!("suggestion-{i}")).is_some())
+            .count();
+        let glass = outline.and_then(|outline| {
+            window
+                .rendered_scene()
+                .flatten_groups()
+                .liquid_glass_regions
+                .iter()
+                .map(|region| {
+                    let b = region.bounds;
+                    Bounds::new(
+                        gpui::point(px(b.origin.x.0 / scale), px(b.origin.y.0 / scale)),
+                        size(px(b.size.width.0 / scale), px(b.size.height.0 / scale)),
+                    )
+                })
+                .filter(|region| region.contains(&outline.center()))
+                .max_by(|a, b| {
+                    let area =
+                        |r: &Bounds<Pixels>| f32::from(r.size.height) * f32::from(r.size.width);
+                    area(a).total_cmp(&area(b))
+                })
+        });
+        ListFrame {
+            panel: outline.map_or(0.0, |b| f32::from(b.size.height)),
+            viewport,
+            drawn_rows,
+            glass,
+            outline,
+        }
+    })
+}
+
+fn enter_text(browser: &Browser, cx: &mut TestAppContext, text: &str) {
+    if text.is_empty() {
+        browser.keys(cx, "cmd-a backspace");
+    } else {
+        browser.keys(cx, "cmd-a");
+        browser.typed(cx, text);
+    }
+}
+
+fn list_violations(label: &str, variant: Variant, rest: f32, frames: &[ListFrame]) -> Vec<String> {
+    let pitch = crate::omnibox::view::ROW_HEIGHT + 2.0 * crate::omnibox::view::ROW_GAP_Y;
+    let below = crate::omnibox::view::list_below(variant);
+    let mut out = Vec::new();
+    for (n, frame) in frames.iter().enumerate() {
+        match frame.viewport {
+            Some(height) => {
+                let painted = frame.drawn_rows as f32 * pitch + below;
+                if height > painted + PT {
+                    out.push(format!(
+                        "{label} frame {n}: the list shows {height:.2}pt but only {} rows ({painted:.2}pt) are painted in it",
+                        frame.drawn_rows
+                    ));
+                }
+                if height <= 0.0 {
+                    out.push(format!("{label} frame {n}: an empty list is laid out"));
+                }
+            }
+            None if (frame.panel - rest).abs() > 0.01 => out.push(format!(
+                "{label} frame {n}: with no list the bar is {:.2}pt, at rest it is {rest:.2}pt",
+                frame.panel
+            )),
+            None => {}
+        }
+        if let (Some(glass), Some(outline)) = (frame.glass, frame.outline) {
+            let gap = [
+                f32::from(glass.top() - outline.top()),
+                f32::from(glass.bottom() - outline.bottom()),
+                f32::from(glass.left() - outline.left()),
+                f32::from(glass.right() - outline.right()),
+            ];
+            if gap.iter().any(|g| g.abs() > PT) {
+                out.push(format!(
+                    "{label} frame {n}: the glass {glass:?} does not cover the bar {outline:?}"
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[gpui::test]
+fn every_row_count_change_keeps_the_bar_on_its_painted_rows(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let mut found = Vec::new();
+    for opener in [
+        Opener::ToolbarField,
+        Opener::NewTabHero,
+        Opener::SidebarField,
+    ] {
+        let browser = stage(cx, opener);
+        browser.visual(cx).composite_mac_glass(true);
+        crate::look::note_liquid_glass_available(true);
+        browser.patch(cx, SettingsPatch::new().set("interfaceStyle", "glass"));
+        browser.keys(cx, opener.keys());
+        roll(&browser, cx, 20);
+        let rest = list_frame(&browser, cx);
+        assert!(
+            rest.viewport.is_none() && rest.panel > 0.0,
+            "{opener:?} {rest:?}"
+        );
+        assert!(rest.glass.is_some(), "{opener:?}: the bar has native glass");
+        let mut counts = std::collections::BTreeSet::new();
+        for from in ROW_TEXTS {
+            for to in ROW_TEXTS {
+                enter_text(&browser, cx, from);
+                roll(&browser, cx, 12);
+                let before = list_frame(&browser, cx).drawn_rows;
+                enter_text(&browser, cx, to);
+                let mut frames = vec![list_frame(&browser, cx)];
+                for _ in 0..12 {
+                    step(cx);
+                    frames.push(list_frame(&browser, cx));
+                }
+                let after = browser.view(cx, |v| v.panel.result.items.len());
+                counts.insert(after);
+                let label =
+                    format!("[{opener:?} {from:?} ({before} rows) -> {to:?} ({after} rows)]");
+                found.extend(list_violations(
+                    &label,
+                    opener.variant(),
+                    rest.panel,
+                    &frames,
+                ));
+                if before == 0
+                    && let Some(height) = frames[0].viewport
+                {
+                    found.push(format!(
+                        "{label} frame 0: a list opening from no rows is already {height:.2}pt tall"
+                    ));
+                }
+                if frames.last().is_some_and(|f| f.drawn_rows != after) {
+                    found.push(format!(
+                        "{label}: settled with {} rows drawn",
+                        frames[12].drawn_rows
+                    ));
+                }
+            }
+        }
+        assert!(
+            counts.len() >= 3,
+            "{opener:?}: the texts reach only {counts:?} row counts"
+        );
+        browser.update(cx, |_, window, _| window.remove_window());
+    }
+    assert!(
+        found.is_empty(),
+        "{} violation(s):\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+#[test]
+fn the_list_checker_catches_unpainted_glass_a_padded_empty_list_and_a_lagging_plate() {
+    let bar = |top: f32, height: f32| {
+        Some(Bounds::new(
+            gpui::point(px(0.), px(top)),
+            size(px(600.), px(height)),
+        ))
+    };
+    let frames = [
+        ListFrame {
+            panel: 400.0,
+            viewport: Some(287.0),
+            drawn_rows: 0,
+            glass: bar(0.0, 400.0),
+            outline: bar(0.0, 400.0),
+        },
+        ListFrame {
+            panel: 115.0,
+            viewport: None,
+            drawn_rows: 0,
+            glass: bar(0.0, 115.0),
+            outline: bar(0.0, 115.0),
+        },
+        ListFrame {
+            panel: 200.0,
+            viewport: Some(80.0),
+            drawn_rows: 2,
+            glass: bar(0.0, 160.0),
+            outline: bar(0.0, 200.0),
+        },
+    ];
+    let out = list_violations("synthetic", Variant::Hero, 113.0, &frames);
+    assert!(
+        out.iter()
+            .any(|v| v.contains("frame 0") && v.contains("only 0 rows")),
+        "{out:?}"
+    );
+    assert!(
+        out.iter()
+            .any(|v| v.contains("frame 1") && v.contains("at rest")),
+        "{out:?}"
+    );
+    assert!(
+        out.iter()
+            .any(|v| v.contains("frame 2") && v.contains("glass")),
         "{out:?}"
     );
 }

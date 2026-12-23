@@ -13,7 +13,9 @@ use crate::primitives::theme_bridge::hsla;
 use crate::settings::automations::calendar::ALERT_LEADS;
 use crate::settings::rows::Pane;
 
-pub const TAB_CONTAINERS: bool = !cfg!(target_os = "windows");
+pub const TAB_CONTAINERS: bool = ardia_state::platform::PlatformProfile::current()
+    .capabilities
+    .tab_containers();
 pub const ALL_UNREAD_TITLE: &str = "Show Unread Counts";
 pub const DISMISS_NOW: &str = "cal:dismissNow:";
 
@@ -231,7 +233,7 @@ fn patch(update: CalendarPatch) -> Msg {
 }
 
 pub fn is_calendar_tab(tab: &Tab) -> bool {
-    tab.pin.is_some() && crate::live::is_calendar_url(tab.pinned_url.as_deref().unwrap_or(&tab.url))
+    tab.pin.is_some() && crate::live::is_calendar_url(tab.pin_home())
 }
 
 pub fn dismiss_now_entries(

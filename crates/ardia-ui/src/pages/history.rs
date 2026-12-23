@@ -1,3 +1,4 @@
+use crate::primitives::tokens::typography::TextRole;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use ardia_state::{Action, ProfileId, TabId, WindowId};
 use ardia_theme::layout::panel;
 use ardia_theme::tokens::icon_button;
 use gpui::{
-    AnyElement, App, AsyncApp, ClickEvent, Context, ElementId, Entity, FocusHandle, FontWeight,
+    AnyElement, App, AsyncApp, ClickEvent, Context, ElementId, Entity, FocusHandle,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
     Pixels, Point, RenderOnce, ScrollHandle, SharedString, Styled, Task, Window, anchored,
     deferred, div, prelude::*,
@@ -22,21 +23,21 @@ use super::history_model::{
     time_label, toggled_cursor, toggled_row, without_rows,
 };
 use super::links::{OpenAllMode, OpenMode, open_links, open_mode_for, open_url};
-use super::shell::{PAGE_WIDTH, empty_state, page_frame_with, page_header};
+use super::shell::{PAGE_WIDTH, page_frame_with, page_header};
 use crate::host::{ClearBrowsingData, Confirmation, NativeMenuItem, UiHost};
 use crate::keybindings::Dismiss;
 use crate::look::Palette;
 
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, IconButton, MenuRow, PopUp, PushButton, popover, separator,
+    ButtonKind, Checkbox, IconButton, MenuRow, PUSH_HEIGHT, PopUp, PushButton, popover, separator,
 };
-use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
+use crate::primitives::favicon::{render_favicon, resolve_history_favicon};
 use crate::primitives::icons::Icon;
-use crate::primitives::list::{ListRowState, Row, group};
-use crate::primitives::sheets::{dialog_actions, dialog_title, panel_surface};
+use crate::primitives::list::{self, ListRowState, Row, group};
+use crate::primitives::sheets::{dialog_actions, dialog_title};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
-use crate::primitives::tokens::{SheetSize, radius, shadow, space, type_size};
+use crate::primitives::tokens::{SheetSize, space};
 use crate::primitives::virtual_list::{self, Align, VirtualItem, virtual_list};
 use crate::window::chrome::Chrome;
 
@@ -544,62 +545,19 @@ impl RenderOnce for HistoryPage {
             ui: ui.clone(),
             p,
         };
-        let clearing = {
-            let ui = ui.read(cx);
-            ui.clear.is_some().then(|| ui.dialog_focus.clone())
-        };
-        if let Some(focus) = clearing {
-            crate::primitives::sheets::sheet_focus(
-                &ElementId::Name(SharedString::from(format!(
-                    "clear-data-dialog:{}",
-                    self.tab
-                ))),
-                Some(&focus),
-                None,
-                window,
-                cx,
-            );
-        }
         let state = ui.read(cx);
         let selected = state.selection.selected.len();
         let actions = if selected > 0 {
             let clear = ctx.clone();
             let delete = ctx.clone();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::M))
-                .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .text_color(p.text_secondary)
-                        .child(format!("{selected} selected")),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "history-cancel-selection".into())
-                        .child(
-                            PushButton::new("history-cancel-selection", "Cancel", &p).on_click(
-                                move |_, _, cx| {
-                                    clear.ui.update(cx, |ui, cx| {
-                                        let next = cleared(&ui.selection);
-                                        ui.set_selection(next);
-                                        cx.notify();
-                                    })
-                                },
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "history-delete-selection".into())
-                        .child(
-                            PushButton::new("history-delete-selection", "Delete", &p)
-                                .kind(ButtonKind::Primary)
-                                .on_click(move |_, _, cx| delete.delete_selected(false, cx)),
-                        ),
-                )
-                .into_any_element()
+            super::shell::selection_actions(
+                selected,
+                "history-cancel-selection",
+                "history-delete-selection",
+                &p,
+                move |cx| dismiss_selection(&clear, cx),
+                move |cx| delete.delete_selected(false, cx),
+            )
         } else {
             let open = ctx.clone();
             div()
@@ -648,22 +606,25 @@ impl RenderOnce for HistoryPage {
             "History",
             Some(crate::primitives::controls::search_box(
                 &p,
-                None,
+                Some(&search),
                 header_search,
             )),
             Some(actions),
             &p,
         );
         let body = if state.layout.rows.is_empty() {
-            empty_state(
+            list::empty_state(
                 Icon::History,
                 if query.is_empty() {
                     "Your browsing history appears here"
                 } else {
                     "No search results found"
                 },
+                None,
                 &p,
             )
+            .size_full()
+            .into_any_element()
         } else {
             history_list(&ctx, state)
         };
@@ -808,9 +769,8 @@ fn day_header(label: &str, p: &Palette) -> AnyElement {
                 .flex_col()
                 .justify_end()
                 .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .font_weight(FontWeight::SEMIBOLD)
+                    TextRole::SupportingStrong
+                        .apply(div())
                         .text_color(p.text_secondary)
                         .child(SharedString::from(label.to_owned())),
                 ),
@@ -836,14 +796,13 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
     let hover = ctx.clone();
     let hover_url = row.url.clone();
     let label = host_label(&row.url);
-    let shown = match ctx.host.page_favicon(&ctx.profile, &row.url) {
-        Some(image) => Favicon::Image(image),
-        None => resolve_favicon(
-            favicon_of(&row.url, row.favicon.as_deref(), None, &label),
-            ctx.host.as_ref(),
-            &ctx.profile,
-        ),
-    };
+    let shown = resolve_history_favicon(
+        &row.url,
+        row.favicon.as_deref(),
+        &label,
+        ctx.host.as_ref(),
+        &ctx.profile,
+    );
     let state = ListRowState {
         selected,
         hovered: highlighted || hovered,
@@ -893,8 +852,12 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
                     state
                         .grouped(&p, row.first, row.last)
                         .id(("history-row", at))
+                        .debug_selector(move || format!("history-row-{at}"))
                         .size_full()
-                        .px(px(ROW_PAD_X))
+                        .pl(px(ROW_PAD_X))
+                        .pr(px(ardia_theme::tokens::centered_inset(
+                            ROW_HEIGHT, MENU_SLOT,
+                        )))
                         .gap(px(ROW_GAP))
                         .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
@@ -1133,20 +1096,6 @@ fn close_menu(ctx: &Ctx, cx: &mut App) {
     });
 }
 
-fn copy_links(links: &[(String, String)], markdown: bool) -> String {
-    links
-        .iter()
-        .map(|(url, title)| {
-            if markdown {
-                format!("[{}]({url})", title.replace(['[', ']'], ""))
-            } else {
-                url.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn run_menu_item(ctx: &Ctx, menu: &RowMenu, item: &RowMenuItem, cx: &mut App) {
     let urls: Vec<String> = menu.links.iter().map(|(url, _)| url.clone()).collect();
     let first = urls.first().cloned().unwrap_or_default();
@@ -1181,10 +1130,8 @@ fn run_menu_item(ctx: &Ctx, menu: &RowMenu, item: &RowMenuItem, cx: &mut App) {
             cx,
         ),
         RowMenuItem::CopyLink | RowMenuItem::CopyLinkAsMarkdown => {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_links(
-                &menu.links,
-                *item == RowMenuItem::CopyLinkAsMarkdown,
-            )))
+            let markdown = *item == RowMenuItem::CopyLinkAsMarkdown;
+            crate::bookmarks_bar::copy_links(&menu.links, markdown, cx)
         }
         RowMenuItem::MoreFromThisSite => {
             let host = host_label(&first);
@@ -1272,7 +1219,7 @@ fn row_menu(ctx: &Ctx, menu: RowMenu) -> AnyElement {
                     x: at.x + px(MENU_WIDTH - 4.),
                     y: at.y + px(offset),
                 })
-                .snap_to_window_with_margin(px(8.))
+                .snap_to_window_with_margin(px(panel::POPOVER_MARGIN))
                 .child(
                     popover("history-submenu", p.glass, 200., &p)
                         .debug_selector(|| "history-submenu".into())
@@ -1324,7 +1271,7 @@ fn row_menu(ctx: &Ctx, menu: RowMenu) -> AnyElement {
             deferred(
                 anchored()
                     .position(at)
-                    .snap_to_window_with_margin(px(8.))
+                    .snap_to_window_with_margin(px(panel::POPOVER_MARGIN))
                     .child(
                         popover("history-menu", p.glass, MENU_WIDTH, &p)
                             .debug_selector(|| "history-menu".into())
@@ -1347,7 +1294,6 @@ fn clear_dialog(
     let p = ctx.p;
     let busy = dialog.busy;
     let can_clear = !busy && (dialog.history || dialog.site_data);
-    let leave = ctx.clone();
     let keys = ctx.clone();
     let dismiss = ctx.clone();
     let submit = ctx.clone();
@@ -1371,7 +1317,7 @@ fn clear_dialog(
             .into_any_element()
     };
     let range_rows = dialog.range_open.then(|| {
-        div().absolute().top(px(28.)).left_0().child(
+        div().absolute().top(px(PUSH_HEIGHT)).left_0().child(
             popover("clear-range-menu", p.glass, RANGE_MIN_WIDTH + 20., &p)
                 .occlude()
                 .children(ClearRange::ALL.iter().map(|range| {
@@ -1395,31 +1341,11 @@ fn clear_dialog(
                 })),
         )
     });
-    let card = panel_surface(&p, radius::sheet(), shadow::DIALOG)
-        .id("clear-data-dialog")
-        .debug_selector(|| "clear-data-dialog".into())
-        .track_focus(focus)
-        .occlude()
-        .w(px(SheetSize::M.width()))
-        .p(px(space::XXL))
-        .text_color(p.text)
-        .text_size(px(type_size::body()))
-        .flex()
-        .flex_col()
-        .on_action(move |_: &Dismiss, _, cx| close_clear(&dismiss, cx))
-        .on_key_down(
-            move |event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
-                "escape" => {
-                    cx.stop_propagation();
-                    close_clear(&keys, cx);
-                }
-                "enter" => {
-                    cx.stop_propagation();
-                    start_clear(&keys, cx);
-                }
-                _ => {}
-            },
-        )
+    crate::primitives::sheets::Dialog::sheet(clear_dialog_id(&ctx.tab), SheetSize::M, &p)
+        .focus(focus)
+        .selector("clear-data-dialog")
+        .on_dismiss(move |_, cx| close_clear(&dismiss, cx))
+        .on_submit(move |_, cx| start_clear(&keys, cx))
         .child(dialog_title(
             "Clear Browsing Data",
             profile_name.map(|name| SharedString::from(format!("From your {name} profile"))),
@@ -1489,11 +1415,11 @@ fn clear_dialog(
             .mt(px(space::XL)),
         )
         .when(dialog.error, |this| {
-            this.child(
-                crate::primitives::sheets::sheet_note(p.destructive).child(crate::i18n::t(
-                    "Some browsing data could not be cleared. Please try again.",
-                )),
-            )
+            this.child(crate::primitives::sheets::sheet_message(
+                p.destructive,
+                "clear-data-error",
+                crate::i18n::t("Some browsing data could not be cleared. Please try again."),
+            ))
         })
         .child(
             dialog_actions(None, None, Vec::<AnyElement>::new(), &p)
@@ -1508,17 +1434,17 @@ fn clear_dialog(
                             if dialog.error { "Retry" } else { "Clear Data" },
                             &p,
                         )
-                        .kind(ButtonKind::Primary)
+                        .kind(ButtonKind::Destructive)
                         .disabled(!can_clear)
                         .on_click(move |_, _, cx| start_clear(&submit, cx)),
                     ),
                 ),
-        );
-    crate::primitives::sheets::Dialog::layer("clear-data-scrim")
-        .bg(p.scrim)
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| close_clear(&leave, cx))
-        .child(card)
+        )
         .into_any_element()
+}
+
+fn clear_dialog_id(tab: &TabId) -> ElementId {
+    ElementId::Name(SharedString::from(format!("clear-data-dialog:{tab}")))
 }
 
 fn open_range_menu(ctx: &Ctx, cx: &mut App) {

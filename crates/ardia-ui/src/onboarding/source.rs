@@ -1,4 +1,5 @@
 use crate::primitives::controls::flow_buttons;
+use crate::primitives::tokens::typography::TextRole;
 mod picker;
 mod transfer;
 
@@ -10,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use ardia_theme::tokens::{radius, space};
 use gpui::{
-    AnyElement, Context, FontWeight, Image, ImageFormat, IntoElement, ParentElement, SharedString,
-    Styled, div, img, prelude::*,
+    AnyElement, Context, Image, ImageFormat, IntoElement, ParentElement, SharedString, Styled, div,
+    img, prelude::*,
 };
 
 use super::OnboardingWindowView;
@@ -21,11 +22,12 @@ use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::scale::px;
 use crate::sidebar::motion_clock;
 use crate::window::motion::{Curve, Motion};
+use ardia_theme::motion::duration;
 
-pub const LAYOUT_SHIFT: Duration = Duration::from_millis(300);
-pub const SWAP_IN: Duration = Duration::from_millis(300);
-pub const SWAP_OUT: Duration = Duration::from_millis(150);
-pub const IMPORT_FLOW_MS: f32 = 2400.0;
+pub const LAYOUT_SHIFT: Duration = duration::SLOWER;
+pub const SWAP_IN: Duration = duration::SLOWER;
+pub const SWAP_OUT: Duration = duration::BASE;
+pub const IMPORT_FLOW_PERIOD_MS: f32 = 2400.0;
 
 pub const FLOW_ICON: f32 = 88.0;
 pub const FLOW_PATH: f32 = 196.0;
@@ -200,17 +202,21 @@ pub fn macos_only(source: Source) -> bool {
 }
 
 pub fn source_tiles(exists: impl Fn(&str) -> bool, detected: &[String]) -> Vec<SourceTile> {
-    source_tiles_on(cfg!(target_os = "macos"), exists, detected)
+    source_tiles_on(
+        ardia_state::platform::PlatformProfile::current()
+            .capabilities
+            .safari_import_tile(),
+        exists,
+        detected,
+    )
 }
 
 pub fn found_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Found on this Mac"
-    } else if cfg!(windows) {
-        "Found on this PC"
-    } else {
-        "Found on this computer"
-    }
+    found_label_on(crate::platform_copy::PLATFORM)
+}
+
+pub fn found_label_on(platform: crate::platform_copy::Platform) -> &'static str {
+    crate::platform_copy::found_on_this_computer(platform)
 }
 
 pub fn source_tiles_on(
@@ -667,15 +673,17 @@ impl OnboardingWindowView {
             style,
         ));
         let fill = match theme {
-            ardia_theme::IconTheme::Blur { mean, .. } => look
-                .fill
-                .blend(crate::primitives::theme_bridge::hsla(mean).opacity(0.22)),
+            ardia_theme::IconTheme::Blur { mean, .. } => look.fill.blend(
+                crate::primitives::theme_bridge::hsla(mean)
+                    .opacity(ardia_theme::tokens::opacity::TINT_BLEND),
+            ),
             _ => look.fill,
         };
         Some(parts::TileRing {
             ring: look.ring.map(|(color, width)| match theme {
                 ardia_theme::IconTheme::Blur { mean, .. } => (
-                    crate::primitives::theme_bridge::hsla(mean).opacity(0.85),
+                    crate::primitives::theme_bridge::hsla(mean)
+                        .opacity(ardia_theme::tokens::opacity::NEAR_OPAQUE),
                     width,
                 ),
                 _ => (color, width),
@@ -843,10 +851,8 @@ impl OnboardingWindowView {
         ] {
             moving |= m.running(now);
         }
-        let flow_t = motion
-            .flow_started
-            .map(|at| (now.duration_since(at).as_secs_f32() * 1000.0 / IMPORT_FLOW_MS).fract());
-        if moving || flow_t.is_some() {
+        let flow_started = motion.flow_started;
+        if moving {
             window.request_animation_frame();
         }
         let row_y = motion.row_y.value(now);
@@ -922,10 +928,9 @@ impl OnboardingWindowView {
                             self.browser_mark(Some(t), PICK_MARK, &ink)
                         })
                         .child(
-                            div()
+                            TextRole::Caption
+                                .apply(div())
                                 .whitespace_nowrap()
-                                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                                .line_height(px(crate::primitives::tokens::line_height::caption()))
                                 .text_color(ink.subtitle)
                                 .child(SharedString::from(t.name.clone())),
                         )
@@ -963,12 +968,14 @@ impl OnboardingWindowView {
                 .into_any_element()
         });
         let glyph_flow = transfer::path(
-            self.host.as_ref(),
-            &ink,
+            transfer::Flow {
+                host: Arc::clone(&self.host),
+                ink,
+                opacity: path_opacity * reveal,
+                started: flow_started,
+                fade: flow_fade,
+            },
             destination_y,
-            path_opacity * reveal,
-            flow_t,
-            flow_fade,
         );
         let ardia = div()
             .absolute()
@@ -994,9 +1001,8 @@ impl OnboardingWindowView {
                                 .items_center()
                                 .gap(px(space::S))
                                 .child(
-                                    div()
-                                        .text_size(px(crate::primitives::tokens::type_size::body()))
-                                        .font_weight(FontWeight::MEDIUM)
+                                    TextRole::BodyEmphasis
+                                        .apply(div())
                                         .text_color(ink.title)
                                         .child(SharedString::from(title.clone())),
                                 )
@@ -1006,14 +1012,13 @@ impl OnboardingWindowView {
                                 .into_any_element()
                         });
                         let texts = texts.iter().map(|(text, o)| {
-                            div()
+                            TextRole::Supporting
+                                .apply(div())
                                 .absolute()
                                 .top_0()
                                 .left_0()
                                 .right_0()
                                 .opacity(*o)
-                                .text_size(px(crate::primitives::tokens::type_size::small()))
-                                .line_height(px(crate::primitives::tokens::line_height::small()))
                                 .text_center()
                                 .text_color(ink.row_subtitle)
                                 .child(SharedString::from(text.clone()))
@@ -1111,6 +1116,29 @@ impl OnboardingWindowView {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn the_import_flow_runs_alone_and_holds_through_gestures(cx: &mut gpui::TestAppContext) {
+        let host: Arc<dyn crate::host::UiHost> = crate::mock::MockUiHost::fresh();
+        let started = std::cell::OnceCell::new();
+        crate::tests::ambient_frames::an_isolated_loop_moves_alone_and_holds_through_gestures(
+            cx,
+            "transfer.rs",
+            move |_, _| {
+                transfer::path(
+                    transfer::Flow {
+                        host: Arc::clone(&host),
+                        ink: Ink::of(&crate::tests::ambient_frames::look()),
+                        opacity: 1.0,
+                        started: Some(*started.get_or_init(motion_clock::now)),
+                        fade: 1.0,
+                    },
+                    0.0,
+                )
+                .into_any_element()
+            },
+        );
+    }
+
     #[test]
     fn import_icons_use_the_matching_browser_when_no_app_is_installed() {
         for (id, source) in [
@@ -1147,7 +1175,9 @@ mod tests {
             source_tiles(|_| false, &[])
                 .iter()
                 .any(|t| t.source == Source::Safari),
-            cfg!(target_os = "macos")
+            ardia_state::platform::PlatformProfile::current()
+                .capabilities
+                .safari_import_tile()
         );
         let safari = |path: &str| path.contains("Safari.app");
         assert!(

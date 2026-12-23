@@ -31,6 +31,7 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "ui/views/widget/widget_observer.h"
+#include "ui/base/ui_base_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
@@ -97,6 +98,7 @@ class WindowHost : public TabStripModelObserver,
   static bool AnyTabAskingBeforeLeaving();
   static void ResumeClosesAfterLeaveAsk();
   static void CloseBrowserlessWindows();
+  static void HoldStartingProfile(Profile* profile);
   static void ReleaseProfileKeepAlives(const Profile* profile);
   static void ReleaseAllProfileKeepAlives();
   void SetActiveProfile(Profile* profile);
@@ -148,6 +150,7 @@ class WindowHost : public TabStripModelObserver,
                               const TabStripModelChange& change,
                               const TabStripSelectionChange& selection) override;
 
+  ui::ZOrderLevel GetZOrderLevel() const;
   gfx::NativeView GetHostView() const override;
   gfx::Point GetDialogPosition(const gfx::Size& size) override;
   bool ShouldActivateDialog() const override;
@@ -276,6 +279,8 @@ class ACWebContentsDelegate : public BrowserWebContentsDelegate {
                             base::RepeatingClosure hang_monitor_restarter) override;
   void RendererResponsive(content::WebContents* source,
                           content::RenderWidgetHost* render_widget_host) override;
+  content::JavaScriptDialogManager* GetJavaScriptDialogManager(
+      content::WebContents* source) override;
   void CloseContents(content::WebContents* source) override;
   void BeforeUnloadFired(content::WebContents* source,
                          bool proceed,

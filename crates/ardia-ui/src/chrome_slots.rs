@@ -727,7 +727,7 @@ fn tell_safe_mode(on: bool, cx: &mut App) {
 fn latch(cx: &mut App) {
     inspection::reset(cx);
     edit(cx, SlotTable::latch);
-    crate::keybindings::plugins::cancel_pending(cx);
+    crate::keybindings::plugins::cancel_pending(None, cx);
 }
 
 fn unlatch(cx: &mut App) -> bool {
@@ -1036,7 +1036,9 @@ pub fn shown_dock_handles_in(
     .unwrap_or_default()
 }
 
-pub const HIGHLIGHT_OUTLINE: u32 = 0x3a86ff;
+pub fn highlight_outline() -> gpui::Hsla {
+    crate::primitives::theme_bridge::hsla(ardia_theme::tokens::DARK.form_accent)
+}
 
 pub(crate) fn outlined(id: u64, fills: bool, element: AnyElement) -> AnyElement {
     let selector = format!("slot-highlight:{id}");
@@ -1051,7 +1053,7 @@ pub(crate) fn outlined(id: u64, fills: bool, element: AnyElement) -> AnyElement 
                 .absolute()
                 .inset_0()
                 .border_2()
-                .border_color(gpui::rgb(HIGHLIGHT_OUTLINE)),
+                .border_color(highlight_outline()),
         )
         .into_any_element()
 }
@@ -1257,6 +1259,14 @@ impl Portal {
             frame.inner = inner;
         }
         self
+    }
+
+    fn holding(view: AnyView, inner: Option<AnyElement>) -> Self {
+        if inner.is_some() {
+            Portal::new(view.built_with_parent()).inner(inner)
+        } else {
+            Portal::new(view)
+        }
     }
 
     pub fn named(mut self, name: impl Into<SharedString>, element: impl IntoElement) -> Self {
@@ -1507,8 +1517,7 @@ pub fn view_contribution(
         if failed.get() {
             return inner.unwrap_or_else(|| div().into_any_element());
         }
-        Portal::new(view.clone())
-            .inner(inner)
+        Portal::holding(view.clone(), inner)
             .failing(Rc::clone(&failed))
             .into_any_element()
     })

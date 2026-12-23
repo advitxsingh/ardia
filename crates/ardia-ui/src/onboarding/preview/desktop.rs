@@ -1,4 +1,4 @@
-use crate::onboarding::parts::{highlight, shade};
+use crate::onboarding::parts::{drawn_shadows, highlight};
 use crate::primitives::theme_bridge::hsla;
 use ardia_theme::tokens::illustration as art;
 mod surface;
@@ -23,13 +23,13 @@ const DOCK_APPS: [&str; 6] = [
 
 const WIDTH: f32 = 760.0;
 const HEIGHT: f32 = WIDTH / MOCK_ASPECT;
-const DOCK_MOVE: Duration = Duration::from_millis(560);
-const MAGNIFY: Duration = Duration::from_millis(145);
+const DOCK_MOVE: Duration = duration::LONGER;
+const MAGNIFY: Duration = duration::BASE;
 const ICON: f32 = 50.0;
 const DOCK_PAD: f32 = 7.0;
 const LAST_SLOT: f32 = DOCK_APPS.len() as f32;
 const DIVIDER: f32 = 10.0;
-const OPEN: Duration = Duration::from_millis(220);
+const OPEN: Duration = duration::MEDIUM;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Destination {
@@ -143,8 +143,7 @@ impl Desktop {
         if self.zoom.value(now) == 0.0 {
             self.pointer.snap(x);
         } else if self.pointer.target() != x {
-            self.pointer
-                .go(x, Duration::from_millis(70), Curve::EaseOut, now);
+            self.pointer.go(x, duration::MICRO, Curve::EaseOut, now);
         }
         aim(&mut self.zoom, true, MAGNIFY, false, now);
     }
@@ -399,7 +398,7 @@ impl OnboardingWindowView {
         cx: &Context<Self>,
     ) -> Frame {
         let extras = &self.flow.extras;
-        let system = self.system;
+        let system = self.system();
         let links = if system.is_default || extras.set_default.unwrap_or(true) {
             Destination::Ardia
         } else if !self.flow.redo && extras.trial.unwrap_or(false) {
@@ -496,8 +495,8 @@ impl OnboardingWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let editable = self.system.dock_available
-            && !self.system.in_dock
+        let editable = self.system().dock_available
+            && !self.system().in_dock
             && self.demo_interactive(frame)
             && scale > 0.0;
         let dock = DockLayout::new(frame);
@@ -543,7 +542,7 @@ impl OnboardingWindowView {
                     .bg(hsla(art::DOCK_FILL))
                     .border(px(1.))
                     .border_color(highlight(96. / 255.))
-                    .shadow(vec![shadow(shade(53. / 255.), 5., 16.)]),
+                    .shadow(drawn_shadows(&art::DOCK_SHADOW, false, 1.)),
             )
             .child(app(dock.icon(DOCK_PAD), FINDER))
             .children(DOCK_APPS.into_iter().enumerate().map(|(index, path)| {
@@ -624,22 +623,33 @@ mod tests {
         login: false,
     };
 
-    #[cfg(target_os = "macos")]
     #[gpui::test]
     fn desktop_buttons_follow_tab_order_and_activate_on_key_up(cx: &mut gpui::TestAppContext) {
         use crate::onboarding::Step;
 
-        cx.update(crate::bind_global_keybindings);
+        cx.update(|cx| {
+            crate::platform::set(ardia_state::platform::Platform::Mac, cx);
+            crate::bind_global_keybindings(cx);
+        });
         let host = crate::mock::MockUiHost::fresh();
         let handle = cx.add_window(|window, cx| {
             cx.set_reduce_motion(true);
             let mut view = OnboardingWindowView::open(host, true, window, cx);
-            view.system.in_dock = true;
             view.flow.go_to(Step::Home, 0);
             view
         });
         let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
         visual.simulate_resize(gpui::size(gpui::px(1360.), gpui::px(860.)));
+        visual.run_until_parked();
+        handle
+            .update(&mut visual, |view, _, cx| {
+                view.probed_system = Some(crate::host::OnboardingSystem {
+                    in_dock: true,
+                    ..view.system()
+                });
+                cx.notify();
+            })
+            .unwrap();
         visual.run_until_parked();
         assert!(visual.debug_bounds("onboarding-preview-launch").is_some());
         assert!(visual.debug_bounds("onboarding-replay-login").is_some());

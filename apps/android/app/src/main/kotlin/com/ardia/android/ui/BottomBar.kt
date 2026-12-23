@@ -130,8 +130,6 @@ data class PageBarModel(
     val isPrivate: Boolean,
     val insecure: Boolean,
     val tabCount: Int,
-    val canGoBack: Boolean,
-    val canGoForward: Boolean,
     val progress: Float,
     val loading: Boolean,
 )
@@ -147,8 +145,6 @@ fun PageBar(
     onCloseTab: () -> Unit,
     onAddress: () -> Unit,
     onMenu: () -> Unit,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
     onStep: (Int) -> Unit,
     onSwipeUp: () -> Unit,
     pager: TabSwipeController? = null,
@@ -277,10 +273,12 @@ fun PageBar(
                 BarIconButton(ArdiaSymbols.ellipsis, "Page Menu", onMenu, size = Bar.fieldIcon, modifier = Modifier.rotate(90f), width = 40.dp)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BarIconButton(ArdiaSymbols.chevronLeft, "Back", onBack, enabled = model.canGoBack, width = if (model.canGoForward) 40.dp else Bar.touchTarget)
-            if (model.canGoForward) BarIconButton(ArdiaSymbols.chevronRight, "Forward", onForward, width = 40.dp)
-        }
+        BarIconButton(
+            ArdiaSymbols.plus,
+            if (model.isPrivate) "New Incognito Tab" else "New Tab",
+            onNewTab,
+            modifier = LocalBarLook.current.plusTint?.let { Modifier.background(it, CircleShape) } ?: Modifier,
+        )
     }
 }
 
@@ -290,7 +288,7 @@ fun AddressGlyph(model: PageBarModel, size: androidx.compose.ui.unit.Dp = Bar.fi
     when {
         model.isPrivate -> Symbol(ArdiaSymbols.eyes, size = size + 4.dp, tint = scheme.onSurfaceVariant)
         model.insecure -> Symbol(ArdiaSymbols.lockOpenFill, size = size, tint = scheme.error)
-        model.pageUrl != null -> Favicon(model.iconUrl, model.pageUrl, size)
+        model.pageUrl != null -> Favicon(model.iconUrl, model.pageUrl, size, isPrivate = model.isPrivate)
         else -> Symbol(ArdiaSymbols.magnifyingglass, tint = scheme.onSurfaceVariant)
     }
 }
@@ -411,6 +409,7 @@ fun DeckBar(
     onIncognito: () -> Unit,
     onCloseIncognito: () -> Unit,
     onNewTab: () -> Unit,
+    onNewRegularTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onReopen: () -> Unit,
     onCloseAll: () -> Unit,
@@ -467,7 +466,8 @@ fun DeckBar(
                     cursorBrush = SolidColor(scheme.secondary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { }),
-                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search Tabs" },
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = fieldLabel("Search Tabs"),
                 )
             }
             if (query.isNotEmpty()) BarIconButton(ArdiaSymbols.xmark, "Clear Text", { onQuery("") }, width = 40.dp)
@@ -494,7 +494,7 @@ fun DeckBar(
                 containerColor = plusMenuFill(),
             ) {
                 if (incognito) {
-                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewTab() })
+                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewRegularTab() })
                 } else {
                     menuItem(text = { Text("New Incognito Tab") }, leadingIcon = { Symbol(ArdiaSymbols.eyes) }, onClick = { plusMenu = false; onNewIncognitoTab() })
                 }

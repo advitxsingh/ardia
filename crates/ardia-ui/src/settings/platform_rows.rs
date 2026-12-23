@@ -1,49 +1,46 @@
-use ardia_state::shortcuts::{Platform, key_text};
+use ardia_state::platform::{Platform, PlatformProfile};
+use ardia_state::shortcuts::key_text;
 
 use super::rows::{Options, When};
 
-pub const APP_ICON_PLACES: &str = if cfg!(target_os = "macos") {
-    "Shown in the Dock and the app switcher."
-} else {
-    "Shown on Ardia's windows, in the taskbar and the app switcher."
-};
+pub const APP_ICON_PLACES: &str = crate::platform_copy::APP_ICON_PLACES;
 
-pub const AUTO_UPDATE_TITLE: &str = if cfg!(target_os = "linux") {
-    "Download updates automatically"
-} else {
-    "Install updates automatically"
-};
-pub(super) const AUTO_UPDATE_EXPLAINS: &str = if cfg!(target_os = "linux") {
-    "Downloads updates in the background where Ardia can install them itself."
-} else {
-    "Installs updates on the next restart."
-};
+pub const AUTO_UPDATE_TITLE: &str = crate::platform_copy::AUTO_UPDATE_TITLE;
+pub(super) const AUTO_UPDATE_EXPLAINS: &str = crate::platform_copy::AUTO_UPDATE_EXPLAINS;
 
-pub(super) const MAC_ONLY: When = if cfg!(target_os = "macos") {
+pub(super) const MAC_ONLY: When = if PlatformProfile::current().platform.is_mac() {
     When::Always
 } else {
     When::Unavailable
 };
 
-pub(super) const ADDRESS_BAR_ACTION: Options = if cfg!(target_os = "macos") {
-    &[
-        ("copyLink", "Copy Link"),
-        ("bookmark", "Bookmark"),
-        ("share", "Share"),
-        ("findOnPage", "Find on Page"),
-    ]
-} else {
-    &[
-        ("copyLink", "Copy Link"),
-        ("bookmark", "Bookmark"),
-        ("findOnPage", "Find on Page"),
-    ]
-};
+pub(super) const fn address_bar_action_for(platform: Platform) -> Options {
+    if PlatformProfile::for_os(platform)
+        .capabilities
+        .address_bar_share()
+    {
+        &[
+            ("copyLink", "Copy Link"),
+            ("bookmark", "Bookmark"),
+            ("share", "Share"),
+            ("findOnPage", "Find on Page"),
+        ]
+    } else {
+        &[
+            ("copyLink", "Copy Link"),
+            ("bookmark", "Bookmark"),
+            ("findOnPage", "Find on Page"),
+        ]
+    }
+}
+
+pub(super) const ADDRESS_BAR_ACTION: Options = address_bar_action_for(Platform::current());
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InputCapabilities {
+pub struct DesktopCapabilities {
     pub global_shortcut: bool,
     pub haptics: bool,
+    pub keep_on_top: bool,
 }
 
 pub fn keys_for(text: &str, platform: Platform) -> String {
@@ -59,4 +56,24 @@ pub fn keys_for(text: &str, platform: Platform) -> String {
 
 pub fn shown_keys(text: &str) -> gpui::SharedString {
     keys_for(crate::i18n::tr(text), Platform::current()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ardia_state::commands::Command;
+
+    #[test]
+    fn the_address_bar_offers_share_only_where_the_command_runs() {
+        for platform in Platform::ALL {
+            let offered = address_bar_action_for(platform)
+                .iter()
+                .any(|(value, _)| *value == "share");
+            assert!(
+                !offered || Command::Share.refusal_on(platform).is_none(),
+                "{platform:?}"
+            );
+        }
+        assert!(Command::Share.refusal_on(Platform::Linux).is_some());
+    }
 }

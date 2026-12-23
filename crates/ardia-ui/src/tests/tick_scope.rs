@@ -333,6 +333,7 @@ fn download_tick(i: usize) -> Action {
             filename: "big.zip".into(),
             path: "/tmp/big.zip".into(),
             state: ardia_state::downloads::DownloadState::Downloading,
+            failure_reason: None,
             paused: false,
             dangerous: None,
             received: 1_000_000.0 * (i as f64 + 1.0),
@@ -344,6 +345,7 @@ fn download_tick(i: usize) -> Action {
             staging: None,
             start_time: None,
             file: None,
+            tab: None,
             extra: Default::default(),
         }),
     }
@@ -498,7 +500,7 @@ fn download_progress_and_history_visits_rebuild_no_sidebar_rows(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_window_notify_sharing_an_update_with_a_library_change_still_rebuilds_rows(
+fn a_window_notify_sharing_an_update_with_a_library_change_redraws_panes_and_keeps_rows(
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
@@ -510,6 +512,9 @@ fn a_window_notify_sharing_an_update_with_a_library_change_still_rebuilds_rows(
         .ok()
         .and_then(|seen| seen.first().cloned())
         .expect("a recorded change");
+    let panes =
+        |cx: &mut TestAppContext| browser.update(cx, |view, _, cx| view.pane_render_counts(cx));
+    let drawn = panes(cx);
     let before = crate::sidebar::tab_row::rows_built();
     browser.update(cx, |view, window, cx| {
         view.on_store_change(change, window, cx);
@@ -517,8 +522,13 @@ fn a_window_notify_sharing_an_update_with_a_library_change_still_rebuilds_rows(
     });
     cx.run_until_parked();
     assert!(
-        crate::sidebar::tab_row::rows_built() > before,
-        "a window notify in the same update as a library change still invalidates the rows"
+        panes(cx)[0].0 > drawn[0].0,
+        "a window notify redraws the sidebar pane"
+    );
+    assert_eq!(
+        crate::sidebar::tab_row::rows_built(),
+        before,
+        "rows whose props and deps are unchanged stay cached through a window notify"
     );
 }
 

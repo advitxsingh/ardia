@@ -1,3 +1,5 @@
+use ardia_state::duplicate_tabs::{PageKey, same_page_key};
+
 use super::*;
 
 impl AppCoordinator {
@@ -23,7 +25,7 @@ impl AppCoordinator {
         if usable.is_empty() {
             return Vec::new();
         }
-        let Some(window) = self.import_window(profile) else {
+        let Some(window) = self.window_for_tabs(profile, usable.len()) else {
             return Vec::new();
         };
         self.insert_import_tabs(
@@ -46,9 +48,8 @@ impl AppCoordinator {
         pinned_group: bool,
     ) -> Vec<(usize, &'a IncomingTab, bool)> {
         let state = self.store.snapshot();
-        let page = |url: &str| url.split('#').next().unwrap_or(url).to_owned();
-        let mut pinned: HashSet<String> = HashSet::new();
-        let mut open: HashSet<String> = HashSet::new();
+        let mut pinned: HashSet<PageKey<'_>> = HashSet::new();
+        let mut open: HashSet<PageKey<'_>> = HashSet::new();
         let pinned_groups: HashSet<&ardia_state::TabId> = state
             .groups
             .values()
@@ -57,9 +58,9 @@ impl AppCoordinator {
             .collect();
         for tab in state.tabs.values().filter(|t| &t.profile_id == profile) {
             if tab.pin.is_some() || pinned_groups.contains(&tab.id) {
-                pinned.insert(page(&tab.url));
+                pinned.insert(same_page_key(&tab.url));
             } else {
-                open.insert(page(&tab.url));
+                open.insert(same_page_key(&tab.url));
             }
         }
         let mut usable = Vec::new();
@@ -82,7 +83,7 @@ impl AppCoordinator {
                     } else {
                         &mut open
                     };
-                    if seen.insert(page(&tab.url)) {
+                    if seen.insert(same_page_key(&tab.url)) {
                         usable.push((index, tab, false));
                     }
                 }
@@ -93,11 +94,14 @@ impl AppCoordinator {
             } else {
                 &mut open
             };
-            if unit.iter().all(|(_, t)| seen.contains(&page(&t.url))) {
+            if unit
+                .iter()
+                .all(|(_, t)| seen.contains(&same_page_key(&t.url)))
+            {
                 continue;
             }
             for (_, tab) in &unit {
-                seen.insert(page(&tab.url));
+                seen.insert(same_page_key(&tab.url));
             }
             usable.extend(unit.into_iter().map(|(index, tab)| (index, tab, true)));
         }
@@ -135,7 +139,8 @@ impl AppCoordinator {
             })
         })
         .flatten();
-        let mut made = Vec::with_capacity(usable.len());
+        let wanted = usable.len();
+        let mut made = Vec::with_capacity(wanted);
         let result = self.store.dispatch_batch_with(|tx| {
             let mut loose = Vec::new();
             let mut panes: Vec<(String, Vec<ardia_state::TabId>)> = Vec::new();
@@ -210,12 +215,41 @@ impl AppCoordinator {
                     }
                 }
             }
+            #[cfg(test)]
+            self.refuse_batch_when_asked()?;
             finish(tx, &made)
         });
         if let Err(error) = result {
-            log::debug!("import batch failed: {error}");
-            return Vec::new();
+            log::warn!("import batch failed: {error}");
+            made.clear();
         }
+        self.count_lost_tabs(wanted - made.len());
         made
+    }
+
+    pub(crate) fn window_for_tabs(
+        &self,
+        profile: &ProfileId,
+        tabs: usize,
+    ) -> Option<ardia_state::WindowId> {
+        let window = self.import_window(profile);
+        if window.is_none() {
+            self.count_lost_tabs(tabs);
+        }
+        window
+    }
+
+    pub(super) fn count_lost_tabs(&self, lost: usize) {
+        self.bridge.lock().import_tabs_lost += lost;
+    }
+
+    #[cfg(test)]
+    fn refuse_batch_when_asked(&self) -> Result<(), ardia_state::ActionError> {
+        let mut bridge = self.bridge.lock();
+        if bridge.import_batches_refused == 0 {
+            return Ok(());
+        }
+        bridge.import_batches_refused -= 1;
+        Err(ardia_state::ActionError::Invalid("refused by a test"))
     }
 }

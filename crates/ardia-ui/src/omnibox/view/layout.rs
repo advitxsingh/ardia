@@ -11,22 +11,44 @@ pub(super) fn snap(c: &Chrome, height: f32) -> f32 {
     crate::scale::snap_to_device(height, device_scale(c))
 }
 
-fn border_width(c: &Chrome) -> f32 {
-    snap(c, HAIRLINE).max(1.0 / device_scale(c))
+pub(super) fn panel_inset(c: &Chrome, hero: bool) -> f32 {
+    let border = snap(c, HAIRLINE).max(1.0 / device_scale(c));
+    if hero {
+        border + snap(c, HERO_INSET)
+    } else if c.p.glass {
+        0.0
+    } else {
+        border
+    }
+}
+
+pub(super) fn fitted_field_row(c: &Chrome, variant: Variant) -> f32 {
+    let field = field_row_height(variant, c.state.settings.compact_toolbar);
+    if !variant.hero() {
+        return field;
+    }
+    let room = snap(c, c.layout.height) - snap(c, c.layout.page().y);
+    let reserved =
+        2.0 * panel_inset(c, true) + snap(c, footer_height(true)) + list_height(c, variant, 1);
+    (room - reserved).clamp(DROPDOWN_ROW, field)
 }
 
 pub fn field_height(c: &Chrome, variant: Variant) -> f32 {
-    let field = field_row_height(variant, c.state.settings.compact_toolbar);
-    2.0 * border_width(c) + snap(c, field)
+    2.0 * panel_inset(c, variant.hero()) + snap(c, fitted_field_row(c, variant))
 }
 
-pub fn list_room(c: &Chrome, variant: Variant) -> f32 {
+pub fn list_room(c: &Chrome, variant: Variant, compact_at_start: bool) -> f32 {
     let top = snap(c, panel_frame(c, variant, true).top);
-    (snap(c, c.layout.height) - top - panel_height(c, variant, 0.0)).max(0.0)
+    let fixed_height = if compact_at_start {
+        field_height(c, variant)
+    } else {
+        panel_height(c, variant, 0.0)
+    };
+    (snap(c, c.layout.height) - top - fixed_height).max(0.0)
 }
 
 pub(super) fn fit_toolbar(c: &Chrome, mut frame: Frame, reach: f32) -> Frame {
-    let minimum = 3. * pill_height::BAR + 4. * COMPACT_PAD + 2. * border_width(c);
+    let minimum = 3. * pill_height::BAR + 4. * COMPACT_PAD + 2. * panel_inset(c, false);
     if reach < minimum + 2. * WINDOW_MARGIN {
         let page = c.layout.page();
         let rightmost = c.layout.width - WINDOW_MARGIN - minimum;
@@ -52,11 +74,10 @@ pub(super) struct Footer {
 }
 
 pub(super) fn footer(c: &Chrome, hero: bool, width: f32, panel: Option<&CommandPanel>) -> Footer {
-    let inset = if hero { snap(c, HERO_INSET) } else { 0. };
     Footer {
         look: c.look.clone(),
         emit: c.emit.clone(),
-        width: snap(c, width) - 2. * (border_width(c) + inset),
+        width: snap(c, width) - 2. * panel_inset(c, hero),
         hero,
         label: destination_label(panel.and_then(CommandPanel::chosen)).into(),
         enabled: panel.map_or(!hero, CommandPanel::go_enabled),

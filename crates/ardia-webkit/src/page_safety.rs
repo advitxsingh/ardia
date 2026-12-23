@@ -1,9 +1,13 @@
 use std::collections::{HashSet, VecDeque};
 
-use ardia_import_readers::{beneath::Folder, opened_file};
+use ardia_fs::{beneath::Folder, opened_file};
 use objc2::Message as _;
+use objc2_foundation::{NSHTTPURLResponse, NSURLResponse};
 use std::path::PathBuf;
 use std::sync::{Mutex as SafetyMutex, OnceLock as SafetyOnce};
+
+#[path = "page_safety/examined.rs"]
+mod examined;
 
 use crate::page_events::PageEvent;
 use crate::page_text::{self as text, Interstitial};
@@ -315,7 +319,7 @@ struct Safety {
     pending_hsts: Option<(String, String)>,
     history_generation: u64,
     strict_url: Option<String>,
-    strict_loading: bool,
+    pending_block_pages: PendingBlockPages<Retained<WKNavigation>>,
 }
 
 type ExternalGrant = (String, String, String);
@@ -541,22 +545,22 @@ fn answer_parked_challenges() {
     }
 }
 
-fn check_challenge_off_main(
+fn check_challenge_off_main<T: Send + 'static>(
     answer: ChallengeAnswer,
     trust: HeldTrust,
-    evaluate: impl FnOnce(&HeldTrust) -> Vec<String> + Send + 'static,
-    allows: impl FnOnce(&[String]) -> bool + Send + 'static,
+    examine: impl FnOnce(&HeldTrust) -> T + Send + 'static,
+    allows: impl FnOnce(&T) -> bool + Send + 'static,
     spawn: impl FnOnce(MainJob) -> std::io::Result<()>,
     post: impl FnOnce(MainJob) + Send + 'static,
 ) {
     let id = park_challenge(answer);
     let work: MainJob = Box::new(move || {
-        let errors = evaluate(&trust);
+        let examined = examine(&trust);
         post(Box::new(move || {
             let Some(answer) = take_challenge(id) else {
                 return;
             };
-            if allows(&errors) {
+            if allows(&examined) {
                 answer.give(Some(trust));
             } else {
                 answer.give(None);
@@ -1280,31 +1284,6 @@ fn app_for(url: &NSURL) -> Option<(String, String)> {
     }
 }
 
-fn icon_data_url(app_path: &str) -> Option<String> {
-    unsafe {
-        let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
-        let icon: Retained<AnyObject> = msg_send![&*workspace, iconForFile: &*ns(app_path)];
-        let _: () = msg_send![&*icon, setSize: NSSize::new(64.0, 64.0)];
-        let tiff: Option<Retained<AnyObject>> = msg_send![&*icon, TIFFRepresentation];
-        let rep: Option<Retained<AnyObject>> =
-            msg_send![objc2::class!(NSBitmapImageRep), imageRepWithData: &*tiff?];
-        let empty: Retained<AnyObject> = msg_send![objc2::class!(NSDictionary), dictionary];
-        let png: Option<Retained<AnyObject>> =
-            msg_send![&*rep?, representationUsingType: 4usize, properties: &*empty];
-        let png = png?;
-        let bytes: *const c_void = msg_send![&*png, bytes];
-        let bytes = bytes.cast::<u8>();
-        let length: usize = msg_send![&*png, length];
-        if bytes.is_null() {
-            return None;
-        }
-        use base64::Engine as _;
-        let encoded = base64::engine::general_purpose::STANDARD
-            .encode(std::slice::from_raw_parts(bytes, length));
-        Some(format!("data:image/png;base64,{encoded}"))
-    }
-}
-
 fn open_external(url: &str, from: Option<TabId>) {
     if background() {
         log::info!("[webkit] external URL (background mode, not opened)");
@@ -1369,7 +1348,6 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
             },
         );
     }
-    let icon = app.as_ref().and_then(|(_, path)| icon_data_url(path));
     let request = text::external_app_request(&text::ExternalApp {
         id: &id,
         url: text_url,
@@ -1377,7 +1355,6 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
         origin: origin.as_deref(),
         app: app.as_ref().map(|(n, _)| n.as_str()),
         app_path: app.as_ref().map(|(_, p)| p.as_str()),
-        icon: icon.as_deref(),
         rememberable: rememberable.is_some(),
     });
     delegate.emit(WebKitEvent::Page(PageEvent::ExternalApp(request)));
@@ -1537,7 +1514,7 @@ fn show_error_page(
     domain: &str,
     code: i64,
     failing: &str,
-) {
+) -> Option<Retained<WKNavigation>> {
     let host = url::Url::parse(failing)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
@@ -1558,10 +1535,10 @@ fn show_error_page(
         s.error_title = page.title.clone();
     });
     let base = NSURL::URLWithString(&ns(failing));
-    unsafe {
-        let _: Option<Retained<AnyObject>> =
-            msg_send![web, loadHTMLString: &*ns(&page.html), baseURL: base.as_deref()];
-    }
+    let shown: Option<Retained<WKNavigation>> =
+        unsafe { msg_send![web, loadHTMLString: &*ns(&page.html), baseURL: base.as_deref()] };
+    note_sent(delegate, shown.clone());
+    shown
 }
 
 fn error_parts(error: &NSError) -> (String, i64, Option<String>) {
@@ -1597,7 +1574,7 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
-        if !unsafe { web.isLoading() } {
+        if !still_loading(web) {
             reveal_initial_page(web);
         }
         delegate.queue_navigation();
@@ -1743,10 +1720,9 @@ fn present_interstitial(
         s.showing_error = true;
     });
     let base = NSURL::URLWithString(&ns(url));
-    unsafe {
-        let _: Option<Retained<AnyObject>> =
-            msg_send![web, loadHTMLString: &*ns(&html), baseURL: base.as_deref()];
-    }
+    let shown: Option<Retained<WKNavigation>> =
+        unsafe { msg_send![web, loadHTMLString: &*ns(&html), baseURL: base.as_deref()] };
+    note_sent(delegate, shown);
     emit_security(delegate);
     delegate.queue_navigation();
 }
@@ -1758,14 +1734,7 @@ fn strict_decision(
     url: &str,
     exempt: bool,
 ) -> bool {
-    let passing = with_safety(delegate, |s| {
-        let passing = s.strict_loading && s.strict_url.as_deref() == Some(url);
-        if passing {
-            s.strict_loading = false;
-        }
-        passing
-    });
-    if passing || exempt {
+    if block_page_loading(delegate, action, url) || exempt {
         return true;
     }
     let source = unsafe { action.sourceFrame() };
@@ -1816,8 +1785,6 @@ fn strict_decision(
 fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     let token = new_token(delegate);
     with_safety(delegate, |s| {
-        s.strict_url = Some(url.to_owned());
-        s.strict_loading = true;
         s.interstitial = None;
         s.error_title = "Page blocked".into();
         s.error_url = Some(url.to_owned());
@@ -1825,20 +1792,15 @@ fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     });
     let html = text::strict_block_page(url, &token);
     let base = NSURL::URLWithString(&ns(url));
-    unsafe {
-        let _: Option<Retained<AnyObject>> =
-            msg_send![web, loadHTMLString: &*ns(&html), baseURL: base.as_deref()];
-    }
+    let shown: Option<Retained<WKNavigation>> =
+        unsafe { msg_send![web, loadHTMLString: &*ns(&html), baseURL: base.as_deref()] };
+    note_sent(delegate, shown.clone());
+    note_block_page(delegate, shown, url, BlockPage::Strict);
     crate::telemetry::note_webkit_count("blockerStrictBlocked");
     delegate.queue_navigation();
 }
 
-fn page_action(
-    delegate: &PageDelegate,
-    web: &WKWebView,
-    action: &WKNavigationAction,
-    url: &str,
-) -> bool {
+fn page_action(delegate: &PageDelegate, action: &WKNavigationAction, url: &str) -> bool {
     if !url.starts_with(&format!("{}:", text::PAGE_ACTION_SCHEME)) {
         return false;
     }
@@ -1853,54 +1815,49 @@ fn page_action(
         return true;
     }
     match name.as_str() {
-        "reload" => {
-            reload_error(delegate, web);
-        }
-        "back" => leave_interstitial(delegate, web),
-        "proceed" => proceed_through_interstitial(delegate, web),
+        "reload" => queue_delegate_step(delegate, Step::Reload { from_origin: false }),
+        "back" => queue_delegate_step(delegate, Step::LeaveError),
+        "proceed" => queue_delegate_step(delegate, Step::ProceedThroughError),
         _ => {}
     }
     true
 }
 
-fn reload_error(delegate: &PageDelegate, web: &WKWebView) -> bool {
-    let target = with_safety(delegate, |s| {
-        s.showing_error.then(|| s.error_url.clone()).flatten()
-    });
-    let Some(target) = target else {
-        return false;
-    };
-    with_safety(delegate, |s| s.showing_error = false);
-    start_loading(web, &target);
-    true
+fn error_reload_waiting(delegate: &PageDelegate) -> bool {
+    with_safety(delegate, |s| s.showing_error && s.error_url.is_some())
 }
 
-fn leave_interstitial(delegate: &PageDelegate, web: &WKWebView) {
-    if unsafe { web.canGoBack() } {
-        unsafe { web.goBack() };
-        return;
-    }
+fn take_error_reload(delegate: &PageDelegate) -> Option<String> {
+    with_safety(delegate, |s| {
+        let target = s.showing_error.then(|| s.error_url.clone()).flatten();
+        if target.is_some() {
+            s.showing_error = false;
+        }
+        target
+    })
+}
+
+fn leave_error(delegate: &PageDelegate) {
     with_safety(delegate, |s| {
         s.interstitial = None;
         s.showing_error = false;
     });
-    start_loading(web, "about:blank");
 }
 
-fn proceed_through_interstitial(delegate: &PageDelegate, web: &WKWebView) {
-    let Some(blocked) = with_safety(delegate, |s| s.interstitial.clone()) else {
-        return;
-    };
-    let Some(print) = blocked.fingerprint.clone().filter(|_| blocked.overridable) else {
-        return;
-    };
+fn take_proceed(delegate: &PageDelegate) -> Option<String> {
+    let blocked = with_safety(delegate, |s| {
+        s.interstitial.clone().filter(|blocked| {
+            proceed_still_warning(s.showing_error, s.error_url.as_deref(), &blocked.url)
+        })
+    })?;
+    let print = blocked
+        .fingerprint
+        .clone()
+        .filter(|_| blocked.overridable)?;
     let (store, private) = store_key(delegate);
     certs::allow(&store, private, &blocked.host, &print, &blocked.errors);
-    with_safety(delegate, |s| {
-        s.interstitial = None;
-        s.showing_error = false;
-    });
-    start_loading(web, &blocked.url);
+    leave_error(delegate);
+    Some(blocked.url)
 }
 
 fn adjust_snapshot(delegate: &PageDelegate, nav: &mut WebKitNavigation) {
@@ -1937,39 +1894,14 @@ fn committed(delegate: &PageDelegate, web: &WKWebView) {
     schedule_history_save(delegate);
 }
 
-fn note_response(delegate: &PageDelegate, response: &AnyObject, main: bool) {
-    if !main {
-        return;
+fn response_hsts(response: &NSHTTPURLResponse) -> Option<(String, String)> {
+    let url = response.URL()?;
+    if !url.scheme()?.to_string().eq_ignore_ascii_case("https") {
+        return None;
     }
-    with_safety(delegate, |s| s.pending_hsts = None);
-    unsafe {
-        let http: bool = msg_send![response, isKindOfClass: objc2::class!(NSHTTPURLResponse)];
-        if !http {
-            return;
-        }
-        let url: Option<Retained<NSURL>> = msg_send![response, URL];
-        let Some(url) = url else {
-            return;
-        };
-        if url
-            .scheme()
-            .map(|s| s.to_string().to_lowercase())
-            .as_deref()
-            != Some("https")
-        {
-            return;
-        }
-        let Some(host) = url.host().map(|h| h.to_string()) else {
-            return;
-        };
-        let header: Option<Retained<NSString>> =
-            msg_send![response, valueForHTTPHeaderField: &*ns("Strict-Transport-Security")];
-        if let Some(header) = header {
-            with_safety(delegate, |s| {
-                s.pending_hsts = Some((host, header.to_string()))
-            });
-        }
-    }
+    let host = url.host()?;
+    let header = response.valueForHTTPHeaderField(&ns("Strict-Transport-Security"))?;
+    Some((host.to_string(), header.to_string()))
 }
 
 #[repr(C)]
@@ -2165,14 +2097,15 @@ fn answer_challenge(
         store,
         private,
         host,
-        print,
     } = check;
     let carried = crate::counted::carried();
     check_challenge_off_main(
         answer,
         trust,
-        |trust| security::evaluate(trust.address()),
-        move |errors| !errors.is_empty() && certs::allows(&store, private, &host, &print, errors),
+        |trust| examined::Examined::of(trust.address()),
+        move |examined| {
+            examined.allowed(|print, errors| certs::allows(&store, private, &host, print, errors))
+        },
         |work| {
             std::thread::Builder::new()
                 .name("ardia-webkit-trust".into())
@@ -2191,7 +2124,6 @@ struct ExceptionCheck {
     store: String,
     private: bool,
     host: String,
-    print: String,
 }
 
 unsafe fn exception_check(
@@ -2213,7 +2145,6 @@ unsafe fn exception_check(
         let host: Retained<NSString> = msg_send![&*space, host];
         let host = host.to_string();
         let (store, private) = store_key(delegate);
-        let print = security::fingerprint(trust as usize)?;
         if !certs::has_exception(&store, private, &host) {
             return None;
         }
@@ -2222,7 +2153,6 @@ unsafe fn exception_check(
             store,
             private,
             host,
-            print,
         })
     }
 }
@@ -2234,22 +2164,29 @@ fn adopt_download(delegate: &PageDelegate, web: &WKWebView, download: &AnyObject
     downloads::adopt(download, &profile, private, web);
 }
 
-fn response_policy(response: &AnyObject, main: bool, can_show: bool) -> isize {
-    let disposition: Option<String> = unsafe {
-        let http: bool = msg_send![response, isKindOfClass: objc2::class!(NSHTTPURLResponse)];
-        if http {
-            let value: Option<Retained<NSString>> =
-                msg_send![response, valueForHTTPHeaderField: &*ns("Content-Disposition")];
-            value.map(|v| v.to_string())
-        } else {
-            None
-        }
-    };
-    let attachment = text::content_disposition_attachment(disposition.as_deref());
-    if !can_show || (attachment && main) {
-        2
+fn response_policy(
+    navigation: &AnyObject,
+    set_pending_hsts: impl FnOnce(Option<(String, String)>),
+) -> WKNavigationResponsePolicy {
+    let main: bool = unsafe { msg_send![navigation, isForMainFrame] };
+    let inner: Option<Retained<NSURLResponse>> = unsafe { msg_send![navigation, response] };
+    let http = inner
+        .as_deref()
+        .and_then(|response| response.downcast_ref::<NSHTTPURLResponse>());
+    if main {
+        set_pending_hsts(http.and_then(response_hsts));
+    }
+    if inner.is_none() {
+        return WKNavigationResponsePolicy::Cancel;
+    }
+    let can_show: bool = unsafe { msg_send![navigation, canShowMIMEType] };
+    let disposition = http
+        .and_then(|response| response.valueForHTTPHeaderField(&ns("Content-Disposition")))
+        .map(|value| value.to_string());
+    if !can_show || (main && text::content_disposition_attachment(disposition.as_deref())) {
+        WKNavigationResponsePolicy::Download
     } else {
-        1
+        WKNavigationResponsePolicy::Allow
     }
 }
 
@@ -3011,40 +2948,41 @@ fn saved_history(folder: &std::path::Path, tab: &TabId) -> Option<(String, Vec<u
     Some((url.to_owned(), bytes))
 }
 
-fn restore_history(web: &WKWebView, delegate: &PageDelegate, spec: &PageSpec) -> bool {
+fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> {
     let copied = take_copied_history(spec);
     if spec.private || spec.url.is_empty() {
-        return false;
+        return None;
     }
-    let Some(folder) = history_folder(&spec.profile) else {
-        return false;
-    };
-    let Some((url, bytes)) = copied.or_else(|| saved_history(&folder, &spec.tab)) else {
-        return false;
-    };
+    let folder = history_folder(&spec.profile)?;
+    let generation = history_generation(&folder);
+    let (url, state) = copied.or_else(|| saved_history(&folder, &spec.tab))?;
     if !text::same_page(&url, &spec.url) {
-        return false;
+        return None;
     }
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
-    if !responds {
-        return false;
-    }
+    responds.then_some(SavedHistory { state, generation })
+}
+
+fn history_still_current(profile: &str, generation: u64) -> bool {
+    history_folder(profile).is_some_and(|folder| {
+        history_generation(&folder) == generation && !history_marker(&folder, "forgotten").exists()
+    })
+}
+
+fn apply_history(web: &WKWebView, state: &[u8]) -> bool {
     unsafe {
         let data: Retained<AnyObject> = msg_send![
             objc2::class!(NSData),
-            dataWithBytes: bytes.as_ptr().cast::<c_void>(),
-            length: bytes.len()
+            dataWithBytes: state.as_ptr().cast::<c_void>(),
+            length: state.len()
         ];
         let _: () = msg_send![web, setInteractionState: &*data];
     }
     let restored = unsafe { web.backForwardList().currentItem() }.is_some();
     if restored {
         crate::telemetry::note_webkit_count("historyRestored");
-    } else {
-        start_loading(web, &spec.url);
     }
-    let _ = delegate;
-    true
+    restored
 }
 
 fn live_history(web: &WKWebView) -> Option<(String, Vec<u8>)> {
@@ -4503,6 +4441,99 @@ mod history_tests {
 }
 
 #[cfg(test)]
+mod response_tests {
+    use super::*;
+    use objc2_web_kit::WKNavigationResponsePolicy as Policy;
+
+    struct Response {
+        main: bool,
+        can_show: bool,
+        inner: Option<Retained<NSURLResponse>>,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[name = "ArdiaTestNavigationResponse"]
+        #[ivars = Response]
+        struct Navigation;
+
+        impl Navigation {
+            #[unsafe(method(isForMainFrame))]
+            fn main(&self) -> Bool {
+                Bool::new(self.ivars().main)
+            }
+
+            #[unsafe(method(canShowMIMEType))]
+            fn can_show(&self) -> Bool {
+                Bool::new(self.ivars().can_show)
+            }
+
+            #[unsafe(method_id(response))]
+            fn response(&self) -> Option<Retained<NSURLResponse>> {
+                self.ivars().inner.clone()
+            }
+        }
+    );
+
+    fn decide(main: bool, can_show: bool, inner: Option<Retained<NSURLResponse>>) -> Policy {
+        let is_http = inner
+            .as_deref()
+            .is_some_and(|r| r.downcast_ref::<NSHTTPURLResponse>().is_some());
+        let allocated = Navigation::alloc().set_ivars(Response {
+            main,
+            can_show,
+            inner,
+        });
+        let navigation: Retained<Navigation> = unsafe { msg_send![super(allocated), init] };
+        let mut noted = None;
+        let policy = response_policy(&navigation, |hsts| noted = Some(hsts));
+        let expected = is_http.then(|| ("example.com".to_string(), "max-age=60".to_string()));
+        assert_eq!(noted, main.then_some(expected));
+        policy
+    }
+
+    #[test]
+    fn a_missing_url_response_cancels_navigation_even_for_unsupported_content() {
+        assert_eq!(decide(true, true, None), Policy::Cancel);
+        assert_eq!(decide(false, false, None), Policy::Cancel);
+    }
+
+    #[test]
+    fn a_present_response_keeps_the_download_and_display_policies() {
+        let url = NSURL::URLWithString(&ns("https://example.com/")).unwrap();
+        let response = |disposition| {
+            let headers = NSDictionary::from_retained_objects(
+                &[
+                    &*ns("Content-Disposition"),
+                    &*ns("Strict-Transport-Security"),
+                ],
+                &[ns(disposition), ns("max-age=60")],
+            );
+            NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
+                NSHTTPURLResponse::alloc(),
+                &url,
+                200,
+                None,
+                Some(&headers),
+            )
+            .map(Retained::into_super)
+        };
+        assert_eq!(decide(true, true, response("inline")), Policy::Allow);
+        assert_eq!(decide(true, false, response("inline")), Policy::Download);
+        assert_eq!(decide(true, true, response("attachment")), Policy::Download);
+        assert_eq!(decide(false, true, response("attachment")), Policy::Allow);
+        let plain = NSURLResponse::initWithURL_MIMEType_expectedContentLength_textEncodingName(
+            NSURLResponse::alloc(),
+            &url,
+            Some(&ns("text/html")),
+            0,
+            None,
+        );
+        assert_eq!(decide(true, true, Some(plain)), Policy::Allow);
+    }
+}
+
+#[cfg(test)]
 mod challenge_tests {
     use super::*;
     use std::rc::Rc;
@@ -4562,7 +4593,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["expired".into()],
+            |_| vec!["expired".to_owned()],
             |_| true,
             |work| {
                 drop(work);
@@ -4581,7 +4612,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["expired".into()],
+            |_| vec!["expired".to_owned()],
             |_| true,
             inline,
             drop,
@@ -4610,7 +4641,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["self-signed".into()],
+            |_| vec!["self-signed".to_owned()],
             move |errors| {
                 seen.fetch_add(errors.len(), Ordering::SeqCst);
                 true
@@ -4632,7 +4663,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| Vec::new(),
+            |_| Vec::<String>::new(),
             |errors| !errors.is_empty(),
             inline,
             |job: MainJob| job(),

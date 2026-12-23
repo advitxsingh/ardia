@@ -43,14 +43,48 @@ def patched_function(patch_text, path, signature):
 
 
 class WaylandHostTests(unittest.TestCase):
+    def test_the_page_compositor_never_draws_the_empty_hidden_widget_during_a_switch(self):
+        source = (LINUX / 'ac_linux_app_host.cc').read_text()
+        hide = source[source.index('  void HidePage('):source.index('  bool PlacePage(')]
+        show = source[source.index('  base::DictValue ShowTab('):source.index('  base::DictValue CloseTab(')]
+        self.assertIn('IsRunningOnWayland() && hosted.app_owned_placement && !reparent_to_root', hide)
+        self.assertLess(hide.index('compositor->SetVisible(false);'), hide.index('NoteShownTabLeft(browser, shown);'))
+        self.assertIn('std::exchange(hosted.page_compositor_paused, false)', show)
+        self.assertLess(show.index('contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);'),
+                        show.index('compositor->SetVisible(true);'))
+        self.assertLess(show.index('compositor->SetVisible(true);'), show.index('compositor->ScheduleFullRedraw();'))
+
     def test_claimed_keys_page_notices_and_placements(self):
         output = compile_and_run(self, 'wayland-keys', [ROOT / 'tests/wayland_keys_test.cc'])
         self.assertEqual(output, 'ok\n')
 
     def test_the_engine_answers_every_call_the_app_makes_on_wayland(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
-        for verb in ('keyboard.claim', 'wayland.watchPages', 'page.place', 'page.attached', 'keyboard.native'):
+        for verb in ('keyboard.claim', 'wayland.watchPages', 'wayland.dragTab', 'wayland.cancelTabDrag',
+                     'page.place', 'page.attached', 'keyboard.native'):
             self.assertIn(f'verb == "{verb}"', host, verb)
+
+    def test_internal_tab_drags_use_the_shared_device_and_keep_selection_separate(self):
+        patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()
+        host = 'ui/ozone/platform/wayland/host/'
+        device = added_lines(patch, host + 'wayland_data_device.cc')
+        self.assertIn('data_device_manager()->GetDevice()', added_lines(patch, host + 'wayland_hosted_window.cc'))
+        self.assertIn('wl_data_device_start_drag(data_device_.get()', device)
+        self.assertNotIn('get_data_device(', patch)
+        self.assertNotIn('set_selection', device)
+        self.assertIn('source->Offer({TabDrag::kMime})', device)
+        self.assertIn('std::ranges::contains(self->new_offer_->mime_types(), TabDrag::kMime)', device)
+        self.assertIn('drag->offer->Receive(TabDrag::kMime)', device)
+        self.assertIn('drag->offer->FinishOffer()', device)
+
+    def test_only_unhandled_drags_can_become_desktop_drops(self):
+        patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()
+        device = added_lines(patch, 'ui/ozone/platform/wayland/host/wayland_data_device.cc')
+        self.assertIn('OnDataSourceDropPerformed', device)
+        self.assertIn('drop_performed = true;', device)
+        self.assertIn('drag->received_drop = true;', device)
+        self.assertRegex(device, r'if \(completed && received_drop\) \{\s*std::move\(done\).Run\(surface,')
+        self.assertRegex(device, r'if \(!completed && !drop_performed && !offer\) \{\s*std::move\(done\).Run\(0, 0, 0\)')
 
     def test_a_page_is_shown_inactive_only_after_it_is_attached_and_sized(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()

@@ -1,3 +1,4 @@
+mod landing;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,14 @@ struct Pages {
 }
 
 fn profile_wheel() -> WheelBurst {
-    if cfg!(target_os = "linux") {
+    profile_wheel_on(ardia_state::platform::Platform::current())
+}
+
+fn profile_wheel_on(platform: ardia_state::platform::Platform) -> WheelBurst {
+    if ardia_state::platform::PlatformProfile::for_os(platform)
+        .input
+        .wheel_burst_quiet_hold
+    {
         WheelBurst::held_until_quiet(WHEEL_QUIET)
     } else {
         WheelBurst::default()
@@ -57,7 +65,7 @@ impl Default for Pager {
     fn default() -> Self {
         Pager {
             profile: None,
-            swipe: SwipePager::new(TRACKING_SCALE, 0.0),
+            swipe: SwipePager::profiles(),
             pages: None,
             index: 0,
             wheel: profile_wheel(),
@@ -109,6 +117,15 @@ impl Pager {
 
     pub fn animating(&self) -> bool {
         self.swipe.animating()
+    }
+
+    pub fn motion_mark(&self) -> (bool, bool, u32, Option<u32>) {
+        (
+            self.moving(),
+            self.engaged(),
+            self.swipe.last_position().to_bits(),
+            self.swipe.settling_to().map(f32::to_bits),
+        )
     }
 
     pub fn swallows_momentum(&self) -> bool {
@@ -177,9 +194,12 @@ impl Pager {
     ) -> SwipeOutcome {
         let none = SwipeOutcome::default();
         if width <= 0.0 || pages < 2 {
+            self.pages = None;
+            self.swipe
+                .reset(self.index.min(pages.saturating_sub(1)) as f32);
             return none;
         }
-        let rest = self.index as f32;
+        let rest = self.index.min(pages - 1) as f32;
         match phase {
             Phase::Prepare => {
                 self.swipe.prepare(now);
@@ -199,11 +219,8 @@ impl Pager {
                     return none;
                 };
                 let home = self.pages.take().map_or(self.index, |pages| pages.home);
-                let target = if phase == Phase::Cancelled {
-                    home
-                } else {
-                    release_target(release.position, release.velocity, home, pages)
-                };
+                let target =
+                    landing::target(phase, release.position, release.velocity, home, pages);
                 self.swipe.land(target as f32, release, width, now);
                 SwipeOutcome {
                     target: Some(target),
@@ -251,6 +268,10 @@ impl Pager {
 
 crate::window::forget::window_state! {
     static PAGERS: HashMap<String, Pager>;
+}
+
+pub fn gesture_phase(event: &gpui::ScrollEvent, window: &str) -> Option<Phase> {
+    crate::swipe_pager::gesture_phase(event, || with_pager(window, |pager| pager.tracking()))
 }
 
 pub fn with_pager<R>(window: &str, f: impl FnOnce(&mut Pager) -> R) -> R {
@@ -392,6 +413,67 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_slide_finishes_redrawing_within_a_quarter_second() {
+        let start = crate::sidebar::motion_clock::now();
+        let mut pager = Pager::default();
+        pager.sync(&ProfileId::new("a"), Some(0), start);
+        pager.page_to(&ProfileId::new("b"), 1, start, true);
+        let halfway = pager.position(start + Duration::from_millis(100));
+        assert!((0.9..1.0).contains(&halfway), "{halfway}");
+        assert_eq!(pager.position(start + Duration::from_millis(250)), 1.0);
+        assert!(!pager.moving());
+    }
+
+    #[test]
+    fn fast_profile_flicks_stop_at_the_target_without_reversing() {
+        let start = crate::sidebar::motion_clock::now();
+        let ms = Duration::from_millis;
+        for direction in [-1.0, 1.0] {
+            let mut pager = Pager::default();
+            pager.sync(&ProfileId::new("a"), Some(1), start);
+            pager.swipe(Phase::Started, -320.0 * direction, 0.0, 200.0, 3, start);
+            pager.swipe(
+                Phase::Moved,
+                -76.0 * direction,
+                0.0,
+                200.0,
+                3,
+                start + ms(8),
+            );
+            let lift = start + ms(9);
+            let target = 1.0 + direction;
+            let outcome = pager.swipe(Phase::Ended, 0.0, 0.0, 200.0, 3, lift);
+            assert_eq!(outcome.target, Some(target as usize));
+            let mut previous = pager.position(lift);
+            for tick in 1..=30 {
+                let position = pager.position(lift + ms(tick * 8));
+                assert!((position - previous) * direction >= 0.0);
+                assert!((target - position) * direction >= 0.0, "{position}");
+                previous = position;
+            }
+            assert!(!pager.moving());
+        }
+    }
+
+    #[test]
+    fn a_still_swipe_tick_leaves_the_motion_mark_alone_and_a_move_changes_it() {
+        let now = crate::sidebar::motion_clock::now();
+        let mut pager = Pager::default();
+        pager.sync(&ProfileId::new("a"), Some(1), now);
+        pager.swipe(Phase::Started, 0.0, 0.0, 200.0, 3, now);
+        pager.swipe(Phase::Moved, -40.0, 0.0, 200.0, 3, now);
+        assert!(pager.moving());
+        let tracked = pager.motion_mark();
+        pager.swipe(Phase::Moved, 0.0, 0.0, 200.0, 3, now);
+        assert_eq!(pager.motion_mark(), tracked);
+        pager.swipe(Phase::Moved, -20.0, 0.0, 200.0, 3, now);
+        assert_ne!(pager.motion_mark(), tracked);
+        let moved = pager.motion_mark();
+        pager.swipe(Phase::Ended, 0.0, 0.0, 200.0, 3, now);
+        assert_ne!(pager.motion_mark(), moved);
+    }
+
+    #[test]
     fn tracking_moves_at_half_the_scroll_distance() {
         let now = crate::sidebar::motion_clock::now();
         let mut pager = Pager::default();
@@ -516,6 +598,62 @@ mod tests {
         assert_eq!(pager.sync(&a, Some(0), later), 0.0);
         assert!(!pager.moving());
         assert!(!pager.engaged());
+    }
+
+    #[test]
+    fn rapid_follow_and_reversal_always_settle_on_the_latest_profile() {
+        let profiles = [
+            ProfileId::new("a"),
+            ProfileId::new("b"),
+            ProfileId::new("c"),
+        ];
+        let start = crate::sidebar::motion_clock::now();
+        for mut code in 0..6usize.pow(4) {
+            let mut pager = Pager::default();
+            let mut current = 0;
+            pager.sync(&profiles[current], Some(current), start);
+            for step in 0..4 {
+                let now = start + Duration::from_millis(24 * step);
+                let event = code % 6;
+                code /= 6;
+                let next = (current + 1 + event % 2) % 3;
+                let from = pager.position(now);
+                if event >= 2 {
+                    pager.swipe(Phase::Prepare, 0.0, 0.0, 200.0, 3, now);
+                }
+                let animate = event < 4;
+                pager.follow(&profiles[next], next, now, animate);
+                pager.sync(&profiles[next], Some(next), now);
+                assert!(!pager.engaged());
+                let to = next as f32;
+                let mut previous = from;
+                for ms in [0, 8, 16, 24] {
+                    let position = pager.position(now + Duration::from_millis(ms));
+                    assert!((position - previous) * (to - from) >= -1e-6);
+                    assert!((to - position) * (to - from) >= -1e-6);
+                    previous = position;
+                }
+                current = next;
+            }
+            assert_eq!(
+                pager.position(start + Duration::from_secs(1)),
+                current as f32
+            );
+            assert!(!pager.animating() && !pager.engaged());
+        }
+    }
+
+    #[test]
+    fn losing_the_last_neighbour_or_width_releases_a_swipe() {
+        for (width, count) in [(0.0, 3), (200.0, 1), (200.0, 0)] {
+            let now = crate::sidebar::motion_clock::now();
+            let mut pager = Pager::default();
+            pager.sync(&ProfileId::new("b"), Some(1), now);
+            pager.swipe(Phase::Started, 70.0, 0.0, 200.0, 3, now);
+            assert!(pager.engaged());
+            pager.swipe(Phase::Ended, 0.0, 0.0, width, count, now);
+            assert!(!pager.engaged() && !pager.animating());
+        }
     }
 
     #[test]
@@ -828,12 +966,17 @@ mod tests {
 
     #[test]
     fn only_linux_holds_the_wheel_until_quiet() {
-        let expected = if cfg!(target_os = "linux") {
+        use ardia_state::platform::Platform;
+        assert_eq!(
+            profile_wheel_on(Platform::Linux),
             WheelBurst::held_until_quiet(WHEEL_QUIET)
-        } else {
-            WheelBurst::default()
-        };
-        assert_eq!(Pager::default().wheel, expected);
+        );
+        assert_eq!(profile_wheel_on(Platform::Mac), WheelBurst::default());
+        assert_eq!(profile_wheel_on(Platform::Windows), WheelBurst::default());
+        assert_eq!(
+            Pager::default().wheel,
+            profile_wheel_on(Platform::current())
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@ use gpui::{NativeViewId, TestAppContext};
 
 use super::support::{Browser, InWindow, handle_of};
 use crate::host::UiHost;
-use crate::window::switch_hold::{SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
+use crate::window::switch_hold::{LOST_DRAW_TIMEOUT, SWITCH_ACTIVATE_AFTER, SWITCH_HOLD_MAX};
 
 fn cold(mark: u64) -> Option<PageFrame> {
     Some(PageFrame {
@@ -61,6 +61,43 @@ fn two_pages(cx: &mut TestAppContext) -> (Browser, TabId, TabId) {
     browser.activate_tab(cx, &first);
     browser.redraw(cx);
     (browser, first, second)
+}
+
+#[gpui::test]
+fn a_surface_switch_keeps_the_old_page_under_the_new_one_until_its_frame(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    let old = view_id(&browser, cx, &first);
+    let new = view_id(&browser, cx, &second);
+    let window = browser.handle.into();
+    let middle = browser.drawn(cx, "page").center();
+    cx.set_native_view_placements_shown(window, false);
+    browser.activate_tab(cx, &second);
+    assert_eq!(painted(&browser, cx), [(old, 1.0), (new, 1.0)]);
+    assert_eq!(cx.hit_test_native_view(window, middle), None);
+    cx.set_native_view_placements_shown(window, true);
+    assert_eq!(painted(&browser, cx), [(new, 1.0)]);
+    assert_eq!(cx.hit_test_native_view(window, middle), Some(new));
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
+fn a_surface_switch_can_reverse_or_time_out_without_leaving_input_blocked(cx: &mut TestAppContext) {
+    let (browser, first, second) = two_pages(cx);
+    let old = view_id(&browser, cx, &first);
+    let new = view_id(&browser, cx, &second);
+    let window = browser.handle.into();
+    let middle = browser.drawn(cx, "page").center();
+    cx.set_native_view_placements_shown(window, false);
+    browser.activate_tab(cx, &second);
+    assert_eq!(painted(&browser, cx), [(old, 1.0), (new, 1.0)]);
+    browser.activate_tab(cx, &first);
+    assert_eq!(painted(&browser, cx), [(old, 1.0)]);
+    assert_eq!(cx.hit_test_native_view(window, middle), Some(old));
+    browser.activate_tab(cx, &second);
+    crate::sidebar::motion_clock::advance(SWITCH_HOLD_MAX);
+    assert_eq!(painted(&browser, cx), [(new, 1.0)]);
+    assert_eq!(cx.hit_test_native_view(window, middle), Some(new));
+    crate::sidebar::motion_clock::run_freely();
 }
 
 #[gpui::test]
@@ -160,6 +197,34 @@ fn a_stalled_switch_releases_the_engine_and_restores_input_without_display_ticks
 }
 
 #[gpui::test]
+fn a_switch_whose_draws_are_all_lost_gives_input_back(cx: &mut TestAppContext) {
+    let (browser, _, second) = two_pages(cx);
+    let target = view_id(&browser, cx, &second);
+    let window = browser.handle.into();
+    let middle = browser.drawn(cx, "page").center();
+    let _ = browser.host.take_finished_tab_switches();
+    browser.host.set_page_frame(second.clone(), cold(21));
+    browser.activate_tab(cx, &second);
+    assert_eq!(cx.hit_test_native_view(window, middle), None);
+
+    cx.set_loses_draws(window, true);
+    elapse_without_frame(cx, SWITCH_ACTIVATE_AFTER);
+    elapse_without_frame(cx, SWITCH_HOLD_MAX - SWITCH_ACTIVATE_AFTER);
+    assert_eq!(
+        cx.hit_test_native_view(window, middle),
+        None,
+        "the draw at the limit is lost"
+    );
+    elapse_without_frame(cx, LOST_DRAW_TIMEOUT);
+    assert_eq!(cx.hit_test_native_view(window, middle), Some(target));
+    assert_eq!(
+        browser.host.take_finished_tab_switches(),
+        vec![(browser.window.clone(), second)]
+    );
+    crate::sidebar::motion_clock::run_freely();
+}
+
+#[gpui::test]
 fn a_stalled_switch_shows_a_ready_page_without_display_ticks(cx: &mut TestAppContext) {
     let (browser, _, second) = two_pages(cx);
     let target = view_id(&browser, cx, &second);
@@ -222,10 +287,12 @@ fn a_stalled_switch_finishes_the_sidebar_glide_without_a_page_hold(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_selected_tab_highlight_moves_at_once_by_default(cx: &mut TestAppContext) {
+fn the_selected_tab_highlight_slides_by_default_and_moves_at_once_when_turned_off(
+    cx: &mut TestAppContext,
+) {
     use crate::sidebar::active_indicator::current_vertical_glide;
 
-    assert!(!ardia_state::settings::Settings::default().sliding_tab_highlight);
+    assert!(ardia_state::settings::Settings::default().sliding_tab_highlight);
     let (browser, _, second) = two_pages(cx);
     browser.patch(
         cx,
@@ -261,7 +328,7 @@ fn a_stalled_switch_finishes_a_glide_that_starts_as_the_page_hold_ends(cx: &mut 
     browser.redraw(cx);
     browser.host.set_page_frame(second.clone(), cold(24));
     browser.activate_tab(cx, &second);
-    let late_start = Duration::from_millis(300);
+    let late_start = SWITCH_HOLD_MAX - Duration::from_millis(GLIDE_MS + 35);
     elapse_without_frame(cx, late_start);
     browser.host.set_page_frame(second, drawn(25));
     browser.redraw(cx);
@@ -563,6 +630,11 @@ fn switching_to_a_cold_page_wakes_it_behind_the_outgoing_page_before_draw(cx: &m
 
     browser.host.set_page_frame(first.clone(), drawn(44));
     browser.activate_tab(cx, &first);
+    assert_eq!(painted(&browser, cx), [(first_view, 1.0)]);
+    assert!(
+        cx.revealed_native_views(browser.handle.into()).is_empty(),
+        "page switches must wait for the same frame as the selected sidebar row"
+    );
     assert_eq!(
         cx.take_woken_native_views(browser.handle.into()),
         Vec::new(),

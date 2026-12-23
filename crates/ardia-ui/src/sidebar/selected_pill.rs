@@ -5,17 +5,19 @@ use crate::primitives::a11y::Accessible;
 use crate::scale::px;
 use ardia_state::TabId;
 use ardia_theme::layout::sidebar;
+use ardia_theme::motion::duration;
 use gpui::{
     AnyElement, ElementId, IntoElement, MouseButton, ParentElement, Pixels, SharedString, Styled,
     div, point, prelude::*,
 };
 
+use crate::primitives::controls::pill_surface;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::glass_states::{
     GLASS_CONTROL_GROUP, GlassBacking, GlassStates, stateful_glass,
 };
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::tokens::{border, capsule, shadow as shadow_token, shadows};
+use crate::primitives::tokens::capsule;
 use crate::sidebar::{list_motion, row_look, scroll_edge};
 use crate::window::chrome::Chrome;
 
@@ -28,10 +30,10 @@ pub const ICON_GAP: f32 = ardia_theme::tokens::space::S;
 pub const ARROW: f32 = 10.0;
 pub const ENTER_SCALE_RISE: f32 = 13.0;
 pub const EXIT_DROP: f32 = 2.0;
-pub const ENTER_MS: u64 = 150;
+pub const ENTER_MS: u64 = duration::BASE.as_millis() as u64;
 pub const ENTER_SCALE: f32 = 0.2;
 pub const EXIT_SCALE: f32 = 0.5;
-pub const EXIT_MS: u64 = 60;
+pub const EXIT_MS: u64 = duration::INSTANT.as_millis() as u64;
 pub const SETTLE_MS: u64 = 400;
 pub const REVEAL_MARGIN: f32 = ardia_theme::tokens::space::S;
 
@@ -227,18 +229,15 @@ pub fn listed_row(state: &ardia_state::BrowserState, window_key: &str, tab: &Tab
     }
 }
 
-fn away_now(window_key: &str, pill_key: &str, row: &TabId) -> bool {
-    let view = scroll_edge::handle(pill_key).bounds();
-    list_motion::row_top(window_key, row)
-        .and_then(|top| {
-            row_away(
-                top,
-                sidebar::row_height() * crate::scale::current(),
-                f32::from(view.origin.y),
-                f32::from(view.bottom()),
-            )
-        })
-        .is_some()
+fn away_side(window_key: &str, view: gpui::Bounds<Pixels>, row: &TabId) -> Option<Side> {
+    list_motion::row_top(window_key, row).and_then(|top| {
+        row_away(
+            top,
+            sidebar::row_height() * crate::scale::current(),
+            f32::from(view.origin.y),
+            f32::from(view.bottom()),
+        )
+    })
 }
 
 fn settle_wake(
@@ -264,10 +263,10 @@ fn settle_wake(
                         .timer(until.saturating_duration_since(crate::sidebar::motion_clock::now()))
                         .await;
                     let _ = cx.update(|window, cx| {
-                        if row
-                            .as_ref()
-                            .is_some_and(|row| away_now(&window_key, &pill_key, row))
-                        {
+                        if row.as_ref().is_some_and(|row| {
+                            away_side(&window_key, scroll_edge::handle(&pill_key).bounds(), row)
+                                .is_some()
+                        }) {
                             redraw.run(window, cx);
                         }
                     });
@@ -287,67 +286,57 @@ fn page_key(c: &Chrome) -> String {
     format!("{}:{profile}", c.window.id)
 }
 
-pub fn active_on_page(c: &Chrome, slot_key: &str, active: Option<&TabId>) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Snapshot {
+    Hidden,
+    Visible(Side),
+}
+
+pub(super) fn snapshot(
+    c: &Chrome,
+    slot_key: &str,
+    view: gpui::Bounds<Pixels>,
+    active: Option<&TabId>,
+) -> Option<Snapshot> {
     let now = crate::sidebar::motion_clock::now();
     let still = crate::sidebar::motion_clock::still();
-    let (active_pill, quiet) = PILLS.with(|cell| {
-        let pills = cell.borrow();
-        let Some(state) = pills.get(slot_key) else {
-            return (false, false);
-        };
-        let visible = state
-            .transition
-            .as_ref()
-            .is_some_and(|tr| !tr.finished_exit(now, still));
-        let selected_changed = state.selected.is_some() && state.selected.as_ref() != active;
-        let quiet = selected_changed || state.quiet_until.is_some_and(|until| now < until);
-        (visible, quiet)
-    });
-    if active_pill {
-        return true;
-    }
-    if quiet {
-        return false;
-    }
-    let Some(active) = active else {
-        return false;
-    };
-    let handle = scroll_edge::handle(slot_key);
-    let view = handle.bounds();
-    let scale = crate::scale::current();
-    let row = listed_row(c.state, c.window.id.as_str(), active);
-    let Some(top) = list_motion::row_top(c.window.id.as_str(), &row) else {
-        return false;
-    };
-    row_away(
-        top,
-        sidebar::row_height() * scale,
-        f32::from(view.origin.y),
-        f32::from(view.bottom()),
-    )
-    .is_some()
+    let window = c.window.id.as_str();
+    PILLS.with_borrow(|pills| {
+        let state = pills.get(slot_key);
+        let transition = state.and_then(|s| s.transition.as_ref());
+        if transition.is_some_and(|tr| tr.running(now, still)) {
+            return None;
+        }
+        let quiet = state.is_some_and(|s| {
+            (s.selected.is_some() && s.selected.as_ref() != active)
+                || s.quiet_until.is_some_and(|until| now < until)
+        });
+        let wanted = active.filter(|_| !quiet).and_then(|tab| {
+            let row = listed_row(c.state, window, tab);
+            away_side(window, view, &row).map(|side| (tab, side))
+        });
+        match (transition.filter(|tr| tr.entering), wanted) {
+            (None, None) => Some(Snapshot::Hidden),
+            (Some(tr), Some((tab, side))) if &tr.tab == tab && tr.side == side => {
+                Some(Snapshot::Visible(side))
+            }
+            _ => None,
+        }
+    })
 }
 
 pub fn selected_row_pill(c: &Chrome, inner: f32) -> Option<AnyElement> {
     let window_key = c.window.id.as_str().to_owned();
     let pill_key = page_key(c);
     let handle = scroll_edge::handle(&pill_key);
-    let view = handle.bounds();
-    let scale = crate::scale::current();
     let active = c.active.map(|t| t.id.clone());
     let now = crate::sidebar::motion_clock::now();
     let listed = active
         .as_ref()
         .map(|tab| listed_row(c.state, &window_key, tab));
-    let side = listed.as_ref().and_then(|row| {
-        let top = list_motion::row_top(&window_key, row)?;
-        row_away(
-            top,
-            sidebar::row_height() * scale,
-            f32::from(view.origin.y),
-            f32::from(view.bottom()),
-        )
-    });
+    let side = listed
+        .as_ref()
+        .and_then(|row| away_side(&window_key, handle.bounds(), row));
     let still = crate::sidebar::motion_clock::still();
     let transition = PILLS.with(|cell| {
         let mut pills = cell.borrow_mut();
@@ -469,12 +458,9 @@ fn pill_face_with_id(
     } else {
         p.theme_panel
     };
-    let hover_fill = p.row_hover;
-    let active_fill = p.toolbar_pressed;
     let lift = row_look::favicon_lift_on(look, favicon, row_look::surfaces_under(look, &[fill]));
     let arrow_ink = if look.glass { p.text } else { p.icon };
-    div()
-        .id(element_id)
+    pill_surface(element_id, look.glass, HEIGHT, PAD_LEFT, PAD_RIGHT, p)
         .a11y_button(match side {
             Side::Below => "Scroll down to the selected tab",
             Side::Above => "Scroll up to the selected tab",
@@ -482,10 +468,6 @@ fn pill_face_with_id(
         .debug_selector(move || selector.into())
         .relative()
         .occlude()
-        .h(px(HEIGHT))
-        .pl(px(PAD_LEFT))
-        .pr(px(PAD_RIGHT))
-        .rounded(px(radius))
         .when(look.glass, |this| {
             this.group(GLASS_CONTROL_GROUP).child(stateful_glass(
                 look,
@@ -493,19 +475,6 @@ fn pill_face_with_id(
                 GlassStates::TILE,
                 GlassBacking::Native,
             ))
-        })
-        .when(!look.glass, |this| {
-            this.bg(fill)
-                .border(px(border::DIVIDER))
-                .border_color(p.popover_border)
-                .shadow(shadows(&shadow_token::POPOVER, p.dark))
-                .child(crate::primitives::controls::theme_backdrop_layer(
-                    radius,
-                    border::DIVIDER,
-                    p,
-                ))
-                .hover(move |style| style.bg(hover_fill))
-                .active(move |style| style.bg(active_fill))
         })
         .flex()
         .items_center()

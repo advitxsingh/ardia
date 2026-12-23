@@ -33,13 +33,13 @@ const FONT_WEIGHTS: [&str; 9] = [
     "100", "200", "300", "400", "500", "600", "700", "800", "900",
 ];
 const RADII: [(&str, f32, f32); 7] = [
-    ("row", 10.0, 24.0),
-    ("pinned", 10.0, 24.0),
-    ("tile", 8.0, 24.0),
-    ("control", 4.0, 12.0),
-    ("toolbar", 7.0, 24.0),
-    ("panel", 12.0, 28.0),
-    ("sheet", 16.0, 32.0),
+    ("row", crate::layout::sidebar::ROW_RADIUS, 24.0),
+    ("pinned", crate::layout::sidebar::PINNED_TILE_RADIUS, 24.0),
+    ("tile", crate::tokens::radius::CONTROL, 24.0),
+    ("control", crate::tokens::radius::BADGE, 12.0),
+    ("toolbar", crate::tokens::radius::TOOLBAR, 24.0),
+    ("panel", crate::tokens::radius::CARD, 28.0),
+    ("sheet", crate::tokens::radius::SHEET, 32.0),
 ];
 pub const CHROME_PARTS: [&str; 7] = [
     "pinned",
@@ -410,12 +410,14 @@ pub(crate) fn set_plugin_style(style: crate::plugin_style::Style) {
 }
 
 pub fn configured_width() -> Option<f32> {
-    ACTIVE
-        .read()
-        .unwrap_or_else(|p| p.into_inner())
-        .base
-        .as_ref()?
-        .sidebar_width
+    crate::dev_tokens::value(crate::dev_tokens::TokenSlot::MetricsSidebarWidth).or_else(|| {
+        ACTIVE
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .base
+            .as_ref()?
+            .sidebar_width
+    })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -535,11 +537,13 @@ pub fn new_tab_at_top() -> Option<bool> {
 }
 
 pub fn themed_metrics() -> Option<LookMetrics> {
-    with_look(|look| look.map(|l| l.metrics))
+    crate::dev_tokens::metrics_over(with_look(|look| look.map(|l| l.metrics)))
 }
 
 pub fn home_sidebar_width() -> f32 {
-    with_look(|look| look?.sidebar_width).map_or(crate::layout::DEFAULT_SIDEBAR_WIDTH, f32::round)
+    crate::dev_tokens::value(crate::dev_tokens::TokenSlot::MetricsSidebarWidth)
+        .or_else(|| with_look(|look| look?.sidebar_width))
+        .map_or(crate::layout::DEFAULT_SIDEBAR_WIDTH, f32::round)
 }
 
 #[cfg(test)]

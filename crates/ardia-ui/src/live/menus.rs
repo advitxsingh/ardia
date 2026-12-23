@@ -1,5 +1,6 @@
 use ardia_state::groups::GroupColor;
 use ardia_state::live::{LiveCommand, LiveFilters, LiveFolderKind, LiveSourceId, LiveState};
+use ardia_state::omnibox::copied_link::markdown_link;
 use ardia_state::omnibox::url::clean_url;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
 use gpui::{Hsla, SharedString};
@@ -49,7 +50,7 @@ fn color_items(folder: &str, current: Option<GroupColor>, dark: bool) -> Vec<Men
     let neutral: Hsla = hsla(
         ardia_theme::tokens::roles(dark)
             .text_primary
-            .with_alpha(0.3),
+            .with_alpha(ardia_theme::tokens::opacity::TINT_HOVER),
     );
     let mut out = vec![
         MenuItem::new("live-color:none", "None")
@@ -375,11 +376,6 @@ pub fn live_folder_menu(
     ])
 }
 
-pub fn markdown_link(title: &str, url: &str) -> String {
-    let title = title.replace('[', "\\[").replace(']', "\\]");
-    format!("[{title}]({url})")
-}
-
 pub fn live_item_menu(
     state: &LiveState,
     browser: &BrowserState,
@@ -403,11 +399,9 @@ pub fn live_item_menu(
             background,
         })
     };
-    let away = tab.and_then(|t| browser.tab(t.as_str())).is_some_and(|t| {
-        t.pinned_url.as_deref().is_some_and(|home| {
-            !home.is_empty() && !t.url.is_empty() && !ardia_state::tabs::same_page_key(&t.url, home)
-        })
-    });
+    let away = tab
+        .and_then(|t| browser.tab(t.as_str()))
+        .is_some_and(|t| ardia_state::actions::left_home(t));
     let mut first = vec![
         MenuItem::new("live-open", if tab.is_some() { "Show Tab" } else { "Open" })
             .icon(Icon::ArrowUpRight)
@@ -423,7 +417,7 @@ pub fn live_item_menu(
             MenuItem::new("live-back", "Back to Pinned URL")
                 .icon(Icon::Undo)
                 .enabled(away)
-                .msg(Msg::command("returnToPinnedUrl"))
+                .msg(Msg::Store(Action::ReturnToPinnedUrl { tab: tab.clone() }))
                 .msg(Msg::Store(Action::ActivateTab { tab: tab.clone() }))
                 .entry(),
         );
@@ -534,7 +528,6 @@ mod tests {
                 "Mark as Unread"
             ]
         );
-        assert_eq!(markdown_link("A [b]", "u"), "[A \\[b\\]](u)");
         let docs = s.create_folder("ld".into(), "p", LiveFolderKind::Documents, None, 0);
         assert!(
             !titles(&live_folder_menu(
@@ -615,20 +608,30 @@ mod tests {
         let mut browser = BrowserState::default();
         std::sync::Arc::make_mut(&mut browser.tabs)
             .insert(tab_id.clone(), std::sync::Arc::new(tab.clone()));
-        let back_enabled = |state: &BrowserState| {
+        let back = |state: &BrowserState| {
             live_item_menu(&s, state, &window, &f, "a", Some(&tab_id))
                 .into_iter()
                 .find_map(|entry| match entry {
-                    MenuEntry::Item(item) if item.key.as_ref() == "live-back" => Some(item.enabled),
+                    MenuEntry::Item(item) if item.key.as_ref() == "live-back" => Some(item),
                     _ => None,
                 })
                 .expect("live-back entry")
         };
-        assert!(!back_enabled(&browser));
+        assert!(!back(&browser).enabled);
         tab.url = "chrome://settings/cookies".into();
         std::sync::Arc::make_mut(&mut browser.tabs)
+            .insert(tab_id.clone(), std::sync::Arc::new(tab.clone()));
+        assert!(back(&browser).enabled);
+        tab.url = "ardia://flags#/other".into();
+        std::sync::Arc::make_mut(&mut browser.tabs)
             .insert(tab_id.clone(), std::sync::Arc::new(tab));
-        assert!(back_enabled(&browser));
+        let item = back(&browser);
+        assert!(item.enabled);
+        assert!(item.msgs.iter().any(|m| matches!(
+            m,
+            Msg::Store(Action::ReturnToPinnedUrl { tab }) if *tab == tab_id
+        )));
+        assert!(!item.msgs.iter().any(|m| matches!(m, Msg::Command(_))));
     }
 
     #[test]

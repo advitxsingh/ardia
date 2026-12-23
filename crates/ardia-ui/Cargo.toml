@@ -10,6 +10,7 @@ doctest = false
 
 [features]
 preview = ["dep:gpui_platform"]
+dev-dylib = ["dep:ardia-dev-dylib"]
 
 [[bin]]
 name = "ui-preview"
@@ -17,6 +18,7 @@ path = "preview.rs"
 required-features = ["preview"]
 
 [dependencies]
+ardia-dev-dylib = { workspace = true, optional = true }
 ardia-theme.workspace = true
 ardia-state.workspace = true
 ardia-engine.workspace = true
@@ -57,8 +59,9 @@ ardia-theme = { workspace = true, features = ["test-hooks"] }
 gpui = { workspace = true, features = ["test-support"] }
 proptest = "1"
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 gpui_platform = { workspace = true, features = ["test-support", "font-kit"] }
+tempfile = "3"
 
 [[test]]
 name = "shots"

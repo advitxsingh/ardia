@@ -14,10 +14,11 @@ use crate::host_data::ago;
 use crate::look::{Look, Palette};
 use crate::msg::{Emit, Msg};
 use crate::primitives::favicon::{
-    Favicon, render_favicon, resolve_tab_favicon, tab_favicon_with_pending,
+    Favicon, render_favicon, resolve_listed_favicon, tab_favicon_with_pending,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::tokens::typography::TextRole;
 use crate::scale::{points, px};
 
 pub const WIDTH: f32 = 264.0;
@@ -28,22 +29,6 @@ pub const SEARCH_GAP: f32 = ardia_theme::tokens::space::S;
 pub const SEARCH_TEXT_INSET: f32 = ardia_theme::tokens::space::XXS;
 pub fn search_font() -> f32 {
     ardia_theme::tokens::TypeSize::Title.points()
-}
-
-pub fn title_size() -> f32 {
-    ardia_theme::tokens::TypeSize::Body.points()
-}
-
-pub fn title_line() -> f32 {
-    ardia_theme::tokens::TypeSize::Body.line_height()
-}
-
-pub fn detail_size() -> f32 {
-    ardia_theme::tokens::TypeSize::Caption.points()
-}
-
-pub fn detail_line() -> f32 {
-    ardia_theme::tokens::TypeSize::Caption.line_height()
 }
 
 pub const TEXT_PAD: f32 = ardia_theme::tokens::space::S;
@@ -115,13 +100,7 @@ impl PanelFavicons {
             if pending {
                 icons.pending.push(Arc::clone(tab));
             }
-            let shown = resolve_tab_favicon(
-                favicon,
-                &tab.url,
-                tab.live.engine_tab_id.is_some(),
-                host,
-                &tab.profile_id,
-            );
+            let shown = resolve_listed_favicon(tab, favicon, host);
             icons.shown.insert(tab.id.clone(), shown);
         }
         icons
@@ -454,7 +433,7 @@ impl Render for GroupPanel {
                 panel_height(self.all.len()) + 2.0 * BORDER,
             )
         };
-        crate::primitives::controls::hover_glass_panel("group-panel", p.glass, radius::card(), &p)
+        p.hover_panel("group-panel", radius::card())
             .debug_selector(|| "group-panel".into())
             .w(px(WIDTH))
             .h(px(panel_h))
@@ -504,7 +483,7 @@ impl Render for GroupPanel {
                     .debug_selector(|| "group-panel-list".into())
                     .flex_none()
                     .h(px(list))
-                    .py(px(LIST_PAD))
+                    .py(px(ardia_theme::fit::fit_inset(list, LIST_PAD, 2)))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .when(rows.is_empty(), |this| {
@@ -525,27 +504,26 @@ impl Render for GroupPanel {
                         let id = row.id.clone();
                         let debug_id = row.id.clone();
                         let favicon = self.favicon(&row.id).cloned();
-                        crate::primitives::list::ListRow::surface(
-                            SharedString::from(format!("group-panel-row:{}", row.id)),
-                            row.title.clone(),
-                            panel::row_radius(),
-                            cx.listener(move |panel, _, window, cx| {
-                                panel.choose(id.clone(), window, cx);
-                            }),
-                        )
-                        .debug_selector(move || format!("group-panel-row:{debug_id}"))
-                        .min_h(px(ROW))
-                        .mx(px(panel::ROW_INSET))
-                        .px(px(panel::ROW_PADDING))
-                        .gap(px(panel::ICON_GAP))
-                        .when(selected, |this| this.bg(p.row_selected))
-                        .hover(move |style| style.bg(p.menu_hover))
-                        .on_hover(cx.listener(move |panel, hovered: &bool, _, cx| {
+                        let hover = cx.listener(move |panel, hovered: &bool, _, cx| {
                             if *hovered && panel.selected != i {
                                 panel.selected = i;
                                 cx.notify();
                             }
+                        });
+                        crate::primitives::list::ListRow::new(
+                            SharedString::from(format!("group-panel-row:{}", row.id)),
+                            &p,
+                        )
+                        .label(row.title.clone())
+                        .selected(selected)
+                        .on_click(cx.listener(move |panel, _, window, cx| {
+                            panel.choose(id.clone(), window, cx);
                         }))
+                        .on_hover(move |hovered, window, cx| hover(&hovered, window, cx))
+                        .debug_selector(move || format!("group-panel-row:{debug_id}"))
+                        .density(crate::primitives::list::ListRowDensity::Panel)
+                        .min_h(px(ROW))
+                        .mx(px(panel::ROW_INSET))
                         .child(
                             div()
                                 .flex_none()
@@ -563,17 +541,15 @@ impl Render for GroupPanel {
                                 .flex()
                                 .flex_col()
                                 .child(
-                                    div()
-                                        .text_size(px(title_size()))
-                                        .line_height(px(title_line()))
+                                    TextRole::Body
+                                        .apply(div())
                                         .text_color(p.text)
                                         .truncate()
                                         .child(row.title.clone()),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(detail_size()))
-                                        .line_height(px(detail_line()))
+                                    TextRole::Caption
+                                        .apply(div())
                                         .text_color(p.text_secondary)
                                         .truncate()
                                         .child(ago(self.now, row.used_at)),
@@ -596,8 +572,10 @@ mod tests {
         );
         assert_eq!(search_font(), 15.0);
         assert_eq!(SEARCH_TEXT_INSET, 2.0);
-        assert_eq!((title_size(), title_line()), (13.0, 16.0));
-        assert_eq!((detail_size(), detail_line()), (11.0, 14.0));
+        assert_eq!(TextRole::Body.metrics().0, 13.0);
+        assert_eq!(TextRole::Body.metrics().1, 16.0);
+        assert_eq!(TextRole::Caption.metrics().0, 11.0);
+        assert_eq!(TextRole::Caption.metrics().1, 14.0);
         assert_eq!(TEXT_PAD, 6.0);
     }
 

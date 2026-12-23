@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
@@ -127,7 +128,12 @@ fun StartScreen(browser: Browser, searchProgress: State<Float>) {
     var customizing by rememberSaveable { mutableStateOf(false) }
     var airTrafficOpen by rememberSaveable { mutableStateOf(false) }
     val spacesRequested by browser.syncedSpacesRequested.collectAsState()
-    StartHomeEffect(browser, startPreferences, active = !incognito && !searching && !spacesRequested && !spacesOpen && !airTrafficOpen && !customizing)
+    val showsOwnScreen = spacesRequested || spacesOpen || airTrafficOpen || customizing
+    StartHomeEffect(browser, startPreferences, active = !incognito && !searching && !showsOwnScreen)
+    DisposableEffect(browser, showsOwnScreen) {
+        browser.startShowsOwnScreen = showsOwnScreen
+        onDispose { browser.startShowsOwnScreen = false }
+    }
     LaunchedEffect(spacesRequested) {
         if (spacesRequested) {
             spacesOpen = true
@@ -186,6 +192,27 @@ fun StartScreen(browser: Browser, searchProgress: State<Float>) {
                 ink,
                 Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.statusBars).padding(Spacing.page).hiddenWhile(obscured).graphicsLayer { alpha = 1f - searchProgress.value },
             ) { if (!obscured) customizing = true }
+        }
+        if (paged && !incognito) {
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = barCenter + StartLayout.control / 2 + 12.dp)
+                    .hiddenWhile(obscured)
+                    .graphicsLayer { alpha = 1f - searchProgress.value },
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                spaces.forEachIndexed { index, _ ->
+                    val active = index == pager.currentPage
+                    Box(
+                        Modifier
+                            .size(if (active) 7.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(ink.copy(alpha = if (active) 0.9f else 0.32f)),
+                    )
+                }
+            }
         }
         StartButtons(
             browser = browser,

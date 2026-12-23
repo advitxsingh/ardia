@@ -1,26 +1,13 @@
 use std::cell::RefCell;
 
 use ardia_engine::NativeWindowHandle;
+use ardia_platform::HostWindowHandle;
+pub use ardia_platform::WindowRole;
 use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 use ardia_ui::host::UtilityWindowKind;
 
 use crate::AppCoordinator;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WindowRole {
-    Dialog,
-    Floating,
-}
-
-impl WindowRole {
-    pub const fn subrole(self) -> &'static str {
-        match self {
-            WindowRole::Dialog => "AXDialog",
-            WindowRole::Floating => "AXFloatingWindow",
-        }
-    }
-}
 
 pub const STANDARD_SUBROLE: &str = "AXStandardWindow";
 
@@ -56,8 +43,8 @@ impl WindowLayer {
     }
 }
 
-pub fn browser_layer(kind: WindowKind) -> WindowLayer {
-    if kind == WindowKind::LittleArdia {
+pub fn browser_layer(kind: WindowKind, little_ardia_stays_on_top: bool) -> WindowLayer {
+    if kind == WindowKind::LittleArdia && little_ardia_stays_on_top {
         WindowLayer::AboveOtherApps
     } else {
         WindowLayer::Normal
@@ -73,20 +60,11 @@ pub fn utility_layer(floating_window_open: bool) -> WindowLayer {
 }
 
 pub fn keep_above_other_apps(window: &mut gpui::Window) -> bool {
-    #[cfg(target_os = "macos")]
-    if let Some(native) = crate::window_frames::utility_native(window) {
-        return mac::keep_above_other_apps(native.0.cast());
-    }
-    window.set_keep_on_top(true)
+    crate::host_window::keep_above_other_apps(window)
 }
 
 pub fn toggle_keep_on_top(window: &mut gpui::Window) -> Option<bool> {
-    #[cfg(target_os = "macos")]
-    if crate::window_frames::utility_native(window).is_some() {
-        return crate::app_commands::native::toggle_keep_on_top(window);
-    }
-    let on = !window.is_kept_on_top();
-    window.set_keep_on_top(on).then_some(on)
+    crate::host_window::toggle_keep_on_top(window)
 }
 
 pub fn utility_keeps_on_top(
@@ -114,22 +92,11 @@ pub fn utility_level(
 }
 
 fn floats_above_other_apps(window: &mut gpui::Window) -> bool {
-    #[cfg(target_os = "macos")]
-    if let Some(native) = crate::window_frames::utility_native(window) {
-        return mac::floats_above_other_apps(native.0.cast());
-    }
-    window.is_kept_on_top()
+    crate::host_window::floats_above_other_apps(window)
 }
 
 fn settle_utility_level(window: &mut gpui::Window, kind: UtilityWindowKind, floating: bool) {
-    #[cfg(target_os = "macos")]
-    if let Some(native) = crate::window_frames::utility_native(window) {
-        mac::settle_utility_level(native.0.cast(), kind, floating);
-        return;
-    }
-    if let Some(on) = utility_keeps_on_top(kind, window.is_kept_on_top(), floating) {
-        window.set_keep_on_top(on);
-    }
+    crate::popup_host::with_bridge(|host| host.settle_utility(window, kind, floating));
 }
 
 thread_local! {
@@ -137,13 +104,28 @@ thread_local! {
         const { RefCell::new(Vec::new()) };
 }
 
+fn little_ardia_opens_on_top(
+    coordinator: &AppCoordinator,
+    window: &WindowId,
+    cx: &mut gpui::App,
+) -> bool {
+    let extension_popup = coordinator.take_opening_extension_popup(window);
+    coordinator
+        .store()
+        .snapshot()
+        .settings
+        .little_ardia_stays_on_top
+        || (extension_popup && floating_browser_open(coordinator, cx))
+}
+
 pub fn mark_browser_window(
+    coordinator: &AppCoordinator,
     handle: gpui::AnyWindowHandle,
     window: &WindowId,
     kind: WindowKind,
     cx: &mut gpui::App,
 ) {
-    let layer = browser_layer(kind);
+    let layer = browser_layer(kind, little_ardia_opens_on_top(coordinator, window, cx));
     let kept = handle
         .update(cx, |_, native_window, _| {
             if let Some(native) = crate::window_frames::utility_native(native_window) {
@@ -219,233 +201,26 @@ pub fn bring_app_forward(activate: bool, cx: &mut gpui::App) {
 }
 
 pub fn float_for_window_managers(window: NativeWindowHandle, role: WindowRole) {
-    #[cfg(target_os = "macos")]
-    mac::mark(window.0.cast(), role);
-    #[cfg(not(target_os = "macos"))]
-    let _ = (window, role);
+    if let Some(handle) = HostWindowHandle::from_ptr(window.0) {
+        crate::host_window::set_window_role(handle, role);
+    }
 }
 
 pub fn describe_browser_window(window: NativeWindowHandle, kind: WindowKind) {
-    #[cfg(target_os = "macos")]
-    mac::answer_own_title(window.0.cast());
-    if let Some(role) = browser_role(kind) {
-        float_for_window_managers(window, role);
+    if let Some(handle) = HostWindowHandle::from_ptr(window.0) {
+        crate::host_window::set_window_accessibility_title(handle);
+        if let Some(role) = browser_role(kind) {
+            crate::host_window::set_window_role(handle, role);
+        }
     }
 }
 
 pub fn accessibility_title_of(window: NativeWindowHandle) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::accessibility_title(window.0.cast())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = window;
-        None
-    }
+    HostWindowHandle::from_ptr(window.0).and_then(crate::host_window::accessibility_title)
 }
 
 pub fn subrole_of(window: NativeWindowHandle) -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::subrole(window.0.cast())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = window;
-        None
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod mac {
-    use std::ffi::c_void;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicPtr, Ordering};
-
-    use block2::{Block, RcBlock};
-    use objc2::ffi;
-    use objc2::rc::Retained;
-    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
-    use objc2::{msg_send, sel};
-    use objc2_foundation::NSString;
-    use parking_lot::Mutex;
-
-    use ardia_ui::host::UtilityWindowKind;
-
-    use super::{FLOATING_LEVEL, WindowRole};
-
-    static ROLE_KEY: u8 = 0;
-    static TITLE_KEY: u8 = 0;
-    static HOOKED: Mutex<Vec<(usize, Sel, Imp)>> = Mutex::new(Vec::new());
-
-    type Getter = unsafe extern "C-unwind" fn(*mut AnyObject, Sel) -> *mut AnyObject;
-    type Answer = fn(*mut AnyObject) -> *mut AnyObject;
-
-    fn marked_role(window: *mut AnyObject) -> *mut AnyObject {
-        unsafe { ffi::objc_getAssociatedObject(window, std::ptr::addr_of!(ROLE_KEY).cast()) }
-            .cast_mut()
-    }
-
-    fn marked_title(window: *mut AnyObject) -> *mut AnyObject {
-        let marked =
-            unsafe { ffi::objc_getAssociatedObject(window, std::ptr::addr_of!(TITLE_KEY).cast()) };
-        if marked.is_null() {
-            return std::ptr::null_mut();
-        }
-        let title: *mut AnyObject = unsafe { msg_send![window, title] };
-        if title.is_null() {
-            return title;
-        }
-        let length: usize = unsafe { msg_send![title, length] };
-        if length == 0 {
-            std::ptr::null_mut()
-        } else {
-            title
-        }
-    }
-
-    fn answer_for_class(class: *const AnyClass, selector: Sel, answer: Answer) {
-        if class.is_null() {
-            return;
-        }
-        let mut hooked = HOOKED.lock();
-        if hooked
-            .iter()
-            .any(|(c, s, _)| *c == class as usize && *s == selector)
-        {
-            return;
-        }
-        let method = unsafe { ffi::class_getInstanceMethod(class, selector) };
-        if method.is_null() {
-            return;
-        }
-        let Some(inherited) = (unsafe { ffi::method_getImplementation(method) }) else {
-            return;
-        };
-        if hooked
-            .iter()
-            .any(|(_, _, imp)| std::ptr::fn_addr_eq(*imp, inherited))
-        {
-            return;
-        }
-        let types = unsafe { ffi::method_getTypeEncoding(method) };
-        let original = Arc::new(AtomicPtr::new(inherited as *mut c_void));
-        let fallback = Arc::clone(&original);
-        let block = RcBlock::new(move |this: *mut AnyObject| -> *mut AnyObject {
-            let answered = answer(this);
-            if !answered.is_null() {
-                return answered;
-            }
-            let ptr = fallback.load(Ordering::Acquire);
-            if ptr.is_null() {
-                return std::ptr::null_mut();
-            }
-            let getter: Getter = unsafe { std::mem::transmute(ptr) };
-            unsafe { getter(this, selector) }
-        });
-        let raw_block: *const Block<dyn Fn(*mut AnyObject) -> *mut AnyObject> = &*block;
-        let answered: Imp =
-            unsafe { ffi::imp_implementationWithBlock(raw_block.cast_mut().cast()) };
-        let added = unsafe { ffi::class_addMethod(class.cast_mut(), selector, answered, types) };
-        if !added.as_bool()
-            && let Some(previous) = unsafe { ffi::method_setImplementation(method, answered) }
-            && !std::ptr::fn_addr_eq(previous, answered)
-        {
-            original.store(previous as *mut c_void, Ordering::Release);
-        }
-        hooked.push((class as usize, selector, answered));
-    }
-
-    pub fn mark(window: *mut AnyObject, role: WindowRole) {
-        if window.is_null() {
-            return;
-        }
-        let value: Retained<NSString> = NSString::from_str(role.subrole());
-        unsafe {
-            ffi::objc_setAssociatedObject(
-                window,
-                std::ptr::addr_of!(ROLE_KEY).cast(),
-                Retained::as_ptr(&value).cast_mut().cast(),
-                ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
-            );
-        }
-        answer_for_class(
-            unsafe { ffi::object_getClass(window) },
-            sel!(accessibilitySubrole),
-            marked_role,
-        );
-    }
-
-    pub fn answer_own_title(window: *mut AnyObject) {
-        if window.is_null() {
-            return;
-        }
-        let marked = NSString::from_str("title");
-        unsafe {
-            ffi::objc_setAssociatedObject(
-                window,
-                std::ptr::addr_of!(TITLE_KEY).cast(),
-                Retained::as_ptr(&marked).cast_mut().cast(),
-                ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
-            );
-        }
-        answer_for_class(
-            unsafe { ffi::object_getClass(window) },
-            sel!(accessibilityTitle),
-            marked_title,
-        );
-    }
-
-    pub fn keep_above_other_apps(window: *mut AnyObject) -> bool {
-        if window.is_null() {
-            return false;
-        }
-        unsafe {
-            let _: () = msg_send![window, setHidesOnDeactivate: false];
-            let _: () = msg_send![window, setLevel: FLOATING_LEVEL];
-        }
-        true
-    }
-
-    pub fn floats_above_other_apps(window: *mut AnyObject) -> bool {
-        if window.is_null() {
-            return false;
-        }
-        unsafe {
-            let visible: bool = msg_send![window, isVisible];
-            let level: isize = msg_send![window, level];
-            visible && level == FLOATING_LEVEL
-        }
-    }
-
-    pub fn settle_utility_level(window: *mut AnyObject, kind: UtilityWindowKind, floating: bool) {
-        if window.is_null() {
-            return;
-        }
-        let current: isize = unsafe { msg_send![window, level] };
-        if let Some(level) = super::utility_level(kind, current, floating) {
-            unsafe {
-                let _: () = msg_send![window, setLevel: level];
-            }
-        }
-    }
-
-    pub fn subrole(window: *mut AnyObject) -> Option<String> {
-        if window.is_null() {
-            return None;
-        }
-        let value: Option<Retained<NSString>> = unsafe { msg_send![window, accessibilitySubrole] };
-        value.map(|v| v.to_string())
-    }
-
-    pub fn accessibility_title(window: *mut AnyObject) -> Option<String> {
-        if window.is_null() {
-            return None;
-        }
-        let value: Option<Retained<NSString>> = unsafe { msg_send![window, accessibilityTitle] };
-        value.map(|v| v.to_string())
-    }
+    HostWindowHandle::from_ptr(window.0).and_then(crate::host_window::accessibility_subrole)
 }
 
 #[cfg(test)]
@@ -485,13 +260,18 @@ mod tests {
 
     #[test]
     fn little_ardia_stays_above_other_apps_and_browser_windows_stay_normal() {
+        let floating = browser_layer(WindowKind::LittleArdia, true);
+        assert_eq!(floating, WindowLayer::AboveOtherApps);
+        assert_eq!(floating.level(), 3);
         assert_eq!(
-            browser_layer(WindowKind::LittleArdia),
-            WindowLayer::AboveOtherApps
+            browser_layer(WindowKind::LittleArdia, false),
+            WindowLayer::Normal
         );
-        assert_eq!(browser_layer(WindowKind::LittleArdia).level(), 3);
-        assert_eq!(browser_layer(WindowKind::Main), WindowLayer::Normal);
-        assert_eq!(browser_layer(WindowKind::Incognito), WindowLayer::Normal);
+        assert_eq!(browser_layer(WindowKind::Main, true), WindowLayer::Normal);
+        assert_eq!(
+            browser_layer(WindowKind::Incognito, true),
+            WindowLayer::Normal
+        );
         assert_eq!(WindowLayer::Normal.level(), 0);
     }
 

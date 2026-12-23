@@ -7,16 +7,20 @@ struct StartBarActions {
   var plus: () -> Void
   var menu: (StartPlusMenuItem) -> Void
   var settings: () -> Void
+  var selectSpace: (String) -> Void = { _ in }
 }
 
 struct StartBar: View {
   let leading: StartLeading
   let plusWidth: CGFloat
   let gap: CGFloat
+  let strip: BarStrip?
   let incognito: Bool
   let canReopen: Bool
   let searching: Bool
   let hidesPlusGlass: Bool
+  var spaces: [SpaceEntry] = []
+  var currentSpaceID: String?
   let actions: StartBarActions
 
   @Environment(\.searchMorphNamespace) private var morph
@@ -28,16 +32,36 @@ struct StartBar: View {
   }
 
   var body: some View {
+    let layout = AnyLayout.bar(strip: strip, gap: gap)
     GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
-      HStack(spacing: gap) {
+      layout {
         Button(leading.title, systemImage: leading.symbol, action: actions.leading)
+          .fixedFont(.init(size: 16, weight: .medium))
+          .dynamicTypeSize(.large)
           .frame(width: BarInsets.control, height: BarInsets.control)
           .contentShape(.circle)
           .presentationSource(.spaces)
           .accessibilityShowsLargeContentViewer()
           .materializedGlass(!searching, clarity.glass.interactive(), in: .circle, clarity: clarity)
+          .contextMenu {
+            if spaces.count > 1 {
+              ForEach(spaces) { space in
+                let selected = space.id == currentSpaceID
+                Button {
+                  actions.selectSpace(space.id)
+                } label: {
+                  Label(space.name, systemImage: selected ? "checkmark" : (space.symbol ?? "square.stack"))
+                }
+              }
+            }
+          }
+          .roundMenuPreview()
+          .raisedInBarStrip(strip)
         plus
+          .besideBarStrip(strip)
         Button("Settings", systemImage: "gearshape", action: actions.settings)
+          .fixedFont(.init(size: 16, weight: .medium))
+          .dynamicTypeSize(.large)
           .frame(width: BarInsets.control, height: BarInsets.control)
           .contentShape(.circle)
           .presentationSource(.settings)
@@ -45,7 +69,6 @@ struct StartBar: View {
           .materializedGlass(!searching, clarity.glass.interactive(), in: .circle, clarity: clarity)
       }
       .labelStyle(.iconOnly)
-      .font(.system(size: 16, weight: .medium))
       .buttonStyle(.ardiaGlyphOnGlass)
       .foregroundStyle(.primary.opacity(searching ? 0 : 1))
       .animation(glyphFade, value: searching)
@@ -58,7 +81,8 @@ struct StartBar: View {
   private var plus: some View {
     Button(action: actions.plus) {
       Image(systemName: "plus")
-        .font(.system(size: 18, weight: .medium))
+        .fixedFont(.init(size: 18, weight: .medium))
+        .dynamicTypeSize(.large)
         .handedOff(hidesPlusGlass)
         .frame(width: plusWidth, height: BarInsets.control)
         .contentShape(.capsule)

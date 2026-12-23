@@ -1,6 +1,7 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use ardia_platform::OsKind;
 use ardia_state::auto_clean_up;
 use ardia_state::model::Millis;
 use ardia_state::store::now_ms;
@@ -37,9 +38,9 @@ impl AutoCleanUp {
     }
 }
 
-fn sleep_until_due(due: Millis, now: Millis) -> Duration {
+fn sleep_until_due(os: OsKind, due: Millis, now: Millis) -> Duration {
     let until_due = Duration::from_millis(due.saturating_sub(now).max(0) as u64);
-    if cfg!(target_os = "macos") {
+    if os.is_mac() {
         until_due
     } else {
         until_due.min(Duration::from_secs(60))
@@ -76,6 +77,9 @@ impl Shared {
     }
 
     fn sweep(&self) {
+        if self.plan.lock().stopped {
+            return;
+        }
         let Some(store) = self.store.upgrade() else {
             return;
         };
@@ -142,7 +146,7 @@ impl Shared {
         ardia_telemetry::counts::add_for(consent, AUTO_HIDDEN_PROFILE_TABS, hidden as u64);
     }
 
-    fn run(self: Arc<Self>) {
+    fn run(self: Arc<Self>, dispatch: impl Fn(Arc<Self>)) {
         loop {
             {
                 let mut plan = self.plan.lock();
@@ -158,25 +162,49 @@ impl Shared {
                                 plan.due = None;
                                 break;
                             }
-                            self.wake.wait_for(&mut plan, sleep_until_due(due, now));
+                            self.wake
+                                .wait_for(&mut plan, sleep_until_due(OsKind::current(), due, now));
                         }
                     }
                 }
             }
-            self.sweep();
+            dispatch(Arc::clone(&self));
         }
     }
 }
 
 pub fn start(app: &crate::coordinator::AppCoordinator) {
-    if let Some(timer) = start_with(app.store(), Box::new(now_ms)) {
+    if app.holds_windows() {
+        return;
+    }
+    if let Some(timer) = start_on(app, Box::new(now_ms)) {
         let _ = app.auto_clean_up.set(timer);
     }
+}
+
+pub(crate) fn start_on(
+    app: &crate::coordinator::AppCoordinator,
+    clock: Box<dyn Fn() -> Millis + Send + Sync>,
+) -> Option<AutoCleanUp> {
+    let weak = app.weak();
+    start_timer(app.store(), clock, move |shared| {
+        if let Some(coordinator) = weak.upgrade() {
+            coordinator.post(move |_| shared.sweep());
+        }
+    })
 }
 
 pub fn start_with(
     store: &Arc<BrowserStore>,
     clock: Box<dyn Fn() -> Millis + Send + Sync>,
+) -> Option<AutoCleanUp> {
+    start_timer(store, clock, |shared| shared.sweep())
+}
+
+fn start_timer(
+    store: &Arc<BrowserStore>,
+    clock: Box<dyn Fn() -> Millis + Send + Sync>,
+    dispatch: impl Fn(Arc<Shared>) + Send + 'static,
 ) -> Option<AutoCleanUp> {
     let shared = Arc::new(Shared {
         store: Arc::downgrade(store),
@@ -195,7 +223,7 @@ pub fn start_with(
     let telemetry_scope = ardia_telemetry::scope::Carried::here();
     let spawned = std::thread::Builder::new()
         .name("ardia-auto-clean-up".into())
-        .spawn(move || telemetry_scope.run(|| runner.run()));
+        .spawn(move || telemetry_scope.run(|| runner.run(dispatch)));
     if let Err(problem) = spawned {
         log::warn!("automatic clean-up couldn't start: {problem}");
         return None;
@@ -317,12 +345,83 @@ mod tests {
     }
 
     #[test]
-    fn system_wake_rechecks_the_full_deadline_after_sleep() {
-        let expected = if cfg!(target_os = "macos") { 7200 } else { 60 };
-        assert_eq!(
-            sleep_until_due(3 * HOUR, HOUR),
-            Duration::from_secs(expected)
+    fn a_queued_capture_protects_an_overdue_tab_until_capture_ends() {
+        use ardia_engine::{EngineEvent, MediaAccess};
+        use ardia_state::tab_use::TabUse;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let store = world.app.store();
+        let tab = &world.hidden[0];
+        let url = store.snapshot().tabs[tab].url.clone();
+        let engine_tab = world.engine_tab(tab);
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("cleanUpInactiveTabsAfterMinutes", 60.0),
+                from_sync: false,
+            })
+            .expect("settings");
+        let clock = Arc::new(AtomicI64::new(now_ms()));
+        let now = Arc::clone(&clock);
+        let timer = start_on(&world.app, Box::new(move || now.load(Ordering::SeqCst))).unwrap();
+        let queue_sweep = || {
+            let queued = world.app.queued_jobs();
+            clock.fetch_add(2 * HOUR, Ordering::SeqCst);
+            timer.on_system_wake();
+            eventually("a queued clean-up", || {
+                timer.shared.plan.lock().due.is_none() && world.app.queued_jobs() > queued
+            });
+        };
+
+        world.engine.emit(EngineEvent::MediaAccessChanged {
+            tab: engine_tab,
+            access: MediaAccess {
+                camera: true,
+                ..MediaAccess::default()
+            },
+        });
+        queue_sweep();
+        assert!(store.snapshot().tabs.contains_key(tab));
+        world.pump();
+        assert!(
+            store.snapshot().tabs[tab]
+                .live
+                .in_use
+                .contains(TabUse::CAPTURING)
         );
+
+        world.engine.emit(EngineEvent::MediaAccessChanged {
+            tab: engine_tab,
+            access: MediaAccess::default(),
+        });
+        world.pump();
+        queue_sweep();
+        eventually("the tab to be cleaned up after capture ends", || {
+            world.pump();
+            !store.snapshot().tabs.contains_key(tab)
+        });
+        let state = store.snapshot();
+        assert!(
+            state
+                .closed
+                .cleaned_tabs
+                .iter()
+                .any(|entry| entry.tab.url == url)
+        );
+    }
+
+    #[test]
+    fn system_wake_rechecks_the_full_deadline_after_sleep() {
+        for (os, seconds) in [
+            (OsKind::Mac, 7200),
+            (OsKind::Windows, 60),
+            (OsKind::Linux, 60),
+        ] {
+            assert_eq!(
+                sleep_until_due(os, 3 * HOUR, HOUR),
+                Duration::from_secs(seconds)
+            );
+        }
         let world = world(&["https://a.test/", "https://b.test/"]);
         turn_on(&world, 60.0);
         let (entered, sleeping) = std::sync::mpsc::channel();

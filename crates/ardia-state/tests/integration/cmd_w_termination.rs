@@ -5,6 +5,7 @@ use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::ids::{GroupId, TabId, WindowId};
 use ardia_state::model::{LiveItem, Orientation, PageKind, TabLayout, TabPage, TabPin, TileFolder};
+use ardia_state::new_tab_home::NewTabHome;
 use ardia_state::settings::{AfterClosingTab, SettingsPatch, TabStripMode};
 use ardia_state::windows::WindowKind;
 
@@ -328,7 +329,31 @@ fn build_scenario(
     (w, win)
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    CommandW,
+    Pointer,
+}
+
+fn last_closes_window(w: &World, tab: &TabId, route: Route) -> bool {
+    match route {
+        Route::CommandW => !w.state.leaves_empty_window(tab),
+        Route::Pointer => w
+            .state
+            .pointer_close_closes_window(std::slice::from_ref(tab)),
+    }
+}
+
 fn verify_cmd_w_terminates(w: &mut World, win: &WindowId, label: &str) -> Result<(), String> {
+    verify_close_terminates(w, win, label, Route::CommandW)
+}
+
+fn verify_close_terminates(
+    w: &mut World,
+    win: &WindowId,
+    label: &str,
+    route: Route,
+) -> Result<(), String> {
     let mut trace = Vec::new();
     let initial = w.state.active_tab(win.as_str()).map(|t| t.id.clone());
     let mut unloaded: HashSet<TabId> = w
@@ -363,8 +388,8 @@ fn verify_cmd_w_terminates(w: &mut World, win: &WindowId, label: &str) -> Result
             .view_tabs(win.as_str(), None)
             .iter()
             .any(|t| t.id != active && is_pinned(w, &t.id));
-        let leaves_empty = w.state.leaves_empty_window(&active);
-        close_tab(w, &active, !leaves_empty);
+        let closes = last_closes_window(w, &active, route);
+        close_tab(w, &active, closes);
         check_invariants(&w.state);
 
         if !was_pinned && !was_empty && has_pinned && !w.state.windows.contains_key(win) {
@@ -391,12 +416,15 @@ fn check_config(
     shape: ShapeRow,
     mode: &str,
 ) -> Result<(), String> {
-    let (mut w, win) = build_scenario(after, new_tab, share, shape, mode);
-    let label = format!(
-        "after={after:?} newTab={new_tab} share={share} shape={} pages={mode}",
-        shape.0
-    );
-    verify_cmd_w_terminates(&mut w, &win, &label)
+    for route in [Route::CommandW, Route::Pointer] {
+        let (mut w, win) = build_scenario(after, new_tab, share, shape, mode);
+        let label = format!(
+            "route={route:?} after={after:?} newTab={new_tab} share={share} shape={} pages={mode}",
+            shape.0
+        );
+        verify_close_terminates(&mut w, &win, &label, route)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -794,6 +822,278 @@ fn the_last_tab_keeps_its_window_when_the_engine_says_so() {
     }
 }
 
+const HOME: &str = "https://home.example/";
+
+#[test]
+fn closing_across_windows_reports_each_new_replacement_but_no_existing_tab() {
+    let (mut w, first, blank) = world_with(None);
+    let second = w.open();
+    let third = w.open();
+    let page = w.open_tab(&third, "https://page.example/");
+    let existing = w.order(&third)[0].clone();
+    let closed = w.act(Action::CloseTabs {
+        tabs: vec![blank, w.active(&second), page],
+        last_closes_window: false,
+    });
+    assert_eq!(w.active(&third), existing);
+    assert_eq!(
+        closed.replacement_tabs.into_iter().collect::<HashSet<_>>(),
+        HashSet::from([w.active(&first), w.active(&second)])
+    );
+}
+
+fn replacement_home() -> (World, WindowId, TabId) {
+    let (mut w, win, blank) = world_with(Some(
+        SettingsPatch::new()
+            .set("newTabOpens", "page")
+            .set("newTabUrl", HOME),
+    ));
+    let pin = w.open_tab(&win, "https://app.example/");
+    pin_tabs(&mut w, std::slice::from_ref(&pin), TabPin::TILE);
+    let page = w.open_tab(&win, HOME);
+    w.close(&[&blank, &pin]);
+    assert!(w.state.leaves_empty_window(&page));
+    close_tab(&mut w, &page, false);
+    let tab = w.active(&win);
+    assert!(w.state.is_empty_card_tab(&w.state.tabs[&tab]));
+    w.act(Action::Navigate {
+        tab: tab.clone(),
+        input: HOME.into(),
+    });
+    w.act(NewTabHome::opening(tab.clone()));
+    assert!(!w.state.leaves_empty_window(&tab));
+    w.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            url: Some("https://www.home.example/?start".into()),
+            loading: Some(false),
+            ..Default::default()
+        },
+    });
+    (w, win, tab)
+}
+
+#[test]
+fn a_redirected_home_is_visible_and_closes_the_window_unless_never_is_set() {
+    for keeps in [false, true] {
+        for mode in ["page", "commandBar"] {
+            let (mut w, win, tab) = replacement_home();
+            w.act(Action::SetLastTabKeepsWindow { keeps });
+            w.act(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("newTabOpens", mode),
+                from_sync: false,
+            });
+            let listed = &w.state.tabs[&tab];
+            assert!(!w.state.is_empty_card_tab(listed));
+            assert!(!w.state.hidden_empty_card(listed));
+            let saved = serde_json::to_value(listed.as_ref()).unwrap();
+            let restored: ardia_state::tabs::Tab = serde_json::from_value(saved).unwrap();
+            assert!(restored.live.new_tab_home.is_none());
+            let leaves = w.state.leaves_empty_window(&tab);
+            assert_eq!(leaves, keeps);
+            close_tab(&mut w, &tab, !leaves);
+            assert_eq!(w.state.windows.contains_key(&win), keeps);
+            check_invariants(&w.state);
+        }
+    }
+}
+
+#[test]
+fn an_empty_document_cannot_commit_a_home() {
+    let (mut w, _, blank) = world_with(None);
+    w.act(NewTabHome::opening(blank.clone()));
+    for new_tab_home in [None, Some(Some(NewTabHome::Committed))] {
+        w.act(Action::UpdatePage {
+            tab: blank.clone(),
+            update: PageUpdate {
+                new_tab_home,
+                loading: Some(false),
+                ..Default::default()
+            },
+        });
+        assert_eq!(
+            w.state.tabs[&blank].live.new_tab_home,
+            Some(NewTabHome::Opening)
+        );
+    }
+}
+
+#[test]
+fn home_history_changes_win_before_during_and_after_completion() {
+    for (initial_back, back, forward, changed) in [
+        (false, None, Some(true), true),
+        (true, None, Some(true), true),
+        (true, Some(false), None, true),
+        (true, Some(true), Some(false), false),
+    ] {
+        for history_at in 0..=2 {
+            let (mut w, win, _) = world_with(None);
+            let home = w.open_tab(&win, HOME);
+            w.act(Action::UpdatePage {
+                tab: home.clone(),
+                update: PageUpdate {
+                    can_go_back: Some(initial_back),
+                    ..Default::default()
+                },
+            });
+            w.act(NewTabHome::opening(home.clone()));
+            for step in 0..=2 {
+                let history = step == history_at;
+                w.act(Action::UpdatePage {
+                    tab: home.clone(),
+                    update: PageUpdate {
+                        can_go_back: back.filter(|_| history),
+                        can_go_forward: forward.filter(|_| history),
+                        loading: (step == 1).then_some(false),
+                        ..Default::default()
+                    },
+                });
+                let expected = if changed && step >= history_at {
+                    None
+                } else if step == 0 {
+                    Some(NewTabHome::Opening)
+                } else {
+                    Some(NewTabHome::Committed)
+                };
+                assert_eq!(w.state.tabs[&home].live.new_tab_home, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn history_already_present_at_the_home_commit_is_not_a_link_click() {
+    let (mut w, win, blank) = world_with(None);
+    let pin = w.open_tab(&win, "https://pin.example/");
+    group_pinned(&mut w, std::slice::from_ref(&pin), "Pinned", false);
+    let home = w.open_tab(&win, HOME);
+    w.close(&[&blank, &pin]);
+    assert!(w.state.leaves_empty_window(&home));
+    w.act(NewTabHome::opening(home.clone()));
+    for stage in [Some(NewTabHome::Committed), None] {
+        w.act(Action::UpdatePage {
+            tab: home.clone(),
+            update: PageUpdate {
+                new_tab_home: stage.map(Some),
+                url: Some(HOME.into()),
+                can_go_back: Some(true),
+                loading: Some(stage.is_some()),
+                ..Default::default()
+            },
+        });
+        assert!(!w.state.leaves_empty_window(&home));
+    }
+    w.act(Action::Navigate {
+        tab: home.clone(),
+        input: HOME.into(),
+    });
+    assert!(w.state.leaves_empty_window(&home));
+}
+
+#[test]
+fn a_home_loses_its_status_only_when_moved_to_a_different_window() {
+    for stage in [NewTabHome::Opening, NewTabHome::Committed] {
+        let (mut w, destination, old) = replacement_home();
+        w.act(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("shareTabsAcrossWindows", false),
+            from_sync: false,
+        });
+        let source = w.open();
+        let tab = w.open_tab(&source, HOME);
+        w.act(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                new_tab_home: Some(Some(stage)),
+                ..Default::default()
+            },
+        });
+        for window in [&source, &destination] {
+            w.act(Action::MoveTab {
+                tab: tab.clone(),
+                window: window.clone(),
+                index: 0,
+            });
+            let expected = (window == &source).then_some(stage);
+            assert_eq!(w.state.tabs[&tab].live.new_tab_home, expected);
+        }
+        close_tab(&mut w, &old, false);
+        w.act(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                url: Some(HOME.into()),
+                loading: Some(false),
+                ..Default::default()
+            },
+        });
+        assert!(w.state.leaves_empty_window(&tab));
+        close_tab(&mut w, &tab, false);
+        assert!(
+            w.state
+                .is_empty_card_tab(&w.state.tabs[&w.active(&destination)])
+        );
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn navigating_pinning_or_splitting_permanently_turns_a_home_into_a_regular_tab() {
+    for change in [
+        "typed",
+        "back",
+        "forward",
+        "link",
+        "pin",
+        "split",
+        "container",
+    ] {
+        let (mut w, win, tab) = replacement_home();
+        match change {
+            "typed" => {
+                w.act(Action::Navigate {
+                    tab: tab.clone(),
+                    input: HOME.into(),
+                });
+            }
+            "back" | "forward" | "link" => {
+                w.act(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: PageUpdate {
+                        url: (change == "link").then(|| "https://other.example/".into()),
+                        can_go_back: Some(change != "forward"),
+                        can_go_forward: Some(change == "forward"),
+                        ..Default::default()
+                    },
+                });
+            }
+            "container" => {
+                let profile = &w.state.tabs[&tab].profile_id;
+                let container = w.state.profiles[profile].containers[0].id.clone();
+                w.act(Action::MoveTabToContainer {
+                    tab: tab.clone(),
+                    container: Some(container),
+                });
+                assert_eq!(w.state.tabs[&tab].live.new_tab_home, None);
+            }
+            "pin" => {
+                pin_tabs(&mut w, std::slice::from_ref(&tab), TabPin::Row);
+                w.act(Action::SetPin {
+                    tab: tab.clone(),
+                    pin: None,
+                });
+            }
+            "split" => {
+                let other = w.open_tab(&win, "https://other.example/");
+                split_h(&mut w, &[tab.clone(), other.clone()]);
+                w.close(&[&other]);
+            }
+            _ => unreachable!(),
+        }
+        assert!(w.state.leaves_empty_window(&tab), "{change}");
+        close_tab(&mut w, &tab, false);
+        assert!(w.state.is_empty_card_tab(&w.state.tabs[&w.active(&win)]));
+    }
+}
+
 #[test]
 fn a_close_started_before_the_other_tab_left_still_keeps_the_window_when_the_engine_says_so() {
     let (mut w, win, blank) = world_with(None);
@@ -810,4 +1110,110 @@ fn a_close_started_before_the_other_tab_left_still_keeps_the_window_when_the_eng
     let landed = w.active(&win);
     assert!(w.state.is_empty_card_tab(&w.state.tabs[&landed]));
     check_invariants(&w.state);
+}
+
+#[test]
+fn deleting_a_container_clears_new_tab_home() {
+    let (mut w, _, tab) = replacement_home();
+    let profile = w.state.tabs[&tab].profile_id.clone();
+    let container = w.state.profiles[&profile].containers[0].id.clone();
+    w.act(Action::MoveTabToContainer {
+        tab: tab.clone(),
+        container: Some(container.clone()),
+    });
+    w.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            new_tab_home: Some(Some(NewTabHome::Committed)),
+            ..Default::default()
+        },
+    });
+    assert_eq!(
+        w.state.tabs[&tab].live.new_tab_home,
+        Some(NewTabHome::Committed)
+    );
+    w.act(Action::DeleteContainer { profile, container });
+    assert_eq!(w.state.tabs[&tab].container_id, None);
+    assert_eq!(w.state.tabs[&tab].live.new_tab_home, None);
+}
+
+#[test]
+fn the_close_button_on_an_untouched_home_beside_sleeping_top_apps_closes_the_window() {
+    for keeps in [false, true] {
+        for committed in [false, true] {
+            let (mut w, win, blank) = world_with(Some(
+                SettingsPatch::new()
+                    .set("newTabOpens", "page")
+                    .set("newTabUrl", HOME),
+            ));
+            w.act(Action::SetLastTabKeepsWindow { keeps });
+            let pin = w.open_tab(&win, "https://app.example/");
+            pin_tabs(&mut w, std::slice::from_ref(&pin), TabPin::TILE);
+            let page = w.open_tab(&win, "https://page.example/");
+            w.close(&[&blank, &pin]);
+            assert!(
+                !w.state
+                    .pointer_close_closes_window(std::slice::from_ref(&page))
+            );
+            let closes = last_closes_window(&w, &page, Route::Pointer);
+            close_tab(&mut w, &page, closes);
+            assert!(w.state.windows.contains_key(&win), "keeps={keeps}");
+            let home = w.active(&win);
+            w.act(Action::Navigate {
+                tab: home.clone(),
+                input: HOME.into(),
+            });
+            w.act(NewTabHome::opening(home.clone()));
+            if committed {
+                w.act(Action::UpdatePage {
+                    tab: home.clone(),
+                    update: PageUpdate {
+                        url: Some(HOME.into()),
+                        loading: Some(false),
+                        ..Default::default()
+                    },
+                });
+            }
+            let pointer = last_closes_window(&w, &home, Route::Pointer);
+            let command_w = last_closes_window(&w, &home, Route::CommandW);
+            assert_eq!(pointer, !keeps, "keeps={keeps} committed={committed}");
+            assert_eq!(pointer, command_w, "keeps={keeps} committed={committed}");
+            close_tab(&mut w, &home, pointer);
+            assert_eq!(
+                w.state.windows.contains_key(&win),
+                keeps,
+                "keeps={keeps} committed={committed}"
+            );
+            check_invariants(&w.state);
+        }
+    }
+}
+
+#[test]
+fn the_close_button_agrees_with_command_w_on_every_untouched_last_tab() {
+    for keeps in [false, true] {
+        for mode in ["page", "commandBar"] {
+            for pinned in [false, true] {
+                let patch = SettingsPatch::new().set("newTabOpens", mode);
+                let (mut w, win, blank) = world_with(Some(patch));
+                w.act(Action::SetLastTabKeepsWindow { keeps });
+                if pinned {
+                    let pin = w.open_tab(&win, "https://app.example/");
+                    pin_tabs(&mut w, std::slice::from_ref(&pin), TabPin::TILE);
+                    w.close(&[&pin]);
+                }
+                let label = format!("keeps={keeps} mode={mode} pinned={pinned}");
+                assert!(w.state.is_empty_card_tab(&w.state.tabs[&blank]), "{label}");
+                assert_eq!(
+                    last_closes_window(&w, &blank, Route::Pointer),
+                    last_closes_window(&w, &blank, Route::CommandW) && !keeps,
+                    "{label}"
+                );
+                let closes = last_closes_window(&w, &blank, Route::Pointer);
+                close_tab(&mut w, &blank, closes);
+                assert_eq!(w.state.windows.contains_key(&win), keeps, "{label}");
+                check_invariants(&w.state);
+            }
+        }
+    }
 }

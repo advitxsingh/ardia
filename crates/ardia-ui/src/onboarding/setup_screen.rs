@@ -1,4 +1,5 @@
 use crate::primitives::controls::flow_buttons;
+use crate::primitives::tokens::typography::TextRole;
 use ardia_state::Action;
 use ardia_state::actions::ProfilePatch;
 use ardia_state::settings::SettingsPatch;
@@ -12,8 +13,10 @@ use gpui::{
 use super::OnboardingWindowView;
 use super::flow::{QuestionId, Step};
 use super::parts;
+use super::pins::PinTarget;
 use super::setup_code::{self, SetupChoices};
 use super::source::app_icon;
+use crate::primitives::controls::text_field_box;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
 use crate::scale::px;
 
@@ -40,7 +43,7 @@ impl OnboardingWindowView {
                     text: ink.title,
                     placeholder: ink.steps,
                     caret: ink.title,
-                    selection: ink.tile_border_selected,
+                    selection: ink.p.selection,
                     ..InputStyle::default()
                 },
                 cx,
@@ -83,9 +86,12 @@ impl OnboardingWindowView {
             return;
         };
         let text = input.read(cx).text().to_owned();
-        match setup_code::decode(&text) {
+        match setup_code::decode(&text).and_then(|choices| {
+            let pin_target = self.ensure_pin_target(choices.pins.as_deref().unwrap_or_default())?;
+            self.apply_choices(&choices, pin_target.as_ref())?;
+            Ok(choices)
+        }) {
             Ok(choices) => {
-                self.apply_choices(&choices);
                 let lines = setup_code::describe(&choices);
                 self.adopt_choices(&choices, lines.clone());
                 self.setup_code = Some(SetupCode::Applied(lines));
@@ -100,7 +106,11 @@ impl OnboardingWindowView {
         cx.notify();
     }
 
-    fn apply_choices(&mut self, choices: &SetupChoices) {
+    fn apply_choices(
+        &mut self,
+        choices: &SetupChoices,
+        pin_target: Option<&PinTarget>,
+    ) -> Result<(), &'static str> {
         let settings = choices.settings.clone();
         if !settings.is_empty() {
             self.host
@@ -113,8 +123,11 @@ impl OnboardingWindowView {
             .as_deref()
             .and_then(|key| ProfileColor::ALL.into_iter().find(|c| c.key() == key))
         {
+            let profile = pin_target
+                .map(|target| target.profile.clone())
+                .unwrap_or_else(|| self.profile());
             self.host.dispatch(Action::UpdateProfile {
-                profile: self.profile(),
+                profile,
                 patch: ProfilePatch {
                     color: Some(color),
                     theme: Some(None),
@@ -122,17 +135,11 @@ impl OnboardingWindowView {
                 },
             });
         }
-        let pins: Vec<String> = choices
-            .pins
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|pin| super::copy::PINNABLE_SITES.iter().any(|s| s.id == pin))
-            .collect();
-        if !pins.is_empty() {
-            self.pin_sites(&pins);
+        if let (Some(target), Some(pins)) = (pin_target, choices.pins.as_deref()) {
+            self.pin_sites_into(target, pins)?;
         }
         self.refresh_state();
+        Ok(())
     }
 
     fn adopt_choices(&mut self, choices: &SetupChoices, lines: Vec<String>) {
@@ -140,6 +147,7 @@ impl OnboardingWindowView {
             self.flow.draft.remove(key);
             self.flow.baseline.remove(key);
         }
+        self.release_settled_layout_owner();
         if choices.color.is_some() {
             self.flow.color_baseline = None;
             self.look_baseline = None;
@@ -158,7 +166,7 @@ impl OnboardingWindowView {
         self.save_progress();
     }
 
-    pub(crate) fn setup_code_section(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn setup_code_section(&self) -> Option<AnyElement> {
         let ink = self.ink();
         match self.setup_code.as_ref()? {
             SetupCode::Applied(_) => Some(super::screens::section_layout(
@@ -168,29 +176,12 @@ impl OnboardingWindowView {
                 &ink,
             )),
             SetupCode::Entering { input, error, .. } => {
-                let input = input.clone();
                 let error = *error;
-                let focus_click = cx.listener(move |_, _: &gpui::ClickEvent, window, cx| {
-                    focus_input(&input, window, cx)
-                });
-                let field_input = match self.setup_code.as_ref() {
-                    Some(SetupCode::Entering { input, .. }) => input.clone(),
-                    _ => return None,
-                };
-                let field = parts::panel(&ink)
+                let field = text_field_box(input, &self.look.p, error.is_some())
                     .id("onboarding-setup-code-field")
                     .h(px(CODE_FIELD_HEIGHT))
-                    .px(px(space::XL))
-                    .bg(ink.row)
-                    .when(error.is_some(), |this| {
-                        this.border_color(ink.tile_border_selected)
-                    })
-                    .flex()
-                    .items_center()
                     .font_family(crate::look::mono_font())
-                    .cursor_text()
-                    .on_click(focus_click)
-                    .child(div().flex_1().child(field_input));
+                    .child(div().flex_1().min_w_0().child(input.clone()));
                 let mut body = vec![field.into_any_element()];
                 if let Some(error) = error {
                     body.push(
@@ -299,9 +290,8 @@ impl OnboardingWindowView {
                     .flex_col()
                     .gap(px(space::M))
                     .child(
-                        div()
-                            .text_size(px(crate::primitives::tokens::type_size::caption()))
-                            .line_height(px(crate::primitives::tokens::line_height::caption()))
+                        TextRole::Caption
+                            .apply(div())
                             .text_color(ink.subtitle)
                             .child(SharedString::from(heading.to_owned())),
                     )

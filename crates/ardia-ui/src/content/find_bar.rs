@@ -5,8 +5,8 @@ use ardia_state::TabId;
 use ardia_state::tabs::FindState;
 use ardia_theme::tokens::{bar_button, icon_button, radius, space};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Entity, FontWeight, Hsla, IntoElement, ParentElement,
-    SharedString, Styled, div, prelude::*,
+    AnyElement, Entity, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
+    prelude::*,
 };
 
 use crate::host::{REPLACE_NOTE_MS, ReplaceNote};
@@ -18,6 +18,10 @@ use crate::primitives::text_input::TextInput;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
+mod memory;
+
+pub use memory::{FindMemory, ReplaceDrafts};
+
 pub const FIND_WIDTH: f32 = 340.0;
 pub const FIND_HEIGHT: f32 = 40.0;
 pub const FIND_TOP: f32 = FIND_RIGHT;
@@ -27,11 +31,10 @@ pub fn find_font() -> f32 {
     crate::primitives::tokens::type_size::title()
 }
 pub const FIND_PLACEHOLDER: &str = "Find on Page";
-pub const FIND_APPEAR: Duration = Duration::from_millis(150);
-pub const FIND_APPEAR_RISE: f32 = 6.0;
 const BUTTON_BOX: f32 = icon_button::L.box_size;
 const INLINE_WIDTH: f32 = 264.;
 const ACTION_ROW: f32 = BUTTON_BOX + space::XXS;
+const ROW_PADDING: f32 = space::XS;
 const DECORATED_WIDTH: f32 = 112.;
 const BUTTONS_WIDTH: f32 = 3. * BUTTON_BOX + space::L;
 const NARROW_PADDING: f32 = ardia_theme::tokens::space::XXS;
@@ -60,7 +63,11 @@ pub fn match_count(find: &FindState) -> MatchCount {
 }
 
 pub fn appear_offset(progress: f32) -> f32 {
-    -FIND_APPEAR_RISE * (1.0 - progress.clamp(0.0, 1.0))
+    -crate::window::overlay_stage::appear_travel(progress)
+}
+
+pub(crate) fn no_results_ink(p: &crate::look::Palette) -> gpui::Hsla {
+    p.panel_text.destructive
 }
 
 fn counter(find: &FindState, c: &Chrome, live: bool) -> Option<AnyElement> {
@@ -74,7 +81,7 @@ fn counter(find: &FindState, c: &Chrome, live: bool) -> Option<AnyElement> {
         MatchCount::Hidden => None,
         MatchCount::NoResults => Some(
             label
-                .text_color(p.destructive)
+                .text_color(no_results_ink(p))
                 .child(crate::i18n::t("No results"))
                 .into_any_element(),
         ),
@@ -124,97 +131,6 @@ pub struct ReplaceRow<'a> {
     pub input: &'a Entity<TextInput>,
     pub draft: Option<&'a str>,
     pub note: Option<ReplaceNote>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ReplaceDrafts {
-    live: Option<TabId>,
-    kept: std::collections::HashMap<TabId, String>,
-}
-
-impl ReplaceDrafts {
-    pub fn sync(
-        &mut self,
-        live_text: &str,
-        live: Option<&TabId>,
-        shown: &[TabId],
-    ) -> Option<String> {
-        if self.live.as_ref() == live {
-            self.kept.retain(|tab, _| shown.contains(tab));
-            return None;
-        }
-        if let Some(left) = self.live.take()
-            && shown.contains(&left)
-            && !live_text.is_empty()
-        {
-            ardia_telemetry::counts::count("find_replace_drafts_kept");
-            self.kept.insert(left, live_text.to_owned());
-        }
-        self.kept.retain(|tab, _| shown.contains(tab));
-        self.live = live.cloned();
-        Some(
-            live.and_then(|tab| self.kept.remove(tab))
-                .unwrap_or_default(),
-        )
-    }
-
-    pub fn draft(&self, tab: &TabId) -> Option<&str> {
-        self.kept.get(tab).map(String::as_str)
-    }
-}
-
-#[derive(Default)]
-pub struct FindMemory {
-    drafts: ReplaceDrafts,
-    scrolls: std::collections::HashMap<TabId, gpui::ScrollHandle>,
-}
-
-impl FindMemory {
-    pub fn sync(
-        &mut self,
-        state: &ardia_state::BrowserState,
-        live_text: &str,
-        live: Option<TabId>,
-        shown: &[TabId],
-    ) -> Option<String> {
-        self.scrolls.retain(|tab, _| {
-            state
-                .tab(tab.as_str())
-                .is_some_and(|tab| tab.live.find.open)
-        });
-        for tab in shown.iter().chain(live.as_ref()) {
-            self.scrolls.entry(tab.clone()).or_default();
-        }
-        self.drafts.sync(live_text, live.as_ref(), shown)
-    }
-
-    pub fn reveal_query(&mut self, tab: &TabId) {
-        self.scrolls
-            .entry(tab.clone())
-            .or_default()
-            .set_offset(Default::default());
-    }
-
-    pub fn draft(&self, tab: &TabId) -> Option<&str> {
-        self.drafts.draft(tab)
-    }
-
-    pub fn pane<'a>(
-        &'a self,
-        tab: &'a TabId,
-        rect: Rect,
-        corner_plate: Option<Rect>,
-        input: Option<&'a Entity<TextInput>>,
-    ) -> FindPane<'a> {
-        FindPane {
-            tab,
-            rect,
-            corner_plate,
-            input,
-            scroll: self.scrolls.get(tab),
-            in_flow: false,
-        }
-    }
 }
 
 fn replace_button(c: &Chrome, width: f32, live: bool, has_query: bool, all: bool) -> AnyElement {
@@ -332,6 +248,16 @@ pub struct FindPane<'a> {
     pub input: Option<&'a Entity<TextInput>>,
     pub scroll: Option<&'a gpui::ScrollHandle>,
     pub in_flow: bool,
+    pub shown: f32,
+    pub moving: bool,
+    pub kept: Option<&'a FindState>,
+    pub shift: Option<f32>,
+}
+
+impl FindPane<'_> {
+    pub fn shifted(self, shift: Option<f32>) -> Self {
+        FindPane { shift, ..self }
+    }
 }
 
 pub(crate) fn fit_split_finds<T>(page: Rect, stock: bool, finds: &mut [(T, Rect, bool)]) {
@@ -386,6 +312,27 @@ pub fn find_bar_rect(page: Rect, corner_plate: Option<Rect>) -> Rect {
     Rect::new(left, edge + FIND_TOP, width, row_height(width, FIND_HEIGHT))
 }
 
+pub fn find_bar_claim(page: Rect, corner_plate: Option<Rect>, replace: bool) -> Rect {
+    let mut rect = find_bar_rect(page, corner_plate);
+    if rect.w < DECORATED_WIDTH {
+        let buttons_per_row = ((rect.w - ROW_INSETS + space::XXS) / ACTION_ROW)
+            .floor()
+            .max(1.);
+        let rows = (3. / buttons_per_row).ceil();
+        rect.h = rect
+            .h
+            .max(2. * ROW_PADDING + BUTTON_BOX + rows * ACTION_ROW + 2. * POPOVER_BORDER);
+    }
+    if replace {
+        Rect {
+            h: rect.h + row_height(rect.w, REPLACE_HEIGHT) + POPOVER_BORDER,
+            ..rect
+        }
+    } else {
+        rect
+    }
+}
+
 fn find_row(
     c: &Chrome,
     width: f32,
@@ -407,7 +354,12 @@ fn find_row(
     let (size, gap, right, height) = if replace {
         (14., space::XS, space::S, REPLACE_HEIGHT)
     } else {
-        (15., space::XXS, space::XS, FIND_HEIGHT)
+        (
+            15.,
+            space::XXS,
+            ardia_theme::tokens::centered_inset(FIND_HEIGHT, BUTTON_BOX),
+            FIND_HEIGHT,
+        )
     };
     let field = div()
         .flex()
@@ -466,7 +418,7 @@ fn find_row(
             } else {
                 space::M
             }))
-            .py(px(5.))
+            .py(px(ROW_PADDING))
             .child(field.mx(px(margin)).h(px(BUTTON_BOX)))
             .child(actions)
     } else {
@@ -486,6 +438,9 @@ pub fn find_bar(
     replace: Option<ReplaceRow<'_>>,
 ) -> AnyElement {
     let page = pane.rect;
+    let find = pane.kept.unwrap_or(find);
+    let leaving = pane.kept.is_some();
+    let shown = pane.shown;
     let live = pane.input.is_some();
     let p = c.p;
     let none = find.count.unwrap_or(0) == 0;
@@ -498,7 +453,7 @@ pub fn find_bar(
     let (left, top) = if pane.in_flow {
         (left - page.x, 0.)
     } else {
-        (left, top)
+        (left, top + pane.shift.unwrap_or_default())
     };
     let has_query = !find.query.is_empty();
     let buttons = div()
@@ -542,6 +497,7 @@ pub fn find_bar(
         })
         .child(
             find_button("find-close", Icon::XMark, c, live)
+                .observed_control(crate::press_telemetry::dead_click::FIND_CLOSE)
                 .tooltip("Done (Esc)", p)
                 .on_click(c.emit.click(Msg::FindIn(pane.tab.clone(), FindMsg::Close))),
         );
@@ -573,10 +529,21 @@ pub fn find_bar(
         SharedString::from(format!("find-bar:{}", pane.tab)),
         radius::card(),
     )
-    .occlude()
-    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-    .debug_selector(move || if live { "find-bar" } else { "find-bar-pane" }.into())
+    .when(!leaving, |this| {
+        this.occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    })
+    .debug_selector(move || {
+        if leaving {
+            "find-bar-leaving"
+        } else if live {
+            "find-bar"
+        } else {
+            "find-bar-pane"
+        }
+        .into()
+    })
     .when(!pane.in_flow, |this| {
         this.absolute().max_h(px((page.bottom() - top).max(0.)))
     })
@@ -591,18 +558,33 @@ pub fn find_bar(
     .flex_col()
     .overflow_hidden()
     .text_color(p.text)
+    .top(px(top + appear_offset(shown)))
+    .when(shown < 1.0, |this| this.opacity(shown))
     .child(crate::chrome_surfaces::find(c, pane.tab, rows))
-    .with_animation(
-        SharedString::from(format!("find-bar-appear:{}", pane.tab)),
-        Animation::new(FIND_APPEAR)
-            .with_easing(|t| crate::primitives::tokens::Curve::Enter.ease(t)),
-        move |bar, progress| bar.opacity(progress).top(px(top + appear_offset(progress))),
-    )
+    .when(pane.moving, |this| {
+        this.child(crate::sidebar::tab_row::frame_pump())
+    })
+    .children(pane.shift.map(|_| {
+        crate::window::overlay_stage::measure(
+            c.window.id.as_str(),
+            crate::window::overlay_stage::StageKey::Find(pane.tab.clone()),
+        )
+    }))
     .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_find_claim_includes_every_wrapped_button_row() {
+        use super::*;
+        let claim = |width| find_bar_claim(Rect::new(0., 0., width, 400.), None, false);
+        let wrapped = claim(64.);
+        assert!(wrapped.h >= 90.);
+        assert_eq!(claim(48.).h, wrapped.h + ACTION_ROW);
+        assert_eq!(claim(100.).h, FIND_HEIGHT + ACTION_ROW);
+    }
+
     #[test]
     fn replace_drafts_belong_to_their_tab_and_go_when_its_bar_goes() {
         let (a, b) = (ardia_state::TabId::from("a"), ardia_state::TabId::from("b"));

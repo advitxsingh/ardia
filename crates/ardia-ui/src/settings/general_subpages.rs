@@ -1,9 +1,10 @@
+use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use crate::settings::data::grouped_thousands;
 use crate::settings::subpages::{row, tagged};
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, SharedString,
-    Styled, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    AnyElement, Context, Entity, Hsla, IntoElement, ParentElement, SharedString, Styled, Window,
+    div, linear_color_stop, linear_gradient, prelude::*,
 };
 use serde_json::Value;
 
@@ -25,7 +26,7 @@ use crate::settings::memo::{
     DESCRIBED_ROW_ESTIMATE, Listed, ROW_ESTIMATE, group_piece, grouped_list, wrapped,
 };
 use crate::settings::panes;
-use crate::settings::subpages::{COMMAND, TitleLine, header};
+use crate::settings::subpages::{COMMAND, Sheet, TitleLine, header};
 use crate::site::model::{
     BlockerList, ContentBlockerCommand, ContentBlockerView, HiddenElement, hidden_element_title,
     parse_hiding_filter,
@@ -352,10 +353,7 @@ pub fn search_controlled_row(view: &SettingsWindowView) -> AnyElement {
 pub fn content_blocking_control(view: &SettingsWindowView, row_id: &'static str) -> AnyElement {
     let category = category_of_row(row_id).unwrap_or("ads");
     let blocker = frame_blocker(view);
-    if blocker.is_none() && !view.sub.blocker_asked.replace(true) {
-        view.host
-            .content_blocker_command(ContentBlockerCommand::Refresh);
-    }
+    ask_for_blocker_once(view, blocker);
     let available = blocker_available(blocker);
     let on = available.is_some_and(|b| category_on(b, category));
     let emit = view.emit.clone();
@@ -379,6 +377,17 @@ pub fn content_blocking_control(view: &SettingsWindowView, row_id: &'static str)
             }),
         )
         .into_any_element()
+}
+
+pub fn asks_for_blocker(view: Option<&ContentBlockerView>) -> bool {
+    blocker_available(view).is_none()
+}
+
+fn ask_for_blocker_once(view: &SettingsWindowView, blocker: Option<&ContentBlockerView>) {
+    if asks_for_blocker(blocker) && !view.sub.blocker_asked.replace(true) {
+        view.host
+            .content_blocker_command(ContentBlockerCommand::Refresh);
+    }
 }
 
 pub fn blocker_unavailable(view: &SettingsWindowView) -> bool {
@@ -448,7 +457,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
         .iter()
         .map(|list| {
             row(format!("custom-list:{}", list.id), &p)
-                .title_element(checkbox_title(
+                .check_title(checkbox_title(
                     view,
                     format!("check:list:{}", list.id),
                     list.enabled,
@@ -522,7 +531,7 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
                         filters_text(list.filters)
                     };
                     row(format!("list:{}", list.id), &p)
-                        .title_element(checkbox_title(
+                        .check_title(checkbox_title(
                             view,
                             format!("check:list:{}", list.id),
                             list.enabled,
@@ -577,10 +586,9 @@ pub fn filter_lists_page(view: &SettingsWindowView) -> AnyElement {
     out.extend(my_filters_section(view));
     if let Some(blocker) = available {
         out.push(
-            div()
+            TextRole::Caption
+                .apply(div())
                 .mt(px(space::XXL))
-                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                .line_height(px(crate::primitives::tokens::line_height::caption()))
                 .text_color(p.text_tertiary)
                 .child(rules_footnote(blocker))
                 .into_any_element(),
@@ -664,25 +672,14 @@ fn hidden_elements_section(view: &SettingsWindowView) -> Vec<AnyElement> {
         return Vec::new();
     }
     let picker = several.then(|| {
-        let label = view
-            .state
-            .profile(profile.as_str())
-            .map(|found| found.name.clone())
-            .unwrap_or_default();
-        let items = view
-            .state
-            .profile_order
-            .iter()
-            .filter_map(|id| view.state.profile(id.as_str()))
-            .map(|found| panes::PopupItem {
-                value: Some(SharedString::from(found.id.to_string())),
-                label: SharedString::from(found.name.clone()),
-                checked: found.id == profile,
-                verbatim: true,
-                msgs: vec![sub(format_args!("hidden:profile:{}", found.id))],
-            })
-            .collect();
-        panes::popup(view, "hiddenElementsProfile", label, 0., false, items)
+        panes::profile_popup(
+            view,
+            "hiddenElementsProfile",
+            "Profile",
+            profile.as_str(),
+            0.,
+            |id| sub(format_args!("hidden:profile:{id}")),
+        )
     });
     let note = if hosts.rows.is_empty() {
         NOTHING_HIDDEN
@@ -1226,12 +1223,11 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
             .items_with(sent.revision, sent.items.len(), |ix| sent.items[ix].clone())
             .render(|ix, _| match sent.rows[ix] {
                 SentPiece::Title(title) => wrapped(
-                    div().mt(px(14.)).child(
-                        div()
+                    div().mt(px(space::XL)).child(
+                        TextRole::SupportingEmphasis
+                            .apply(div())
                             .mb(px(space::S))
                             .px(px(space::XXS))
-                            .text_size(px(crate::primitives::tokens::type_size::small()))
-                            .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text_secondary)
                             .child(title),
                     ),
@@ -1248,9 +1244,8 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
                     last,
                     row(format!("sent:{title}:{index}"), &p)
                         .title_element(
-                            div()
-                                .text_size(px(crate::primitives::tokens::type_size::small()))
-                                .line_height(px(crate::primitives::tokens::line_height::small()))
+                            TextRole::Supporting
+                                .apply(div())
                                 .child(SharedString::new_static(text.as_str())),
                         )
                         .into_any_element(),
@@ -1258,10 +1253,9 @@ pub fn crash_details_page(view: &SettingsWindowView) -> AnyElement {
             }),
     );
     out.push(
-        div()
-            .mt(px(14.))
-            .text_size(px(crate::primitives::tokens::type_size::caption()))
-            .line_height(px(crate::primitives::tokens::line_height::caption()))
+        TextRole::Caption
+            .apply(div())
+            .mt(px(space::XL))
             .text_color(p.text_tertiary)
             .child(data::SHARING_FOOTNOTE)
             .into_any_element(),
@@ -1513,7 +1507,7 @@ pub fn run(
             }
         }
         "crash:resetSheet" => {
-            view.sub.sheet = Some(crate::settings::subpages::Sheet::ResetId { done: None });
+            view.sub.open_editor(Sheet::ResetId { done: None });
         }
         "crash:reset" => {
             let reply = view.host.settings_call(SettingsCall::ResetAnonymousId);

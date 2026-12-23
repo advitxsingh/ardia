@@ -11,10 +11,11 @@ use gpui::{
 };
 
 use super::page_chrome_counts::{sharing_on, taken};
-use super::support::{Browser, profile_of};
+use super::support::{Browser, FRAME, SteppedClock, profile_of};
 use crate::UiHost;
 use crate::mock::MockUiHost;
 use crate::sidebar::mouse_buttons::STEP_COUNT;
+use crate::sidebar::{motion_clock, pager};
 
 const BACK: MouseButton = MouseButton::Navigate(NavigationDirection::Back);
 const FORWARD: MouseButton = MouseButton::Navigate(NavigationDirection::Forward);
@@ -101,17 +102,31 @@ fn the_side_buttons_over_the_sidebar_page_through_profiles_without_wrapping(
 
 #[gpui::test]
 fn the_side_buttons_slide_the_pages_like_a_swipe(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let (browser, order) = three_profiles(cx);
-    let window = browser.window.as_str().to_owned();
+    let window = browser.window.as_str();
     let sidebar = browser.drawn(cx, "sidebar");
     let at = sidebar.center();
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_move(at, None, Modifiers::none());
     visual.simulate_mouse_down(at, FORWARD, Modifiers::none());
-    let moving = crate::sidebar::pager::with_pager(&window, |pager| pager.animating());
-    assert!(moving, "the pages slide to the next profile");
+    assert!(
+        pager::settling(window),
+        "the pages slide to the next profile"
+    );
+    assert_eq!(
+        pager::pager_position(window, motion_clock::now()),
+        Some(0.0)
+    );
     visual.simulate_mouse_up(at, FORWARD, Modifiers::none());
     visual.run_until_parked();
+    motion_clock::advance(FRAME);
+    browser.redraw(cx);
+    let position = pager::pager_position(window, motion_clock::now()).expect("still sliding");
+    assert!(
+        position > 0.0 && position < 1.0,
+        "first frame at {position}"
+    );
     assert_eq!(profile_of(&browser), order[1]);
 }
 
@@ -227,7 +242,7 @@ fn side_buttons_page_a_hovered_floating_sidebar_without_closing_it(cx: &mut Test
     let (browser, order) = three_profiles(cx);
     let page = browser.drawn(cx, "page").center();
     browser.keys(cx, "cmd-s");
-    browser.update(cx, |view, _, _| view.dock.snap(0.0));
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
     browser.redraw(cx);
     assert!(browser.bounds(cx, "sidebar").is_none());
     let mut visual = browser.visual(cx);
@@ -379,13 +394,14 @@ fn escape_cancels_sidebar_resize_and_cross_window_strip_drag(cx: &mut TestAppCon
     let restored_handle = browser.drawn(cx, "sidebar-resize");
     assert_eq!(restored_handle.origin.x, handle.origin.x);
 
+    let _clock = super::support::SteppedClock::start();
     let second = browser.new_tab(cx, "https://b.test/");
     browser.split_tabs(
         cx,
         vec![tab.clone(), second],
         ardia_state::model::Orientation::Horizontal,
     );
-    browser.redraw(cx);
+    browser.settle_split_motion(cx);
     let initial_split_slots = browser
         .state()
         .split_of(tab.as_str())

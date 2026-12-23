@@ -59,7 +59,7 @@ impl Serialize for Session<'_> {
             "windowOrder" => Sequence(windows.map(|w| &w.id)),
             "focusedWindowId" => state.focus_order.iter().find(|id| saved.contains(id)),
             "lastProfileId" => state.last_profile_id,
-            "tabs" => Table(state.tabs.values().filter(|t| saved.contains(&t.window_id) && !t.profile_id.is_incognito() && !t.live.peek).map(|t| (&t.id, t)), tables),
+            "tabs" => Table(state.tabs.values().filter(|t| saved.contains(&t.window_id) && !t.profile_id.is_incognito() && !t.live.peek).map(|t| (&t.id, t.saved())), tables),
             "groups" => Table(state.groups.values().filter(|g| saved.contains(&g.window_id)).map(|g| (&g.id, g)), tables),
             "splits" => Table(state.splits.values().filter(|v| saved.contains(&v.window_id)).map(|v| (&v.id, v)), tables),
             "closedTabs" => Sequence(closed.tabs.iter().filter(|c| !c.tab.profile_id.is_incognito())),
@@ -73,13 +73,26 @@ impl Serialize for Session<'_> {
             "cleanedTabs" => Sequence(closed.cleaned_tabs.iter().filter(|c| !c.tab.profile_id.is_incognito())),
             "version" => WRITTEN_SESSION_VERSION,
         }
+        if !persisted.data_to_delete.is_empty() {
+            out.serialize_entry("profileDataToDelete", &persisted.data_to_delete)?;
+        }
         out.end()
     }
 }
 
+const SESSION_BUDGET_BYTES: usize = crate::persistence::Limits::SESSION.max_bytes
+    - r#"{"backupAt":-9223372036854775808,"session":}"#.len();
+
 impl BrowserState {
     pub fn session_json(&self) -> String {
-        serde_json::to_string(&Session(self)).unwrap_or_else(|_| "{}".to_owned())
+        let json = serde_json::to_string(&Session(self)).unwrap_or_else(|_| "{}".to_owned());
+        if json.len() <= SESSION_BUDGET_BYTES {
+            return json;
+        }
+        drop(json);
+        crate::tabs::pins::without_pinned_favicons(|| {
+            serde_json::to_string(&Session(self)).unwrap_or_else(|_| "{}".to_owned())
+        })
     }
 }
 

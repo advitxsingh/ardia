@@ -46,7 +46,7 @@ pub const LIST_SLIDE: Timing = Timing {
 };
 
 pub const GROUP_FOLD: Timing = Timing {
-    ms: group_list::motion::FOLD_MS,
+    ms: group_list::motion::FOLD.as_millis() as u64,
     curve: group_list::motion::FOLD_CURVE,
 };
 
@@ -497,7 +497,10 @@ fn capture_paced(stage: &Stage, cx: &mut Cx, n: usize, pace: Pace) -> Option<Fra
         })
         .collect();
     let mut v = visual(b, cx);
-    let sidebar = v.debug_bounds("sidebar");
+    let sidebar = v.debug_bounds("sidebar").map(|sidebar| {
+        v.debug_bounds("sidebar-clip")
+            .map_or(sidebar, |clip| sidebar.intersect(&clip))
+    });
     let mut all = view_tab_ids(b);
     all.extend_from_slice(&stage.tabs);
     let keys = sorted_unique(all.iter().map(|t| t.as_str().to_owned()));
@@ -837,7 +840,9 @@ pub fn continuity(film: &Film) -> Vec<Violation> {
                 let (sl, sr) = horiz(s);
                 rl >= sl.max(0.0) - SLOP && rr <= sr + SLOP
             });
-            let unmasked = h_of(row.bounds.intersect(&row.clip)) >= h - SLOP;
+            let shown = row.bounds.intersect(&row.clip);
+            let (sl, sr) = horiz(shown);
+            let unmasked = h_of(shown) >= h - SLOP && sr - sl >= rr - rl - SLOP;
             let in_view = frame.view_span(row).is_some_and(|(a, b)| b - a >= h - SLOP);
             let fill = frame.lit(k).and_then(|l| l.fill);
             let mut earlier = film.frames.iter().take_while(|f| f.n < n);
@@ -1436,7 +1441,7 @@ impl Setup {
             Setup::PeekReady => {
                 let s = Setup::Glass.build(cx);
                 s.browser.keys(cx, "cmd-s");
-                with_view(&s.browser, cx, |v, _, _| v.dock.snap(0.0));
+                with_view(&s.browser, cx, |v, _, _| v.snap_dock(0.0));
                 s.browser.redraw(cx);
                 s
             }
@@ -1509,10 +1514,10 @@ impl Act {
                 drag_move(&mut v, from + point(px(0.), px(-12.)));
                 drag_move(&mut v, on);
                 drag_move(&mut v, on);
-                std::thread::sleep(Duration::from_millis(drag::SPLIT_HOLD_MS + 40));
+                std::thread::sleep(Duration::from_millis(drag::SPLIT_HOLD_DEBOUNCE_MS + 40));
                 drag_move(&mut v, on + point(px(1.), px(0.)));
                 if split {
-                    let ms = drag::SPLIT_STAGE_MS - drag::SPLIT_HOLD_MS + 40;
+                    let ms = drag::SPLIT_STAGE_DEBOUNCE_MS - drag::SPLIT_HOLD_DEBOUNCE_MS + 40;
                     std::thread::sleep(Duration::from_millis(ms));
                     v.simulate_mouse_move(on + point(px(2.), px(0.)), LEFT, NO_MODS);
                 } else {
