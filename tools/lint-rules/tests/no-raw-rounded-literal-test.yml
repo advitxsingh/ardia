@@ -8,6 +8,7 @@ valid:
   - "fn quad() -> Corners<Pixels> { Corners::all(px(radius::control())) }"
   - "fn quad() -> Corners<Pixels> { Wrapper::<Corners>::all(px(6.)) }"
   - "fn quad() -> Corners<Pixels> { <OtherCorners>::all(px(6.)) }"
+  - "fn quad() -> Corners<Pixels> { Wrapper::<Corners<Pixels>>::all(px(6.)) }"
 invalid:
   - "fn box_view() -> Div { div().rounded(px(2.)) }"
   - "fn box_view() -> Div { div().rounded_tl(px(3.5)) }"
@@ -19,3 +20,5 @@ invalid:
   - "fn quad() -> Corners<Pixels> { gpui::Corners::all(px(6.)) }"
   - "fn quad() -> Corners<Pixels> { <Corners>::all(px(6.)) }"
   - "fn quad() -> Corners<Pixels> { <gpui::Corners>::all(px(6.)) }"
+  - "fn quad() -> Corners<Pixels> { <Corners<Pixels>>::all(px(6.)) }"
+  - "fn quad() -> Corners<Pixels> { <gpui::Corners<_>>::all(px(6.)) }"
