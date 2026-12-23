@@ -400,31 +400,33 @@ pub fn still_loading(web: &WKWebView) -> bool {
     !load_dropped(web) && unsafe { web.isLoading() }
 }
 
-fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    if load_dropped(web) && responds(web, sel!(_committedURL)) {
-        let showing: Option<Retained<NSURL>> = unsafe { msg_send![web, _committedURL] };
-        if showing.is_some() {
-            return showing;
-        }
-    }
+fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     unsafe { web.backForwardList().currentItem().map(|item| item.URL()) }
+}
+
+fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if !load_dropped(web) {
+        return listed_address(web);
+    }
+    if !responds(web, sel!(_committedURL)) {
+        return None;
+    }
+    unsafe { msg_send![web, _committedURL] }
 }
 
 pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     if load_dropped(web) {
-        return committed_address(web);
+        return committed_address(web).or_else(|| listed_address(web));
     }
     unsafe { web.URL() }
 }
 
 pub fn current_url(web: &WKWebView) -> String {
-    unsafe {
-        shown_address(web)
-            .or_else(|| web.backForwardList().currentItem().map(|item| item.URL()))
-            .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default()
-    }
+    shown_address(web)
+        .or_else(|| listed_address(web))
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 fn theme_hex(web: &WKWebView) -> Option<String> {

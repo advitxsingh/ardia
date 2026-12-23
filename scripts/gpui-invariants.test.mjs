@@ -1657,7 +1657,15 @@ test("only still_loading and shown_address ask WebKit for a page's loading state
   });
   assert.deepEqual(readers(/\bisLoading\b/g), [`${webkit}/page/macos/navigation.rs:still_loading`],
     "WebKit reports a load as running for good when Stop lands while a redirect changes process; read page::still_loading");
-  assert.deepEqual(readers(/\bweb\s*\.\s*URL\s*\(|\bweb\s*,\s*URL\s*\]/g).sort(), [`${webkit}/page/macos/navigation.rs:shown_address`, `${webkit}/site_data/native.rs:finished`],
+  assert.deepEqual(readers(/\b(?!(?:item|request|response)\b)\w+\s*\.\s*URL\s*\(|\b(?!(?:item|request|response)\b)\w+\s*,\s*URL\s*\]/g).sort(), [
+    `${webkit}/context_menu/mac/mod.rs:save_frame`,
+    `${webkit}/downloads/macos.rs:adopt`,
+    `${webkit}/downloads/macos/destination.rs:ask_where`,
+    `${webkit}/page/macos/navigation.rs:shown_address`,
+    `${webkit}/page_file/macos/mod.rs:save`,
+    `${webkit}/site_data/native.rs:finished`,
+    `${webkit}/site_data/native.rs:run_next`,
+  ],
     "after such a Stop WebKit's URL still names the stopped address; read page::shown_address");
 });
 
