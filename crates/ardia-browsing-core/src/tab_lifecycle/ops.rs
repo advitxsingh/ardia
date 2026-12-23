@@ -127,6 +127,12 @@ impl TabLifecycle {
         transition.changed = true;
         if open.selecting {
             self.apply_select(Some(&open.id), open.now, transition);
+        } else if effective_scope == TabScope::Regular
+            && let Some(shown) = self.selected_id.clone()
+            && !self.is_private(&shown)
+        {
+            self.touch(&open.id, open.now.saturating_sub(1), transition);
+            self.touch(&shown, open.now, transition);
         }
     }
 
