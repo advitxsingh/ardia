@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,6 +17,7 @@ pub use crate::platform::link_sources::current_sender;
 const REMEMBERED: usize = 64;
 
 static SAVER: PerScope<Arc<Saver>> = PerScope::new();
+static RECENT: PerScope<Recent> = PerScope::new();
 static SENDERS: Mutex<VecDeque<(String, LinkSource)>> = Mutex::new(VecDeque::new());
 
 pub fn remember(urls: &[String], source: &LinkSource) {
@@ -73,6 +74,37 @@ pub fn with_recent_app(recent: &[SourceApp], source: &LinkSource) -> Option<Vec<
     next.extend(recent.iter().filter(|a| source_app_key(a) != key).cloned());
     next.truncate(MAX_RECENT_APPS);
     Some(next)
+}
+
+#[derive(Default)]
+struct Recent {
+    known: HashMap<PathBuf, Vec<SourceApp>>,
+    asked: HashSet<PathBuf>,
+}
+
+pub fn recent(data_dir: &Path, loaded: impl FnOnce() + Send + 'static) -> Vec<SourceApp> {
+    let (apps, ask) = RECENT.with(|recent| match recent.known.get(data_dir) {
+        Some(apps) => (apps.clone(), false),
+        None => (Vec::new(), recent.asked.insert(data_dir.to_path_buf())),
+    });
+    if ask {
+        let (dir, scope) = (data_dir.to_path_buf(), ControlScope::current());
+        let started =
+            crate::counted::utility_under("link-history", crate::counted::token(), move || {
+                scope.run(|| {
+                    let apps = load_recent_apps(&DataDir::new(dir.clone()));
+                    RECENT.with(|recent| {
+                        recent.known.entry(dir).or_insert(apps);
+                    });
+                    loaded();
+                })
+            });
+        if let Err(problem) = started {
+            RECENT.with(|recent| recent.asked.remove(data_dir));
+            log::warn!("[airTraffic] couldn't start reading link-sources.json: {problem}");
+        }
+    }
+    apps
 }
 
 type Noted = VecDeque<crate::counted::Counted<(PathBuf, LinkSource)>>;
@@ -193,15 +225,18 @@ fn save(noted: Noted) -> bool {
         }
     }
     let mut saved = true;
-    for (dir, sources) in by_dir {
-        let dir = DataDir::new(dir);
+    for (root, sources) in by_dir {
+        let dir = DataDir::new(root.clone());
         let recent = load_recent_apps(&dir);
-        if let Some(next) = with_recent_apps(&recent, &sources)
-            && let Err(problem) = save_recent_apps(&dir, &next)
-        {
+        let Some(next) = with_recent_apps(&recent, &sources) else {
+            continue;
+        };
+        if let Err(problem) = save_recent_apps(&dir, &next) {
             log::warn!("[airTraffic] couldn't save link-sources.json: {problem}");
             saved = false;
+            continue;
         }
+        RECENT.with(|recent| recent.known.insert(root, next));
     }
     saved
 }
@@ -221,6 +256,35 @@ mod tests {
             bundle_id: bundle.map(str::to_owned),
             app_name: name.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn the_list_is_read_once_in_the_background_and_follows_every_save() {
+        let _scope = ControlScope::isolated();
+        let folder = tempfile::tempdir().unwrap();
+        let dir = DataDir::new(folder.path().to_path_buf());
+        let app = |name: &str| SourceApp {
+            bundle_id: Some(format!("com.{name}")),
+            name: name.into(),
+        };
+        save_recent_apps(&dir, &[app("mail")]).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let ask = || {
+            let tell = tell.clone();
+            recent(folder.path(), move || tell.send(()).unwrap())
+        };
+        assert!(ask().is_empty());
+        told.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        assert_eq!(ask(), [app("mail")]);
+        note(folder.path(), &source(Some("com.chat"), Some("chat")));
+        assert_eq!(
+            saved_by(Instant::now() + std::time::Duration::from_secs(20)),
+            Settled::DONE
+        );
+        save_recent_apps(&dir, &[]).unwrap();
+        assert_eq!(ask(), [app("chat"), app("mail")]);
+        assert!(told.try_recv().is_err(), "it was read again");
     }
 
     #[test]
