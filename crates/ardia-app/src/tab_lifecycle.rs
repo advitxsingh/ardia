@@ -1,3 +1,4 @@
+mod after_launch;
 mod budget;
 mod engine_codes;
 mod facts;
@@ -598,6 +599,7 @@ impl std::fmt::Debug for LifecycleWatch {
 #[derive(Debug, Default)]
 pub struct LifecycleBook {
     booted_at: Option<Instant>,
+    after_launch: after_launch::AfterLaunch,
     cold_new_tabs: HashSet<TabId>,
     new_tabs_seen: HashMap<TabId, Instant>,
     new_tabs_this_pass: HashSet<TabId>,
@@ -1195,7 +1197,7 @@ impl AppCoordinator {
             return;
         };
         let count = recent_reload_count(&system);
-        let state = self.store().snapshot();
+        let state = self.shown_state();
         if count == 0 || state.settings.on_launch() == OnLaunch::KeepTabsUnloaded {
             return;
         }
@@ -1221,6 +1223,7 @@ impl AppCoordinator {
             return;
         };
         if state.settings.on_launch() == OnLaunch::KeepTabsUnloaded
+            || self.leaves_tabs_unloaded()
             || !eligible_for_reload(&state, listed, ardia_state::store::now_ms())
             || ardia_state::pin_share::holder_of(&state, tab).is_some()
         {
@@ -1973,19 +1976,6 @@ impl AppCoordinator {
         slept
     }
 
-    pub(crate) fn tab_in_use(&self, tab: &Tab) -> bool {
-        let bridge = self.bridge.lock();
-        tab.live.audible
-            || bridge
-                .media
-                .book
-                .sessions
-                .get(&tab.id)
-                .is_some_and(|session| session.now.is_playing())
-            || bridge.media.book.pip_open.contains(&tab.id)
-            || bridge.runtime(&tab.id).capturing()
-    }
-
     pub(crate) fn sleep_when_asked(
         &self,
         listed: &Tab,
@@ -2350,6 +2340,9 @@ pub(crate) mod tests {
             assert_eq!(try_reload(busy, 0), PageKind::Idle);
         }
         assert_eq!(try_reload(system(8), 1), PageKind::Idle);
+        app.leave_tabs_unloaded();
+        assert_eq!(try_reload(system(8), 0), PageKind::Idle);
+        app.bridge.lock().lifecycle.after_launch = Default::default();
         assert_eq!(try_reload(system(8), 0), PageKind::Loaded);
     }
 

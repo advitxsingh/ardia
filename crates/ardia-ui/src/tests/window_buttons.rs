@@ -24,6 +24,7 @@ impl DrawnAsLinux {
 impl Drop for DrawnAsLinux {
     fn drop(&mut self) {
         draw_as(None);
+        crate::window::client_frame::run_on_desktop("");
         crate::sidebar::motion_clock::run_freely();
     }
 }
@@ -1304,6 +1305,16 @@ fn linux_corners_follow_tiling_maximize_and_fullscreen(cx: &mut TestAppContext) 
             assert_eq!(outer_corners(window, cx), [expected; 4]);
         }
     }
+    for (desktop, expected) in [("Hyprland", 0.), ("ubuntu:GNOME", 16.)] {
+        crate::window::client_frame::run_on_desktop(desktop);
+        assert_eq!(outer_corners(window, cx), [expected; 4], "{desktop}");
+        assert!(
+            VisualTestContext::from_window(window, cx)
+                .debug_bounds("resize-edge-bottom-right")
+                .is_some(),
+            "{desktop}: the window still resizes from its corners"
+        );
+    }
 }
 
 #[gpui::test]
@@ -2154,6 +2165,7 @@ fn linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail(cx: &mut TestAppC
                     title: "Alpha".into(),
                     icon: None,
                     view: None,
+                    opened: 0,
                 }),
             );
         }
@@ -2262,6 +2274,7 @@ fn linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar(cx: &mut Test
                             title: "Alpha".into(),
                             icon: None,
                             view: None,
+                            opened: 0,
                         }),
                     );
                     browser.redraw(cx);

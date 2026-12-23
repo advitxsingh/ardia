@@ -92,7 +92,9 @@ class CoreFlowTest {
         assertTrue(omnibox.engines().any { it.id == "duckduckgo" })
         omnibox.configure(SearchConfig(engineId = "duckduckgo", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
         assertTrue(omnibox.resolve("sky blue").contains("duckduckgo"))
-        assertNotNull(omnibox.remoteRequest("sky"))
+        val asked = checkNotNull(omnibox.remoteRequest("sky"))
+        omnibox.remoteAnswered(asked, 429u)
+        assertNull(omnibox.remoteRequest("skye"))
     }
 
     @Test
@@ -112,6 +114,7 @@ class CoreFlowTest {
         val second = Core.open(config(folder.root))
         val snapshot = second.tabs().snapshot()
         assertEquals(listOf(a.id, b.id), second.tabs().deckOrder().map { it.id })
+        assertEquals(listOf(b.id, a.id), second.tabs().stackOrder().map { it.id })
         assertEquals(listOf(a.id, b.id), snapshot.open.sortedBy { it.position }.map { it.id })
         assertEquals(a.id, snapshot.selectedId)
         val restoredB = snapshot.open.first { it.id == b.id }
@@ -169,7 +172,8 @@ class CoreFlowTest {
         assertEquals(1uL, tabs.snapshot().archivedCount)
         val archived = tabs.archivePage(null, "", null, 100u)
         assertEquals(listOf(a.id), archived.map { it.id })
-        tabs.apply(TabAction.RestoreArchived(a.id), now)
+        assertTrue(tabs.fetchArchived(a.id))
+        assertEquals(listOf(a.id), tabs.apply(TabAction.RestoreArchived(a.id, selecting = true), now).reopenedIds)
         assertTrue(tabs.snapshot().open.any { it.id == a.id })
         assertEquals(0uL, tabs.snapshot().archivedCount)
         tabs.apply(TabAction.Close(b.id), now)

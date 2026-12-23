@@ -29,10 +29,10 @@ mod activation;
 mod downloads;
 mod new_tab_home;
 mod recovery;
+mod resync_page;
 
 use downloads::download_failure_reason;
 
-pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
 const VISIT_TITLE_COALESCE: Duration = Duration::from_secs(5);
 
 type Ready = Arc<dyn Fn() + Send + Sync>;
@@ -87,7 +87,7 @@ impl EngineFeed {
             }
             EngineEvent::WillShutDown => {
                 shutting_down.store(true, Ordering::Release);
-                if !store.flush_before_quit(SHUTDOWN_FLUSH) {
+                if !crate::coordinator::quit::saving::finish_session(&store) {
                     log::warn!("the session didn't finish saving before the engine shut down");
                 }
             }
@@ -185,7 +185,7 @@ impl PendingLink {
     }
 }
 
-const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 pub(crate) fn is_blank_link(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
@@ -286,6 +286,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         can_go_back,
         can_go_forward,
         audible,
+        in_use,
         discarded,
         theme_color,
         icon_theme,
@@ -316,6 +317,7 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         can_go_back,
         can_go_forward,
         audible,
+        in_use,
         discarded,
         theme_color,
         icon_theme,
@@ -531,6 +533,7 @@ impl AppCoordinator {
             self.note_typed_redirect_event(&event);
             self.note_resize_ack_event(&event);
             crate::pointer_hold::forget_ended(&event);
+            let event = self.keep_stopped_address(event);
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
@@ -1089,13 +1092,7 @@ impl AppCoordinator {
             }
             EngineEvent::DevToolsChanged { tab, open, .. } => {
                 if let Some(state_tab) = self.state_tab(tab) {
-                    let window = self.window_of(&state_tab);
-                    self.devtools_changed(&state_tab, open);
-                    self.forget_devtools_view(tab);
-                    if let Some(window) = window {
-                        self.touch(window);
-                    }
-                    self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+                    self.devtools_moved(&state_tab, tab, open);
                 }
             }
             EngineEvent::FullscreenChanged {
@@ -1234,6 +1231,7 @@ impl AppCoordinator {
                     }
                     drop(bridge);
                     if changed {
+                        self.publish_tab_uses();
                         self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
                     }
                 }
@@ -1538,7 +1536,7 @@ impl AppCoordinator {
                     && !extension.is_empty()
                 {
                     self.close_popup(&window);
-                    self.open_extension_popup(&window, &tab, &extension);
+                    self.open_extension_popup(&window, &tab, &extension, None);
                 }
             }
             EngineEvent::NotificationRefused { tab, frame_id, id } => {
@@ -1587,7 +1585,6 @@ impl AppCoordinator {
             | EngineEvent::NavigationStateChanged { .. }
             | EngineEvent::ThemeColorChanged { .. }
             | EngineEvent::RequestsBlocked { .. }
-            | EngineEvent::LoadFailed { .. }
             | EngineEvent::StatusText { .. }
             | EngineEvent::FocusGained { .. }
             | EngineEvent::PipChanged { .. }
@@ -1595,9 +1592,10 @@ impl AppCoordinator {
             | EngineEvent::AutofillSuggestionsShown { .. }
             | EngineEvent::ContextMenuShown { .. }
             | EngineEvent::Responsive { .. } => {}
-            EngineEvent::NavigationBecameDownload { tab, .. } => {
-                self.close_little_page_that_became_download(tab);
+            EngineEvent::NavigationBecameDownload { tab, url } => {
+                self.little_page_became_download(tab, url);
             }
+            EngineEvent::LoadFailed { tab, .. } => self.show_toolbar_over_load_error(tab),
             EngineEvent::DocumentCommitted { tab: page } => {
                 self.page_committed_in_waiting_window(page);
                 self.note_document_committed_for_file_arms();
@@ -1610,6 +1608,7 @@ impl AppCoordinator {
                     self.clear_recorded_visit(&tab);
                     self.mark_page_theme_stale(&tab);
                     self.capture_document_committed(&tab);
+                    self.show_toolbar_unless_page_answers(page, &tab);
                     self.ask_to_refocus_page(&tab);
                 }
             }
@@ -2406,15 +2405,15 @@ impl AppCoordinator {
     }
 
     fn settle_pending_link_by_deadline(&self, tab: EngineTabId) {
-        let started = self.later_under(
-            "ardia-link-wait",
-            crate::counted::token(),
-            LINK_URL_WAIT,
-            move |me| me.settle_late_link(tab),
-        );
-        if !started {
-            self.settle_late_link(tab);
-        }
+        let wait = self.clock().sleep("ardia-link-wait", LINK_URL_WAIT);
+        let me = self.weak();
+        let token = crate::counted::token();
+        self.spawn_under(token.clone(), async move {
+            let _ = wait.await;
+            if let Some(coordinator) = me.upgrade() {
+                coordinator.post_under(token, move |me| me.settle_late_link(tab));
+            }
+        });
     }
 
     fn settle_late_link(&self, tab: EngineTabId) {
@@ -2471,7 +2470,7 @@ impl AppCoordinator {
             other => other,
         };
         let page_opener = opener.clone();
-        let outcome = self.store.dispatch(Action::NewTab {
+        let outcome = self.dispatch_to_store(Action::NewTab {
             window: window.clone(),
             tab: NewTab {
                 url: url.filter(|url| !is_blank_link(url)),
@@ -3351,7 +3350,8 @@ impl AppCoordinator {
                 pinch_scale: _,
                 preferred_size: _,
                 media_capture_source_id: _,
-                has_dev_tools: _,
+                has_dev_tools,
+                fullscreen,
             } = &info;
             self.bridge.lock().note_first_page(
                 &tab,
@@ -3370,6 +3370,7 @@ impl AppCoordinator {
                     *zoom_factor,
                     crate::engine_zoom::ZoomReport::Resync,
                 );
+                self.resync_page_chrome(&tab, engine_tab, *has_dev_tools, *fullscreen);
             }
             let retired_by_document = self.store.read(|s| {
                 s.tab(tab.as_str())
@@ -3428,11 +3429,13 @@ impl AppCoordinator {
                         .then(|| theme_color.as_deref().and_then(RgbaColor::parse)),
                     ..PageUpdate::default()
                 };
+                self.resync_icon_left_behind(&tab, &info, &mut update);
                 self.reconcile_home_page_update(&tab, &mut update);
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
                     update,
                 });
+                self.resync_icon(&tab, &info);
                 if was_opening {
                     self.note_committed_home_document(&tab, engine_tab, *committed_document_count);
                 }
@@ -3606,6 +3609,9 @@ fn open_request_id(event: &EngineEvent) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod batch_model_tests;
 
 #[cfg(test)]
 mod batch_tests {

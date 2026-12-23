@@ -1,3 +1,4 @@
+use crate::fast::font_weights;
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
@@ -191,8 +192,10 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
+        Self::with_font_system(FontSystem::new(), system_font_fallback)
+    }
 
+    pub fn with_font_system(font_system: FontSystem, system_font_fallback: &str) -> Self {
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
             scratch: ShapeBuffer::default(),
@@ -215,22 +218,7 @@ impl CosmicTextSystem {
             "en-US".to_string(),
             cosmic_text::fontdb::Database::new(),
         );
-
-        Self(RwLock::new(CosmicTextSystemState {
-            font_system,
-            scratch: ShapeBuffer::default(),
-            swash_scale_context: ScaleContext::new(),
-            pending_glyph_image: None,
-            loaded_fonts: Vec::new(),
-            loaded_font_ids_by_key: HashMap::default(),
-            variable_fonts: HashMap::default(),
-            fallback_faces: HashMap::default(),
-            synthetic_italic: crate::fast::synthetic_italic::Twins::default(),
-            font_ids_by_family_cache: HashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
-            missing_glyph_sink: None,
-            color_emoji_font: None,
-        }))
+        Self::with_font_system(font_system, system_font_fallback)
     }
 }
 
@@ -557,14 +545,14 @@ impl CosmicTextSystemState {
             };
             let primary_attributes =
                 properties.attributes(font_id, &properties.primary_family_name);
-            self.font_system.get_font_matches(&primary_attributes);
+            font_weights::match_faces(&mut self.font_system, &primary_attributes);
 
             for (fallback_id, fallback_name) in &*properties.fallback_chain {
                 let fallback_attributes = self.configured_fallback(
                     font_id,
                     properties.attributes(*fallback_id, fallback_name),
                 );
-                self.font_system.get_font_matches(&fallback_attributes);
+                font_weights::match_faces(&mut self.font_system, &fallback_attributes);
             }
         }
     }
@@ -1071,6 +1059,7 @@ impl CosmicTextSystemState {
             offs = run_end;
         }
 
+        font_weights::match_faces_of_line(&mut self.font_system, &attrs_list);
         let line = ShapeLine::new(
             &mut self.font_system,
             text,

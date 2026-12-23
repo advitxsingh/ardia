@@ -6,7 +6,7 @@ The native app uses Compose, WebView and the Rust mobile core. The default build
 ## Build
 
 From the repository root, run `cd apps/android`, then
-`./gradlew :app:assembleDebug :app:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
+`./gradlew :app:assembleDebug :app:testDebugUnitTest :engine:testDebugUnitTest :design:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
 Use `-Pardia.core.abis=arm64-v8a` for a phone or `-Pardia.core.abis=x86_64` for an Intel emulator.
 `-PardiaBuildRoot=<absolute-directory>` redirects Gradle output.
 
@@ -14,6 +14,16 @@ The engine and app share Kotlin sources, the design module (`ardia-design`), the
 resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `packages/phone/android`.
 The seeded Material palettes come from `packages/phone/src/materialSchemes.ts`. The build reads nothing from
 `apps/phone`.
+
+## Shared tests
+
+Tests of Kotlin shared from `packages/phone/android` stay in `packages/phone/android/src/test`.
+`packages/phone/android/test-modules.json` says which module compiles each one: `app`, `engine`, or `uncompiled` when no
+module compiles its subject. A test goes with the module that lists its subject. `engineSupport` names main sources only
+the engine's tests need. Run one class with `./gradlew :engine:testDebugUnitTest --tests '*LoginStoreTest'`.
+`scripts/ci/mobile-tests-run.test.mjs` fails when CI runs a Kotlin or Swift test file nowhere, and `boundaries.test.mjs`
+fails when a boundary row cites a test CI doesn't run. Robolectric uses the Android images named in
+`apps/android/build.gradle.kts`, so a new `@Config(sdk = ...)` level needs its image added there.
 
 ## Test an upgrade
 
@@ -59,6 +69,19 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 
+## Address field
+
+The app never writes into the address field while someone types: text the keyboard didn't send restarts its connection,
+which drops letters on their way. Only a tap or a key that uses the completion writes. A completion is drawn after the text, a keyword that opened its search stays in the
+field, hidden, and screen readers get only what was typed (#13688).
+
+## Tabs in use
+
+A page counts as using the camera or microphone from the moment it is allowed to until its document ends, even
+after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855). Such a page, or one
+playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
+isn't heard (#13833).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.
@@ -88,6 +111,10 @@ Releases go through the Android Release workflow (or the paired Mobile Release w
   artifact.
 - `scripts/release-plan` turns the version into the versionName and versionCode with
   `apps/android/scripts/android-version.ts` and refuses any version at or below a published `android-v` tag.
+- Publishing the draft points ardia.dev at it: `android-site.yml` starts a site deploy from `main`, and every site
+  deploy from CI runs `site-version.mjs --published`, which picks the newest published stable `android-v` release
+  whose APK is uploaded. GitHub runs the workflow from the release's own commit, so for a tag older than
+  `android-site.yml`, or after deleting or unpublishing a release, run `gh workflow run deploy.yml -f service=site`.
 
 To build and check a release locally, start from a clean checkout of the commit:
 

@@ -3,7 +3,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const WORKFLOWS = join(REPO, ".github/workflows");
@@ -12,7 +14,7 @@ const BLACKSMITH_ALLOWED = {
   "android-release.yml": { release: "blacksmith-16vcpu-ubuntu-2404" },
   "engine-ci.yml": {
     "pr-tree": "blacksmith-32vcpu-ubuntu-2404",
-    "pr-mac": "blacksmith-12vcpu-macos-27",
+    "pr-mac": "blacksmith-6vcpu-macos-27",
     keepalive: "blacksmith-2vcpu-ubuntu-2404",
     "main-tree": "blacksmith-32vcpu-ubuntu-2404",
     "main-mac": "blacksmith-6vcpu-macos-27",

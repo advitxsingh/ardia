@@ -158,6 +158,7 @@ fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
         crate::window_watch::closed(closed);
         crate::mouse_shortcuts::forget_settings_window(closed);
         Shell::window_closed(&coordinator, closed);
+        coordinator.front_window_closed(closed);
         if let Some(window) = coordinator.state_window_for_gpui(closed) {
             coordinator.unregister_gpui_window(window);
         }
@@ -253,6 +254,7 @@ impl Shell {
         follow_platform_focus(&self.coordinator, cx);
         crate::window_watch::pumped(&self.coordinator, &mut self.health_refreshed, cx);
         self.follow_key_utility(cx);
+        self.coordinator.follow_front_window(cx);
         crate::window_looks::follow_window_looks(&self.coordinator, cx);
         self.follow_interface_scale(cx);
         if self.apply_effects(cx) {
@@ -377,7 +379,7 @@ impl Shell {
             }
         };
         crate::window_watch::opened(handle, crate::window_watch::category(kind), cx);
-        crate::window_roles::mark_browser_window(handle, &window, kind, cx);
+        crate::window_roles::mark_browser_window(&self.coordinator, handle, &window, kind, cx);
         self.coordinator
             .register_gpui_window(window.clone(), handle);
         self.observe_browser(&window, kind, handle, cx);
@@ -433,6 +435,10 @@ impl Shell {
 
 pub const WINDOWS_APP_ID: &str = "Ardia.Browser";
 pub const WINDOWS_APP_NAME: &str = "Ardia";
+
+pub(crate) fn claim_identity(cx: &mut App) {
+    Shell::install_identity(cx);
+}
 
 pub fn install(
     cx: &mut App,
@@ -501,6 +507,13 @@ pub fn install(
             }
         })
         .detach();
+    }
+    {
+        let coordinator = coordinator.clone();
+        cx.on_session_end(move |step| match step {
+            gpui::SessionEnd::Asked => coordinator.save_before_the_session_ends(),
+            gpui::SessionEnd::Cancelled => coordinator.session_goes_on(),
+        });
     }
     watch_closed_windows(coordinator.clone(), cx);
     if crate::hidden_frames::nudges_hidden_windows(coordinator.config().background) {

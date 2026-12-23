@@ -6,69 +6,8 @@ pub const CLEAR_SELECTED_TAB_CLOSES: &str = "clear_selected_tab_closes";
 
 impl Tx<'_> {
     pub(super) fn clear_unpinned(&mut self, window: &WindowId) -> Result<usize, ActionError> {
-        let w = self.require_window(window)?;
-        let view: Vec<TabId> = w
-            .tab_ids
-            .iter()
-            .filter(|t| {
-                self.s
-                    .tabs
-                    .get(*t)
-                    .is_some_and(|t| t.profile_id == w.profile_id)
-            })
-            .cloned()
-            .collect();
-        let unpinned: Vec<TabId> = view
-            .iter()
-            .filter(|t| !self.s.in_pinned_container(t.as_str()))
-            .cloned()
-            .collect();
-        let active = w.active_tab().cloned();
-        let with_panes = |ids: Vec<TabId>| -> HashSet<TabId> {
-            let mut out: HashSet<TabId> = ids.iter().cloned().collect();
-            for id in &ids {
-                if let Some(split) = self.s.split_of(id.as_str()) {
-                    out.extend(split.tab_ids());
-                }
-            }
-            out
-        };
-        let playing = |id: &TabId| {
-            self.s
-                .tabs
-                .get(id)
-                .map(|t| {
-                    crate::pin_share::holder_of_page(Some(t))
-                        .and_then(|h| self.s.tabs.get(h))
-                        .unwrap_or(t)
-                })
-                .is_some_and(|t| t.live.audible)
-        };
-        let kept = with_panes(
-            view.iter()
-                .filter(|t| Some(*t) == active.as_ref() || playing(t))
-                .cloned()
-                .collect(),
-        );
-        let mut cleared: Vec<TabId> = unpinned
-            .iter()
-            .filter(|t| !kept.contains(*t))
-            .cloned()
-            .collect();
-        if cleared.is_empty() && active.as_ref().is_some_and(|a| unpinned.contains(a)) {
-            let still_playing = with_panes(view.iter().filter(|t| playing(t)).cloned().collect());
-            let selected: Vec<TabId> = unpinned
-                .iter()
-                .filter(|t| !still_playing.contains(*t))
-                .cloned()
-                .collect();
-            if !selected
-                .iter()
-                .all(|t| self.s.tabs[t].url.is_empty() && self.s.split_of(t.as_str()).is_none())
-            {
-                cleared = selected;
-            }
-        }
+        let active = self.require_window(window)?.active_tab().cloned();
+        let cleared = crate::tab_use::tabs_to_clear(self.s, window.as_str());
         let selected_cleared = active.as_ref().is_some_and(|a| cleared.contains(a));
         let closed = self.close_undoably(window, cleared, true)?;
         if selected_cleared && closed > 0 {
