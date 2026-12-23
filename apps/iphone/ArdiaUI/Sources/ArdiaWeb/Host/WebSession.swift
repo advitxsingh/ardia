@@ -32,6 +32,7 @@ public final class WebSession {
   #endif
   @ObservationIgnored weak var model: AppModel?
   @ObservationIgnored private var liveOwnerID: UUID?
+  @ObservationIgnored private var lastNavigationCommit: Task<Void, Never>?
   @ObservationIgnored private var tabs: [String: WebTab] = [:]
   @ObservationIgnored private var privateStore: WKWebsiteDataStore?
   @ObservationIgnored private var nowPlaying: NowPlayingBridge?
@@ -491,7 +492,11 @@ extension WebSession {
       canGoForward: tab.state.canGoForward,
       committedMs: Int64(Date().timeIntervalSince1970 * 1000)
     )
-    Task { _ = try? await navigation.commitNavigation(commit) }
+    let earlier = lastNavigationCommit
+    lastNavigationCommit = Task {
+      await earlier?.value
+      _ = try? await navigation.commitNavigation(commit)
+    }
   }
 
   func holdPendingSave(_ offer: SaveOffer, password: String) {

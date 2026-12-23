@@ -8,13 +8,13 @@ import WebKit
 
 @Suite("The core stores a page's title with that page's address", .serialized, .timeLimit(.minutes(2)))
 struct PageTitleCommitTests {
-  static func waitUntil(_ what: String, _ isTrue: () -> Bool) async throws {
+  static func waitUntil(_ what: String, _ stored: () -> [String], _ isTrue: ([String]) -> Bool) async throws {
     let deadline = Date.now.addingTimeInterval(30)
     while Date.now < deadline {
-      if isTrue() { return }
+      if isTrue(stored()) { return }
       try await Task.sleep(for: .milliseconds(20))
     }
-    Issue.record("timed out waiting for \(what)")
+    Issue.record("timed out waiting for \(what), the core has \(stored())")
     throw CancellationError()
   }
 
@@ -43,33 +43,36 @@ struct PageTitleCommitTests {
   func titlesStayWithTheirPages() async throws {
     try await Self.browse(title: "") { runtime, tab, view, stored in
       try Self.show("https://b.example/", "<p>Untitled", in: view)
-      try await Self.waitUntil("the first untitled page") { stored() == ["https://b.example/", ""] }
+      try await Self.waitUntil("the first untitled page", stored) { $0 == ["https://b.example/", ""] }
       try Self.show("https://a.example/", "<title>Article</title><p>Titled", in: view)
-      try await Self.waitUntil("the titled page") { stored() == ["https://a.example/", "Article"] }
+      try await Self.waitUntil("the titled page", stored) { $0 == ["https://a.example/", "Article"] }
       _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
-      try await Self.waitUntil("the moved address") { stored() == ["https://a.example/moved", "Article"] }
+      try await Self.waitUntil("the moved address", stored) { $0 == ["https://a.example/moved", "Article"] }
+      _ = try await view.evaluateJavaScript("for (let n = 1; n <= 40; n++) { history.replaceState({}, '', '/' + n); document.title = 'Page ' + n } 1")
+      try await Self.waitUntil("the last of many quick moves", stored) { $0 == ["https://a.example/40", "Page 40"] }
       _ = try await view.evaluateJavaScript("history.replaceState({}, '', '/replaced'); document.title = 'Renamed'; 1")
-      try await Self.waitUntil("the replaced address and its new title") { stored() == ["https://a.example/replaced", "Renamed"] }
+      try await Self.waitUntil("the replaced address and its new title", stored) { $0 == ["https://a.example/replaced", "Renamed"] }
 
       tab.goBack()
-      try await Self.waitUntil("the Back button within the page") { stored() == ["https://a.example/", "Renamed"] }
+      try await Self.waitUntil("the Back button within the page", stored) { $0 == ["https://a.example/", "Renamed"] }
       _ = try await view.evaluateJavaScript("document.title = 'Renamed again'; 1")
-      try await Self.waitUntil("a new title after Back") { stored() == ["https://a.example/", "Renamed again"] }
+      try await Self.waitUntil("a new title after Back", stored) { $0 == ["https://a.example/", "Renamed again"] }
       _ = try await view.evaluateJavaScript("history.forward(); 1")
-      try await Self.waitUntil("the page's own Forward") { stored() == ["https://a.example/replaced", "Renamed again"] }
+      try await Self.waitUntil("the page's own Forward", stored) { $0 == ["https://a.example/replaced", "Renamed again"] }
       _ = try await view.evaluateJavaScript("history.back(); 1")
-      try await Self.waitUntil("the page's own Back within the page") { stored() == ["https://a.example/", "Renamed again"] }
+      try await Self.waitUntil("the page's own Back within the page", stored) { $0 == ["https://a.example/", "Renamed again"] }
 
       _ = try await view.evaluateJavaScript("history.back(); 1")
-      try await Self.waitUntil("the page's own Back") { tab.state.failure != nil || stored() == ["https://b.example/", ""] }
+      try await Self.waitUntil("the page's own Back", stored) { tab.state.failure != nil || $0 == ["https://b.example/", ""] }
       try Self.show("https://c.example/", "<p>Untitled", in: view)
-      try await Self.waitUntil("the next untitled page") { stored().first == "https://c.example/" && !view.isLoading }
+      try await Self.waitUntil("the next untitled page", stored) { $0.first == "https://c.example/" && !view.isLoading }
       try await Task.sleep(for: .milliseconds(300))
       #expect(stored() == ["https://c.example/", ""])
 
       let visits = try await LiveLibrarySource(runtime: runtime, downloadsDirectory: nil, actions: .none).history(query: "")
       #expect(visits.contains { $0.url == "https://c.example/" })
-      #expect(visits.filter { $0.title.contains("Article") || $0.title.contains("Renamed") }.allSatisfy { $0.url.hasPrefix("https://a.example/") })
+      let named = visits.filter { visit in ["Article", "Page", "Renamed"].contains { visit.title.contains($0) } }
+      #expect(named.allSatisfy { $0.url.hasPrefix("https://a.example/") })
     }
   }
 
@@ -77,7 +80,7 @@ struct PageTitleCommitTests {
   func savedTitleGoesWithItsPage() async throws {
     try await Self.browse(title: "Article") { _, tab, view, stored in
       try Self.show("https://signin.example/", "<p>Untitled", in: view)
-      try await Self.waitUntil("the untitled page") { stored().first == "https://signin.example/" && !view.isLoading }
+      try await Self.waitUntil("the untitled page", stored) { $0.first == "https://signin.example/" && !view.isLoading }
       #expect(stored() == ["https://signin.example/", ""])
       #expect(tab.state.title.isEmpty)
     }
