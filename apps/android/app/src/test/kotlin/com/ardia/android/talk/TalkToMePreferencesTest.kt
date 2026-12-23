@@ -67,15 +67,23 @@ class TalkToMePreferencesTest {
     }
 
     @Test
-    fun savingRetiresTheOldChoiceAndKeepsEverySpeedExact() = launch { store ->
+    fun onlyTurningOffRetiresAnOldChoiceAtOnceAndEverySpeedStaysExact() {
         saveOldChoices()
-        val preferences = TalkToMePreferences(store, old)
-        preferences.save(TalkToMe.ON_KEY, false)
-        assertFalse(preferences.flag(TalkToMe.ON_KEY))
-        assertFalse(old.contains(TalkToMe.ON_KEY))
-        for (speed in TalkToMe.SPEEDS) {
-            preferences.save(TalkToMe.SPEED_KEY, speed.toString())
-            assertEquals(speed.toString(), preferences.text(TalkToMe.SPEED_KEY))
+        launch { store ->
+            val preferences = TalkToMePreferences(store, old)
+            preferences.save(TalkToMe.ON_KEY, true)
+            preferences.save(TalkToMe.VOICE_KEY, "Hugh")
+            for (speed in TalkToMe.SPEEDS) {
+                preferences.save(TalkToMe.SPEED_KEY, speed.toString())
+                assertEquals(speed.toString(), preferences.text(TalkToMe.SPEED_KEY))
+            }
+            assertEquals(3, old.all.size)
+            preferences.save(TalkToMe.ON_KEY, false)
+            assertEquals(setOf(TalkToMe.VOICE_KEY, TalkToMe.SPEED_KEY), old.all.keys)
+        }
+        launch { store ->
+            assertEquals(Triple(false, "Hugh", "1.5"), choices(store))
+            assertEquals(emptyMap<String, Any?>(), old.all)
         }
     }
 

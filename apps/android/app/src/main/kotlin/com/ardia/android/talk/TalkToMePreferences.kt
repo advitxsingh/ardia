@@ -36,7 +36,7 @@ internal class TalkToMePreferences(private val store: CoreStore, private val pre
     }
 
     fun save(key: String, value: Any) {
-        preferences.edit().remove(key).apply()
+        if (key == TalkToMe.ON_KEY && value == false) preferences.edit().remove(key).apply()
         when (key) {
             TalkToMe.ON_KEY -> store.setFlag(SettingKey.TALK_TO_ME, value == true)
             TalkToMe.VOICE_KEY -> store.setText(SettingKey.TALK_TO_ME_VOICE, value.toString())
