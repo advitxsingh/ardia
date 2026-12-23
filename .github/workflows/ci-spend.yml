@@ -1,0 +1,43 @@
+name: CI spend
+
+on:
+  schedule:
+    - cron: "15 1 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: UTC date (YYYY-MM-DD); defaults to yesterday
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: ci-spend
+  cancel-in-progress: true
+
+jobs:
+  blacksmith-mac:
+    name: Daily Blacksmith Mac spend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: scripts/ci/blacksmith-mac-spend.mjs
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+      - name: Yesterday's Blacksmith Mac minutes and dollars
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPEND_DATE: ${{ inputs.date }}
+        run: |
+          args=(--summary "$GITHUB_STEP_SUMMARY")
+          if [ -n "$SPEND_DATE" ]; then args+=(--date "$SPEND_DATE"); fi
+          node scripts/ci/blacksmith-mac-spend.mjs "${args[@]}"
