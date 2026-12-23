@@ -733,7 +733,9 @@ impl AppCoordinator {
             "back" => {
                 tab.is_some_and(|t| ardia_ui::content::nav_buttons::history_of(state, t, self).back)
             }
-            "forward" => tab.is_some_and(|t| t.live.can_go_forward),
+            "forward" => tab.is_some_and(|t| {
+                ardia_ui::content::nav_buttons::history_of(state, t, self).forward
+            }),
             "returnToPinnedUrl" => tab.is_some_and(|t| ardia_state::actions::left_home(t)),
             "toggleReader" => tab.is_some_and(|t| {
                 let reader = self.reader_status_of(&t.id);

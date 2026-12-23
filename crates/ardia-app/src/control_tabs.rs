@@ -833,13 +833,23 @@ impl AppCoordinator {
                 }
                 let has_page =
                     self.engine_tab(&tab).is_some() || self.internal_page_of(&tab).is_some();
+                let new_tab_shown = ardia_ui::UiHost::new_tab_shown(self, &tab);
                 let can = match method {
-                    "tabs.back" => t.live.can_go_back || self.internal_page_of(&tab).is_some(),
-                    "tabs.forward" => t.live.can_go_forward,
+                    "tabs.back" => {
+                        !new_tab_shown
+                            && (t.live.can_go_back || self.internal_page_of(&tab).is_some())
+                    }
+                    "tabs.forward" => {
+                        ardia_ui::content::nav_buttons::history_of(&state, &t, self).forward
+                    }
                     _ => true,
                 };
                 if !has_page || !can {
                     return Err(match method {
+                        "tabs.back" if new_tab_shown => ControlError::new(
+                            "refused",
+                            format!("Tab {tab} didn't go back: it already shows New Tab."),
+                        ),
                         "tabs.back" => ControlError::new(
                             "refused",
                             format!(

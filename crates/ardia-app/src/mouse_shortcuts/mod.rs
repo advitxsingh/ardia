@@ -127,7 +127,9 @@ impl AppCoordinator {
         };
         let can_go = match direction {
             PageDirection::Back => listed.live.can_go_back || self.back_to_new_tab(&tab),
-            PageDirection::Forward => listed.live.can_go_forward,
+            PageDirection::Forward => {
+                ardia_ui::content::nav_buttons::history_of(&state, listed, self).forward
+            }
         };
         if !can_go {
             return;

@@ -68,7 +68,11 @@ impl AppCoordinator {
                 }
                 self.with_engine_tab(&tab, "go forward", |engine, id| engine.go_forward(id));
             }
-            HostCommand::GoToOffset(tab, offset) => self.go_to_offset_in(&tab, offset),
+            HostCommand::GoToOffset(tab, offset) => {
+                if self.go_to_offset_in(&tab, offset) {
+                    self.hide_new_tab(&tab);
+                }
+            }
             HostCommand::ShowNewTabBehind(tab) => {
                 self.show_new_tab_behind(&tab);
             }

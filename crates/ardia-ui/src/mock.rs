@@ -106,6 +106,7 @@ pub enum HostCall {
     BarLoad(TabId),
     Back(TabId),
     NewTabBehind(TabId),
+    GoToOffset(TabId, i32),
     Forward(TabId),
     Reload {
         tab: TabId,
@@ -1910,8 +1911,8 @@ impl UiHost for MockUiHost {
             HostCommand::ToggleReader(tab) => self.record(HostCall::ToggleReader(tab)),
             HostCommand::ClearSiteData(_)
             | HostCommand::ExitPageFullScreen(_)
-            | HostCommand::RunBookmarklet(..)
-            | HostCommand::GoToOffset(..) => {}
+            | HostCommand::RunBookmarklet(..) => {}
+            HostCommand::GoToOffset(tab, offset) => self.record(HostCall::GoToOffset(tab, offset)),
             HostCommand::ResolveUnresponsive(tab, exit) => {
                 self.record(HostCall::ResolveUnresponsive(tab, exit))
             }

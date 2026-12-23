@@ -969,7 +969,6 @@ impl PaneOverlays {
                     self.history = None;
                     match item.offset {
                         -1 => host.send(HostCommand::GoBack(menu.tab.clone())),
-                        1 => host.send(HostCommand::GoForward(menu.tab.clone())),
                         0 => {}
                         offset => host.send(HostCommand::GoToOffset(menu.tab.clone(), offset)),
                     }
@@ -2129,6 +2128,46 @@ mod tests {
         assert_eq!(forward[0].offset, 1);
         assert_eq!(history_items(&steps, HistoryDirection::Back, 1).len(), 1);
         assert!(history_items(&[step("x", "x", false)], HistoryDirection::Back, 5).is_empty());
+    }
+
+    #[test]
+    fn the_first_forward_row_goes_to_its_own_page() {
+        let state = BrowserState::default();
+        let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+            state.clone(),
+            ardia_state::IdGen::new(1),
+        )));
+        let host: Arc<dyn UiHost> = mock.clone();
+        let tab = TabId::from("tab");
+        let steps = [
+            step("https://b.test/", "B", true),
+            step("https://c.test/", "C", false),
+        ];
+        let mut overlays = PaneOverlays {
+            history: Some(HistoryMenu {
+                tab: tab.clone(),
+                direction: HistoryDirection::Forward,
+                items: history_items(&steps, HistoryDirection::Forward, HISTORY_MAX),
+                anchor: None,
+                placed_in: None,
+            }),
+            ..PaneOverlays::default()
+        };
+        overlays.handle(
+            PaneOverlayMsg::PickHistory {
+                index: 0,
+                mode: OpenMode::Current,
+            },
+            &host,
+            &state,
+            &WindowId::new("w"),
+            &[],
+            Instant::now(),
+        );
+        assert_eq!(
+            mock.calls(),
+            vec![crate::mock::HostCall::GoToOffset(tab, 1)]
+        );
     }
 
     #[test]

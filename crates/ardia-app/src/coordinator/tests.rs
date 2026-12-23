@@ -1954,6 +1954,123 @@ fn a_peek_that_learns_its_first_url_still_closes_on_back_once_expanded() {
 }
 
 #[test]
+fn new_tab_over_history_keeps_back_and_forward_on_the_right_pages() {
+    use crate::pointer::PageDirection;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let window = app.store().snapshot().window_order[0].clone();
+    let tab = app.active_tab().expect("active tab");
+    let engine_tab = app.engine_tab(&tab).expect("bound tab");
+    let settle = || {
+        for _ in 0..6 {
+            app.pump();
+        }
+    };
+    let url = || {
+        app.store()
+            .snapshot()
+            .tab(tab.as_str())
+            .expect("tab")
+            .url
+            .clone()
+    };
+    let send = |command| {
+        app.send(command);
+        settle();
+    };
+    let jump = |offset| send(HostCommand::GoToOffset(tab.clone(), offset));
+    let back = || send(HostCommand::GoBack(tab.clone()));
+    let forward = || send(HostCommand::GoForward(tab.clone()));
+    let cover = || {
+        send(HostCommand::ShowNewTabBehind(tab.clone()));
+        assert!(UiHost::new_tab_shown(&*app, &tab) && url().is_empty());
+    };
+    let resync = || {
+        mock.emit(EngineEvent::EventsDropped {
+            count: 1,
+            resync: true,
+        });
+        settle();
+        assert!(!UiHost::new_tab_shown(&*app, &tab));
+    };
+    let enabled = |command| {
+        app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(&window),
+            &crate::menu_marks::MenuMarks::default(),
+            command,
+            None,
+        )
+    };
+    let control = |method| {
+        let answer =
+            app.control_tabs_method(0, method, &serde_json::json!({ "tab": tab.as_str() }));
+        settle();
+        answer
+    };
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|name| format!("https://{name}.example/"));
+    for page in [&a, &b, &c, &d] {
+        app.dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: page.clone(),
+        })
+        .unwrap();
+        settle();
+        assert_eq!(&url(), page);
+    }
+    app.bridge.lock().runtime_mut(&tab).back_to_new_tab = true;
+    assert!(!enabled("forward"));
+
+    cover();
+    assert!(enabled("forward") && !enabled("back"));
+    assert!(control("tabs.back").is_err());
+    assert_eq!(url(), "");
+    assert!(control("tabs.forward").is_ok());
+    assert_eq!(url(), d);
+
+    cover();
+    app.navigate_from_page(tab.clone(), PageDirection::Back);
+    settle();
+    assert_eq!(url(), "");
+    app.navigate_from_page(tab.clone(), PageDirection::Forward);
+    settle();
+    assert_eq!(url(), d);
+
+    jump(-2);
+    cover();
+    forward();
+    assert_eq!(url(), b);
+    for (offset, page) in [(1, &c), (2, &d)] {
+        cover();
+        jump(offset);
+        assert_eq!(&url(), page);
+        assert!(!UiHost::new_tab_shown(&*app, &tab));
+        jump(-offset);
+        assert_eq!(url(), b);
+    }
+
+    cover();
+    resync();
+    assert_eq!(url(), b);
+    forward();
+    assert_eq!(url(), c);
+    cover();
+    resync();
+    back();
+    assert_eq!(url(), b);
+    cover();
+    resync();
+    cover();
+
+    mock.remove_tab_losing_its_events(engine_tab);
+    app.send(HostCommand::GoToOffset(tab.clone(), 1));
+    assert!(UiHost::new_tab_shown(&*app, &tab) && url().is_empty());
+    app.send(HostCommand::GoForward(tab.clone()));
+    assert_eq!(url(), b);
+}
+
+#[test]
 fn same_url_title_updates_keep_history_searchable_without_duplicating_visits_or_chasing_churn() {
     use ardia_engine::EngineEvent;
 

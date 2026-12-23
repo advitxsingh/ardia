@@ -109,16 +109,19 @@ pub fn dispatch(event: &str, window: &str, cx: &mut App) -> bool {
         .any(|hook| run_action(&format!("{}/{}", hook.owner, hook.command), private, cx))
 }
 
+fn swipe_event(commit: &SwipeCommit) -> &'static str {
+    match commit {
+        SwipeCommit::Step(HistoryDirection::Back) | SwipeCommit::NewTabBehind => "swipe.back",
+        SwipeCommit::Step(HistoryDirection::Forward) | SwipeCommit::Offset(1) => "swipe.forward",
+        SwipeCommit::Offset(_) => "swipe.history",
+    }
+}
+
 pub fn swipe(mut effects: SwipeEffects, window: &str, cx: &mut App) -> SwipeEffects {
-    if let Some((_, commit)) = &effects.commit {
-        let event = match commit {
-            SwipeCommit::Step(HistoryDirection::Back) | SwipeCommit::NewTabBehind => "swipe.back",
-            SwipeCommit::Step(HistoryDirection::Forward) => "swipe.forward",
-            SwipeCommit::Offset(_) => "swipe.history",
-        };
-        if dispatch(event, window, cx) {
-            effects.commit = None;
-        }
+    if let Some((_, commit)) = &effects.commit
+        && dispatch(swipe_event(commit), window, cx)
+    {
+        effects.commit = None;
     }
     effects
 }
@@ -128,6 +131,17 @@ mod tests {
     use super::*;
     use crate::plugins::commands::PluginCommandRegistry;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn swipe_rows_keep_their_plugin_events() {
+        for (commit, event) in [
+            (SwipeCommit::NewTabBehind, "swipe.back"),
+            (SwipeCommit::Offset(1), "swipe.forward"),
+            (SwipeCommit::Offset(2), "swipe.history"),
+        ] {
+            assert_eq!(swipe_event(&commit), event);
+        }
+    }
 
     #[gpui::test]
     fn only_live_allowed_replacements_consume_actions(cx: &mut gpui::TestAppContext) {

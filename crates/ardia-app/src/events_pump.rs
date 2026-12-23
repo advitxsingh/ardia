@@ -2948,6 +2948,16 @@ impl AppCoordinator {
         update: PageUpdate,
     ) -> Option<Option<(TabId, PageUpdate)>> {
         let mut bridge = self.bridge.lock();
+        if let Some(runtime) = bridge.tab_runtime.get_mut(tab)
+            && runtime.new_tab_shown.is_some()
+            && self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| !listed.url.is_empty())
+        {
+            runtime.new_tab_shown = None;
+        }
         if let Some(kept) = bridge
             .tab_runtime
             .get_mut(tab)
