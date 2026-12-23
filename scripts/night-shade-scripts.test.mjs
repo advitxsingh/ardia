@@ -84,6 +84,7 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     posted: [],
     pendingAnswers: [],
     observers: [],
+    frames: [],
     listeners: { document: [], window: [] },
   };
 
@@ -144,6 +145,7 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     matchMedia: () => ({ matches: prefersDark, addEventListener() {} }),
     addEventListener: addListener("window"),
     MutationObserver: FakeObserver,
+    requestAnimationFrame: (callback) => page.frames.push(callback),
     webkit: {
       messageHandlers: new Proxy({}, { get: (_, name) => ({ postMessage: (body) => receive(String(name), body) }) }),
     },
@@ -178,6 +180,9 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     loadEvent() {
       page.readyState = "complete";
       dispatch("window", "load", {});
+    },
+    drawFrame() {
+      for (const callback of page.frames.splice(0)) callback();
     },
     resize(width) {
       root.clientWidth = width;
@@ -225,6 +230,14 @@ describe("the native iPhone app's Night Shade script", () => {
     await page.flush();
     assert.equal(page.isShaded(), true);
     assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [41, 41, 41] });
+
+    const turnedLight = nativePage({ start: { ...light, knownDark: true }, inlineBackground: WHITE });
+    turnedLight.startHead();
+    turnedLight.startBody();
+    turnedLight.domContentLoaded();
+    turnedLight.drawFrame();
+    assert.equal(turnedLight.isShaded(), true);
+    assert.deepEqual(turnedLight.reports(), [{ type: "nightShadeState", active: true, dark: false, surface: [41, 41, 41] }], "a late first frame reports nothing");
   });
 
   test("reports the shaded color at the page's edge, and again when the page is resized or comes back", () => {
@@ -264,6 +277,8 @@ describe("the native iPhone app's Night Shade script", () => {
 
   test("leaves a site it knows is dark alone", async () => {
     const page = nativePage({ start: { ...light, knownDark: true }, inlineBackground: DARK });
+    assert.deepEqual(page.reports(), [], "the last page is still on screen");
+    page.drawFrame();
     assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
@@ -275,6 +290,8 @@ describe("the native iPhone app's Night Shade script", () => {
 
   test("never shades a site that is off", async () => {
     const page = nativePage({ start: { ...light, mode: "disabled" }, inlineBackground: WHITE });
+    assert.deepEqual(page.reports(), [], "the last page is still on screen");
+    page.drawFrame();
     assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();

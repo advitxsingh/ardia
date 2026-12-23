@@ -137,7 +137,9 @@ nonisolated enum NightShadeScript {
           setStyle(true);
           report(true, null);
         } else {
-          report(false, null);
+          requestAnimationFrame(() => {
+            if (!document.getElementById(STYLE_ID)) report(false, null);
+          });
         }
         document.addEventListener("DOMContentLoaded", settle, { once: true });
         window.addEventListener("load", settle, { once: true });
