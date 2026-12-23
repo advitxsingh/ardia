@@ -497,6 +497,7 @@ Log("stop_fn_(now)", 'x', 1'000);
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         left = host[host.index('void NoteShownTabLeft('):host.index('void HidePage(')]
         self.assertIn('NoteTabShownByHost(shown, false);\n    shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);', left)
+        self.assertIn('PageLiveStateDecorator::SetIsActiveTab(shown, false);', left)
         hide = host[host.index('void HidePage('):host.index('void CreateTab(')]
         self.assertLess(hide.index('if (content::WebContents* shown = FindTab(hosted.shown)) {'),
                         hide.index('NoteShownTabLeft(browser, shown);'))
