@@ -8,6 +8,7 @@ import { loadavg } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { topmostPids } from "./processes.mjs";
 import { writeSeed } from "./seed.mjs";
 
 export const USAGE = `Speedometer 3.x across Chromium browsers, interleaved and rotated, one fresh hidden instance per run.
@@ -577,9 +578,7 @@ export function cpuDelta(before, after) {
 }
 
 export function mainPid(executable) {
-  const pattern = `^${executable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`;
-  const r = spawnSync("pgrep", ["-f", pattern], { encoding: "utf8" });
-  return r.status === 0 ? r.stdout.trim().split("\n").map(Number) : [];
+  return topmostPids(executable);
 }
 
 export function bundlePids(rows, app) {

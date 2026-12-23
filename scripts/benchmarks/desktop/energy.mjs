@@ -43,7 +43,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
 import { median } from "./median.mjs";
-import { kindOf, processRows } from "./processes.mjs";
+import { kindOf, processRows, topmostPids } from "./processes.mjs";
 import { onCancel, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -449,9 +449,8 @@ class Instance {
     this.t0 = Date.now();
     execFileSync("open", argv);
     for (let i = 0; i < 400 && !this.pid; i++) {
-      const r = spawnSync("pgrep", ["-f", exeRe(this.info.exe)], { encoding: "utf8" });
-      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
-      else await sleep(25);
+      [this.pid] = topmostPids(this.info.exe);
+      if (!this.pid) await sleep(25);
     }
     if (!this.pid) throw new Error(`${this.name} didn't start`);
     live.add(this);

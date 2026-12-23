@@ -40,7 +40,7 @@ refusal() {
   elif [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
     echo "this runner isn't hosted by GitHub, and it sets a throwaway keychain as the default"
   else
-    for tool in security codesign ditto swiftc sqlite3 open defaults python3 openssl pgrep pkill timeout; do
+    for tool in security codesign ditto swiftc sqlite3 open defaults python3 openssl pgrep pkill ps timeout; do
       if ! command -v "$tool" >/dev/null; then echo "no $tool on the search path"; return; fi
     done
     for place in /Applications/Ardia.app "$HOME/Applications/Ardia.app" "$HOME/Library/Application Support/com.ardia.browser"; do

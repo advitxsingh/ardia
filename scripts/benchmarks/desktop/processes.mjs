@@ -69,6 +69,15 @@ export function processRows() {
     .map(([, pid, ppid, command]) => ({ pid: +pid, ppid: +ppid, command }));
 }
 
+export function topmostPids(executable, read = processRows) {
+  let rows = [];
+  try {
+    rows = read();
+  } catch {}
+  const parents = new Map(rows.filter(({ command }) => command === executable || command.startsWith(`${executable} `)).map(({ pid, ppid }) => [pid, ppid]));
+  return [...parents].filter(([, parent]) => !parents.has(parent)).map(([pid]) => pid);
+}
+
 export function kindOf(command) {
   const type = command.match(/--type=(\S+)/)?.[1];
   if (!type) return /crashpad_handler/.test(command) ? "crashpad" : "browser";

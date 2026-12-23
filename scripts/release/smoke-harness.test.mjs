@@ -14,8 +14,8 @@ function stubs(dir, openBody) {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "open"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(join(dir, "open.args"))}\n${openBody}\n`);
-  writeFileSync(join(bin, "pgrep"), "#!/bin/sh\nexit 1\n");
-  for (const name of ["open", "pgrep"]) chmodSync(join(bin, name), 0o755);
+  writeFileSync(join(bin, "ps"), "#!/bin/sh\nexit 1\n");
+  for (const name of ["open", "ps"]) chmodSync(join(bin, name), 0o755);
   return bin;
 }
 
@@ -50,7 +50,7 @@ test("a page that loads is returned with its cookies", () => {
 test("an app that must also ask its update feed isn't quit before it did", () => {
   const dir = testFolder("smoke-harness-");
   const bin = stubs(dir, '{ printf "/set cookie=a=1\\n/seen/set cookie=a=1\\n" >> "$REQUESTS"; sleep 1.5; printf "/gpui/appcast.xml asked\\n" >> "$REQUESTS"; } >/dev/null 2>&1 &');
-  writeFileSync(join(bin, "pgrep"), `#!/bin/sh\ncp "$REQUESTS" ${JSON.stringify(join(dir, "at-quit.log"))}\nexit 1\n`);
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\ncp "$REQUESTS" ${JSON.stringify(join(dir, "at-quit.log"))}\nexit 1\n`);
   const result = openUntilSeen(dir, bin, "", { OPEN_UNTIL_ALSO_ASKED: "/gpui/appcast.xml", OPEN_UNTIL_ALSO_ASKED_SECONDS: "20" });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout.trim(), "after: /set cookie=a=1");
@@ -98,10 +98,11 @@ test("extra KEY=VALUE arguments reach the app as its environment", () => {
 test("a page that doesn't load while the app runs records where its main thread was", () => {
   const dir = testFolder("smoke-harness-");
   const bin = stubs(dir, "exit 0");
-  writeFileSync(join(bin, "pgrep"), "#!/bin/sh\necho 4242\n");
+  const executable = "/Apps/Test.app/Contents/MacOS/Ardia";
+  writeFileSync(join(bin, "ps"), `#!/bin/sh\nprintf '%s\\n' '4243 4242 ${executable}' '4242 1 ${executable}' '4244 4242 ${executable}'\n`);
   writeFileSync(join(bin, "sample"), `#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do [ "$1" = -file ] && out="$2"; shift; done\nprintf 'Analysis of sampling\\nCall graph:\\n    2 Thread_1   DispatchQueue_1: com.apple.main-thread\\n    + 2 SecKeychainItemCopyContent\\n    2 Thread_2\\n    + 2 other\\n' > "$out"\n`);
   writeFileSync(join(bin, "kill"), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(join(dir, "kill.args"))}\nexit 1\n`);
-  for (const name of ["pgrep", "sample", "kill"]) chmodSync(join(bin, name), 0o755);
+  for (const name of ["ps", "sample", "kill"]) chmodSync(join(bin, name), 0o755);
   const result = openUntilSeen(dir, bin);
   assert.equal(result.status, 0, result.stderr);
   const log = readFileSync(result.output, "utf8");

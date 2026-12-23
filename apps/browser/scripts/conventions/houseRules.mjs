@@ -231,6 +231,16 @@ export function shellUncheckedFolders(code) {
   return [...code.matchAll(/(?<![\w./-])mktemp\b/g)].filter(({ index }) => /(?:^|[\s;&|(`{])(?:cd|pushd)\s+(?:-[A-Za-z@]+\s+|--\s+)*["']?(?:\$\(|`)[^()`]*$/.test(code.slice(0, index))).length;
 }
 
+const PGREP_COMMAND = /(?<![\w.-])pgrep\s((?:\$\([^()]*\)|[^;&|()\n{}`])*)((?:\|(?!\|)\s*(?:\$\([^()]*\)|[^;&|()\n{}`])*)*)/g;
+const PGREP_FULL = /(?:^|\s)(?:-[A-Za-z]*f[A-Za-z]*|--full)(?=\s|$)/;
+const PGREP_ONE = /(?:^|\s)(?:-[A-Za-z]*[no][A-Za-z]*|--newest|--oldest)(?=\s|$)/;
+const ONE_LINE = /\|\s*(?:(?:head|tail)\s+(?:-n\s*|--lines=|-)1|sed\s+(?:-n\s+1p|1q))(?!\w)/;
+
+export function shellPgrepFirsts(code) {
+  const joined = code.replace(/\\\n|\d*>&\d/g, " ");
+  return [...joined.matchAll(PGREP_COMMAND)].filter(([, args, stages]) => PGREP_FULL.test(args) && (PGREP_ONE.test(args) || ONE_LINE.test(stages))).length;
+}
+
 const SHELL_DASH_C = /(?:^|[\s;&|(`])(?:[\w./-]*\/)?(?:ba|da|z|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c[A-Za-z]*\s+/g;
 
 export function shellInlineScripts({ src, code, codeAndStrings, strings }) {
@@ -444,6 +454,29 @@ export function jsRcShells(code, codeAndStrings) {
     if (!literal.includes("...") && !NORC_FLAG.test(codeAndStrings.slice(open, open + call.length))) found++;
   }
   return found;
+}
+
+const PGREP_CALL = /(?<![\w$])[\w$]+\s*\(\s*(["'`])pgrep\1/g;
+const FIRST_OF_CHAIN = String.raw`(?:\s*\??\.\s*\w+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?)*\s*(?:\[\s*0\s*\]|\.at\(\s*0\s*\))`;
+
+function blockEnd(code, at) {
+  let depth = 0;
+  for (let k = at; k < code.length; k++) {
+    if (/[([{]/.test(code[k])) depth++;
+    else if (/[)\]}]/.test(code[k]) && --depth < 0) return k;
+  }
+  return code.length;
+}
+
+export function jsPgrepFirsts(code, codeAndStrings) {
+  return [...codeAndStrings.matchAll(PGREP_CALL)].filter((match) => {
+    const open = match.index + match[0].indexOf("(");
+    const after = closingBracket(code, open) + 1;
+    const flags = [...codeAndStrings.slice(open, after).matchAll(/(["'`])(--?[a-z]+)\1/gi)].map(([, , flag]) => flag).join(" ");
+    if (!PGREP_FULL.test(flags)) return false;
+    const name = /(\w+)\s*=\s*(?:await\s+)?$/.exec(code.slice(Math.max(0, match.index - 120), match.index))?.[1];
+    return PGREP_ONE.test(flags) || new RegExp(`^${FIRST_OF_CHAIN}`).test(code.slice(after)) || (name && new RegExp(String.raw`(?<![\w$.])${name}${FIRST_OF_CHAIN}`).test(code.slice(after, blockEnd(code, after))));
+  }).length;
 }
 
 const NOT_FUNCTION_HEAD = /\b(?:if|for|while|switch|catch|with|return|typeof|await|yield|in|of)\s*$/;

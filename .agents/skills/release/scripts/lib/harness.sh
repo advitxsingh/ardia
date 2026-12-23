@@ -1,6 +1,7 @@
 harness_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 harness_root="$(git -C "$harness_dir" rev-parse --show-toplevel)"
 . "$harness_root/scripts/lib/launchservices.sh"
+. "$harness_root/scripts/lib/app-pid.sh"
 
 signing_identity() {
   local identity="${SMOKE_SIGNING_IDENTITY:-}"
@@ -77,7 +78,7 @@ server.serve_forever()
 }
 
 open_until_seen() {
-  local app="$1" home="$2" url="$3" seen="$4" requests="$5" output="$6" quit="$7" pid="" deadline pair
+  local app="$1" home="$2" url="$3" seen="$4" requests="$5" output="$6" quit="$7" pid="" executable deadline pair
   shift 7
   local -a extra=()
   [ -z "$home" ] || extra+=(--env HOME="$home" --env CFFIXED_USER_HOME="$home")
@@ -90,7 +91,8 @@ open_until_seen() {
     deadline=$((SECONDS + ${OPEN_UNTIL_ALSO_ASKED_SECONDS:-60}))
     until grep -q "^$OPEN_UNTIL_ALSO_ASKED " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
   fi
-  pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
+  executable="$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist" 2>/dev/null)" || executable=Ardia
+  pid="$(pid_of_executable "$app/Contents/MacOS/$executable" || true)"
   if [ -n "$pid" ]; then
     if ! grep -q "^/seen$seen " "$requests" 2>/dev/null; then
       echo "the page didn't load; where process $pid's main thread was:" >> "$output"

@@ -16,7 +16,7 @@ const refusal = ({ env, host, user, signs }) => (env.GITHUB_ACTIONS === "true" &
   : `it starts signed-carryover.sh, which changes keychains, with stand-ins: only on a GitHub-hosted runner or on the test machine SIGNED_CARRY_TEST_HOST names (this is ${host})`;
 const allowed = { skip: refusal({ env: process.env, host: thisHost, user: userInfo().username, signs: githubSigns.some((sign) => existsSync(sign)) }) };
 const standIns = ["security", "codesign", "ditto", "swiftc", "sqlite3", "open", "defaults"];
-const harmless = ["bash", "env", "dirname", "basename", "git", "mktemp", "mkdir", "rm", "cp", "chmod", "sed", "head", "tail", "tr", "cat", "seq", "sleep", "grep", "awk", "date", "id", "openssl", "curl", "python3", "pgrep", "pkill"];
+const harmless = ["bash", "env", "dirname", "basename", "git", "mktemp", "mkdir", "rm", "cp", "chmod", "sed", "head", "tail", "tr", "cat", "seq", "sleep", "grep", "awk", "date", "id", "openssl", "curl", "python3", "pgrep", "pkill", "ps"];
 const outside = process.env.PATH.split(":").filter((folder) => folder.startsWith("/"));
 const realPath = (tool) => outside.map((folder) => join(folder, tool)).find((file) => existsSync(file));
 function program(dir, name, text) {
@@ -129,7 +129,7 @@ function setUp({ old = "gpui", item = false, hasTimeout = Boolean(realPath("time
   const repo = join(dir, "repo");
   mkdirSync(join(repo, skill, "lib"), { recursive: true });
   spawnSync("git", ["init", "-q", repo]);
-  for (const file of [`${skill}/lib/harness.sh`, `${skill}/quit.swift`, "scripts/lib/launchservices.sh", "scripts/release/keychains.sh"]) cpSync(join(root, file), join(repo, file), { recursive: true });
+  for (const file of [`${skill}/lib/harness.sh`, `${skill}/quit.swift`, "scripts/lib/launchservices.sh", "scripts/lib/app-pid.sh", "scripts/release/keychains.sh"]) cpSync(join(root, file), join(repo, file), { recursive: true });
   const script = join(repo, skill, "signed-carryover.sh");
   const source = readFileSync(join(root, skill, "signed-carryover.sh"), "utf8");
   assert.ok(source.includes("for place in /Applications/Ardia.app "), "the check for an installed Ardia is gone");
@@ -620,7 +620,7 @@ test("neither the script nor what it loads calls a tool by its full path", () =>
     [`${skill}/lib/harness.sh`, "/usr/libexec/PlistBuddy", "in retag, which signed-carryover.sh doesn't call"],
     ["scripts/lib/launchservices.sh", "lsregister", "the default of ARDIA_LSREGISTER, which the tests set"],
   ];
-  const loaded = [`${skill}/signed-carryover.sh`, `${skill}/lib/harness.sh`, "scripts/release/keychains.sh", "scripts/lib/launchservices.sh"];
+  const loaded = [`${skill}/signed-carryover.sh`, `${skill}/lib/harness.sh`, "scripts/release/keychains.sh", "scripts/lib/launchservices.sh", "scripts/lib/app-pid.sh"];
   const found = loaded.flatMap((file) => readFileSync(join(root, file), "utf8").split("\n").filter((line) => !line.startsWith("#!") && !line.startsWith("github_signs=") && /\/(usr|bin|sbin|System|opt)\//.test(line)).map((line) => [file, line]));
   assert.deepEqual(found.map(([file, line]) => known.find(([where, what]) => where === file && line.includes(what)) ? file : `${file}: ${line}`), known.map(([file]) => file));
   assert.doesNotMatch(readFileSync(join(root, loaded[0]), "utf8"), /\b(retag|build_sparkle_tool)\b/);

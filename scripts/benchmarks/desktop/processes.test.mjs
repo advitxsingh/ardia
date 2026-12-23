@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { descendants, insideApp, launchedTree, parseTable, processTable, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
+import { descendants, insideApp, launchedTree, parseTable, processTable, quitTargets, signalIfSame, stopTree, survivors, topmostPids } from "./processes.mjs";
 
 const APP = "/x/Bench.app";
 const T = 1_700_000_000_000;
@@ -31,6 +31,15 @@ test("the launched tree is the launched pid and its descendants inside the app, 
   assert.deepEqual(launchedTree(10, APP, table).map((p) => p.pid), [10, 11, 12]);
   assert.equal(insideApp(table[4].command, APP), false);
   assert.equal(insideApp(`${APP}x/Contents/MacOS/Ardia`, APP), false);
+});
+
+test("the app is the match whose parent doesn't match, whatever order ps lists a child that forked without exec", () => {
+  const executable = "/x/My Bench.app/Contents/MacOS/Ardia";
+  const app = { pid: 40, ppid: 1, command: `${executable} --mute-audio` };
+  const forked = { pid: 41, ppid: 40, command: app.command };
+  const others = [{ pid: 39, ppid: 1, command: `${executable}Helper` }, { pid: 42, ppid: 1, command: `open ${executable}` }];
+  for (const rows of [[app, forked, ...others], [...others, forked, app]]) assert.deepEqual(topmostPids(executable, () => rows), [40]);
+  assert.deepEqual(topmostPids(executable, () => { throw new Error("ps failed"); }), []);
 });
 
 test("survivors are tree members with the same start and command, so a reused pid is left alone even with identical arguments", () => {

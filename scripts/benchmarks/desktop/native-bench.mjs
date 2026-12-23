@@ -198,7 +198,7 @@ import { INJECTION_ENTITLEMENTS, prepareApp } from "../../lib/app-copy.mjs";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
-import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
+import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors, topmostPids } from "./processes.mjs";
 import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
 import { COLD_PROFILE_TABS, COLD_PROFILES_PHASE, NEXT_FRAMES_EXPRESSION, coldProfileCount, SWIPE_FORWARD_DX, SWIPE_PAINT_TIMEOUT_MS, SWIPE_SETTLE_MS, coldActiveMarker, coldProfileId, coldProfileIndex, coldProfilesProblems, coldProfilesSeed, pagePainted, percentiles, runLaps, swipeLatency } from "./cold-profiles.mjs";
@@ -567,9 +567,8 @@ class Instance {
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...this.traceArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
     for (let i = 0; i < 400 && !this.pid; i++) {
-      const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
-      if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
-      else await sleep(5);
+      [this.pid] = topmostPids(exe);
+      if (!this.pid) await sleep(5);
     }
     if (!this.pid) throw new Error("the app didn't start");
     live.add(this);
