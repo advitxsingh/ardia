@@ -505,6 +505,19 @@ mod tests {
     }
 
     #[test]
+    fn pages_count_as_crashed_again_once_a_logout_is_called_off() {
+        let folder = tempfile::tempdir().unwrap();
+        let data = DataDir::new(folder.path());
+        let (store, _) = BrowserStore::open(data, LoadOptions::default()).unwrap();
+        let engine = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(Arc::new(store), engine, crate::CoordinatorConfig::default());
+        save_within(NEVER, &app.weak(), |_| {});
+        assert!(app.pages_end_with_the_app());
+        session_goes_on(&app.weak());
+        assert!(!app.pages_end_with_the_app());
+    }
+
+    #[test]
     fn a_stuck_save_holds_the_desktop_up_only_until_the_limit() {
         let ran = run_fresh("announced and stuck");
         assert_eq!(ran.code, Some(0), "{}", ran.said);

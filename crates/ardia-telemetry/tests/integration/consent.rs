@@ -477,9 +477,15 @@ fn an_expected_end_is_clean_until_it_is_called_off() {
         (&[true, false, true], PreviousSession::Clean),
     ] {
         start(dir.path(), poster.clone());
+        let last_quit = || {
+            let client = ardia_telemetry::client().expect("client");
+            client.saved_number("lastQuitAt")
+        };
         for end in expected {
+            let before = last_quit();
             let deadline = std::time::Instant::now() + SETTLE;
             assert!(ardia_telemetry::expect_session_end(*end, deadline));
+            assert!(*end || last_quit() == before, "nobody quit");
         }
         stop();
         let session = start(dir.path(), poster.clone());
