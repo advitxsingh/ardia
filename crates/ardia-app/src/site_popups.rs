@@ -1,4 +1,5 @@
 use ardia_engine::{EngineTabId, Services};
+use ardia_platform::OsKind;
 use ardia_state::windows::Popover;
 use ardia_state::{Action, TabId};
 use ardia_ui::host_data::HostTopics;
@@ -53,6 +54,13 @@ impl AppCoordinator {
                 });
             }
         });
+    }
+
+    pub(crate) fn page_load_failed(&self, page: EngineTabId) {
+        self.show_toolbar_over_load_error(page);
+        if !OsKind::current().is_mac() {
+            self.drop_prompts_of_left_document(self.state_tab(page).as_ref(), Some(page));
+        }
     }
 
     pub(crate) fn drop_prompts_of_left_document(

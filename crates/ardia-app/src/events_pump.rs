@@ -1595,12 +1595,7 @@ impl AppCoordinator {
             EngineEvent::NavigationBecameDownload { tab, url } => {
                 self.little_page_became_download(tab, url);
             }
-            EngineEvent::LoadFailed { tab: page, .. } => {
-                self.show_toolbar_over_load_error(page);
-                if !cfg!(target_os = "macos") {
-                    self.drop_prompts_of_left_document(self.state_tab(page).as_ref(), Some(page));
-                }
-            }
+            EngineEvent::LoadFailed { tab, .. } => self.page_load_failed(tab),
             EngineEvent::DocumentCommitted { tab: page } => {
                 self.page_committed_in_waiting_window(page);
                 self.note_document_committed_for_file_arms();

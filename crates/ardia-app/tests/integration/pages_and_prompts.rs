@@ -79,7 +79,7 @@ fn blocked_pop_ups_leave_with_the_document_that_blocked_them() {
         "the prompt names the site the tab is on now"
     );
 
-    if !cfg!(target_os = "macos") {
+    if !ardia_platform::OsKind::current().is_mac() {
         h.engine.emit(EngineEvent::LoadFailed {
             tab: page,
             url: "https://unreachable.example/".into(),
