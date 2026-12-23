@@ -208,6 +208,14 @@ impl<T> EarlyStop<T> {
         self.held
     }
 
+    pub fn refuse(&mut self, ours: impl Fn(&T) -> bool) -> bool {
+        let refused = self.held && self.load.as_ref().is_some_and(ours);
+        if refused {
+            self.load = None;
+        }
+        refused
+    }
+
     pub fn started(&mut self, by_page: bool, ours: impl Fn(&T) -> bool) -> bool {
         let awaited = self.load.as_ref().is_some_and(ours);
         if !awaited && !by_page {
@@ -566,7 +574,7 @@ mod proofs {
         let mut waiting: Option<u8> = None;
         let mut stopped = false;
         for id in 0..5u8 {
-            match kani::any::<u8>() % 3 {
+            match kani::any::<u8>() % 4 {
                 0 => {
                     early.sent(id);
                     waiting = Some(id);
@@ -577,6 +585,15 @@ mod proofs {
                     waiting = waiting.filter(|_| start_pending);
                     stopped = waiting.is_some();
                     assert_eq!(early.hold(start_pending), stopped);
+                }
+                2 => {
+                    let asked: u8 = kani::any();
+                    let refused = early.refuse(|sent| *sent == asked);
+                    assert_eq!(refused, waiting == Some(asked) && stopped);
+                    if refused {
+                        waiting = None;
+                        stopped = false;
+                    }
                 }
                 _ => {
                     let started: u8 = kani::any();

@@ -156,6 +156,20 @@ pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) ->
     delegate.ivars().early_stop.borrow_mut().hold(start_pending)
 }
 
+pub(super) fn refuse_stopped_load(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+    if !action.respondsToSelector(sel!(_mainFrameNavigation)) {
+        return false;
+    }
+    let asked: Option<Retained<WKNavigation>> = unsafe { msg_send![action, _mainFrameNavigation] };
+    asked.is_some_and(|asked| {
+        delegate
+            .ivars()
+            .early_stop
+            .borrow_mut()
+            .refuse(|sent| Retained::as_ptr(sent) == Retained::as_ptr(&asked))
+    })
+}
+
 pub(super) fn pass_on_held_stop(
     delegate: &PageDelegate,
     web: &WKWebView,

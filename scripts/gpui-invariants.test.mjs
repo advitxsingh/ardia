@@ -1540,6 +1540,11 @@ test("a WebKit load that hasn't started is stopped when it starts, never before"
     "a held Stop must not drop a newer address still waiting for the content rules");
   assert.match(functionBody(sources["gate.rs"], "note_sent"), /\bearly_stop\b[^;]*\.sent\(/,
     "every load Ardia sends replaces the one a held Stop was meant for");
+  assert.match(functionBody(sources["gate.rs"], "refuse_stopped_load"), /_mainFrameNavigation[^]*\bearly_stop\b[^;]*\.refuse\(/,
+    "match the question to the stopped load by WebKit's own navigation: it is nil for frames and new windows");
+  assert.match(functionBody(sources["navigation.rs"], "decide_navigation"),
+    /^\{\s*if refuse_stopped_load\(delegate, action\) \{\s*if let Some\(url\) = main_frame_url\(action\) \{\s*sent_by_browser\(delegate, &url\);\s*\}\s*handler\.call\(\(\s*WKNavigationActionPolicy::Cancel\b/,
+    "refuse a stopped load first of all, and forget its address, so the page can't use it to skip the content rules");
 });
 
 test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
