@@ -50,7 +50,7 @@ public final class WebTab: NSObject {
   private var navigationCounter: UInt64 = 0
   private var pendingTransition: CoreTransition?
   private var isProvisional = false
-  private var approvedLoad: URL?
+  private var approvedTraversal: URL?
   private(set) var lastCommittedURL: URL?
   private var restoring: Task<Void, Never>?
   private var blockerWait: Task<Void, Never>?
@@ -680,7 +680,7 @@ public final class WebTab: NSObject {
       state.url = url
       session?.pageMoved(self)
     }
-    if navigationCounter > 0, url != lastCommittedURL, url != approvedLoad, webView?.backForwardList.currentItem?.url == url {
+    if navigationCounter > 0, url != lastCommittedURL, url != approvedTraversal, webView?.backForwardList.currentItem?.url == url {
       navigationCounter &+= 1
       lastCommittedURL = url
       session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
@@ -878,9 +878,7 @@ extension WebTab: WKNavigationDelegate {
       }
       if isMainFrame {
         preferences.preferredContentMode = desktopSite(for: request.url) ? .desktop : .mobile
-        approvedLoad = request.url.flatMap { url in
-          lastCommittedURL.map(PageApp.withoutFragment) == PageApp.withoutFragment(url) ? nil : url
-        }
+        approvedTraversal = navigationAction.navigationType == .backForward && !request.isRedirect ? request.url : nil
       }
       return (.allow, preferences)
     }
@@ -907,7 +905,7 @@ extension WebTab: WKNavigationDelegate {
     guard webView === self.webView else { return }
     startedGeneration &+= 1
     isProvisional = true
-    approvedLoad = nil
+    approvedTraversal = nil
     state.failure = nil
     refusedSite = nil
     snapshotTask?.cancel()

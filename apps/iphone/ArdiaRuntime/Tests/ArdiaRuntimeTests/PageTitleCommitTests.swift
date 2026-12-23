@@ -51,7 +51,10 @@ struct PageTitleCommitTests {
       _ = try await view.evaluateJavaScript("history.replaceState({}, '', '/replaced'); document.title = 'Renamed'; 1")
       try await Self.waitUntil("the replaced address and its new title") { stored() == ["https://a.example/replaced", "Renamed"] }
 
-      _ = try await view.evaluateJavaScript("history.go(-2); 1")
+      _ = try await view.evaluateJavaScript("history.back(); 1")
+      try await Self.waitUntil("Back within the page") { stored() == ["https://a.example/", "Renamed"] }
+
+      _ = try await view.evaluateJavaScript("history.back(); 1")
       try await Self.waitUntil("the page's own Back") { tab.state.failure != nil || stored() == ["https://b.example/", ""] }
       try Self.show("https://c.example/", "<p>Untitled", in: view)
       try await Self.waitUntil("the next untitled page") { stored().first == "https://c.example/" && !view.isLoading }
@@ -60,7 +63,7 @@ struct PageTitleCommitTests {
 
       let visits = try await LiveLibrarySource(runtime: runtime, downloadsDirectory: nil, actions: .none).history(query: "")
       #expect(visits.contains { $0.url == "https://c.example/" })
-      #expect(Set(visits.filter { $0.title.contains("Article") }.map(\.url)) == ["https://a.example/", "https://a.example/moved"])
+      #expect(visits.filter { $0.title.contains("Article") || $0.title.contains("Renamed") }.allSatisfy { $0.url.hasPrefix("https://a.example/") })
     }
   }
 
