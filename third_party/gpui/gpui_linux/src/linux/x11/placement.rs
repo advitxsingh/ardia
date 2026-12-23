@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_late_restore_after_both_clears_replaces_the_provisional_maximized_frame() {
+    fn confirming_a_late_restore_after_both_clears_replaces_the_provisional_frame() {
         let (normal, maximized, fullscreen) = (frame(0), frame(1), frame(2));
         let mut placement = Placement::new(normal);
         placement.mode_change(normal, Mode::Normal, Mode::Fullscreen);
@@ -177,6 +177,49 @@ mod tests {
         placement.configure(normal);
         assert_eq!(placement.report(normal, false), normal);
         placement.confirm(normal, false);
+        placement.configure(maximized);
+        placement.mode_change(maximized, Mode::Normal, Mode::Constrained);
+        assert_eq!(placement.report(maximized, true), normal);
+    }
+
+    #[test]
+    fn clearing_a_mode_before_its_next_resize_keeps_the_normal_frame() {
+        let (normal, maximized) = (frame(0), frame(1));
+        let mut placement = Placement::new(normal);
+        placement.configure(maximized);
+        placement.mode_change(maximized, Mode::Normal, Mode::Constrained);
+        placement.mode_change(maximized, Mode::Constrained, Mode::Normal);
+        assert_eq!(placement.report(maximized, false), normal);
+        placement.mode_change(maximized, Mode::Normal, Mode::Fullscreen);
+        let mut fullscreen = placement;
+        fullscreen.configure(frame(2));
+        assert_eq!(fullscreen.report(frame(2), true), normal);
+        placement.mode_change(maximized, Mode::Fullscreen, Mode::Normal);
+        assert_eq!(placement.report(maximized, false), normal);
+    }
+
+    #[test]
+    fn fullscreen_geometry_before_the_switch_is_not_a_restore() {
+        let (normal, maximized, fullscreen) = (frame(0), frame(1), frame(2));
+        let mut placement = Placement::new(normal);
+        placement.mode_change(normal, Mode::Normal, Mode::Constrained);
+        placement.configure(maximized);
+        placement.configure(fullscreen);
+        placement.mode_change(fullscreen, Mode::Constrained, Mode::Fullscreen);
+        placement.mode_change(fullscreen, Mode::Fullscreen, Mode::Normal);
+        assert_eq!(placement.report(fullscreen, false), normal);
+    }
+
+    #[test]
+    fn restoring_before_the_first_save_reports_the_latest_geometry_provisionally() {
+        let (normal, maximized, restored) = (frame(0), frame(1), frame(2));
+        let mut placement = Placement::new(normal);
+        placement.configure(maximized);
+        placement.mode_change(maximized, Mode::Normal, Mode::Constrained);
+        placement.configure(restored);
+        placement.mode_change(restored, Mode::Constrained, Mode::Normal);
+        assert_eq!(placement.report(restored, false), restored);
+        placement.configure(normal);
         placement.configure(maximized);
         placement.mode_change(maximized, Mode::Normal, Mode::Constrained);
         assert_eq!(placement.report(maximized, true), normal);
@@ -196,6 +239,26 @@ mod tests {
                 cycle.configure(live);
                 assert_eq!(cycle.report(live, true), restored);
             }
+        }
+    }
+
+    fn check_confirmed_exit(mut placement: Placement, live: Frame, mode: Mode) {
+        let normal = placement.report(live, true);
+        placement.confirm(live, true);
+        let mut state_first = placement;
+        state_first.mode_change(live, mode, Mode::Normal);
+        assert_eq!(state_first.report(live, false), normal);
+        for restored in [frame(0), frame(1), frame(2)] {
+            if restored == live {
+                continue;
+            }
+            let mut geometry_first = placement;
+            geometry_first.configure(restored);
+            geometry_first.mode_change(restored, mode, Mode::Normal);
+            assert_eq!(geometry_first.report(restored, false), restored);
+            geometry_first.configure(live);
+            geometry_first.mode_change(live, Mode::Normal, mode);
+            assert_eq!(geometry_first.report(live, true), restored);
         }
     }
 
@@ -234,8 +297,7 @@ mod tests {
                         if inputs != 0 {
                             assert_eq!(next.normal, p.normal);
                         } else {
-                            let reported = next.report(live, false);
-                            assert!(reported == live || reported == p.normal);
+                            check_confirmed_exit(p, live, mode(flags));
                             check_restore_cycle(next, live);
                             let mut confirmed = next;
                             confirmed.confirm(live, false);
