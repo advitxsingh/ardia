@@ -86,7 +86,8 @@ impl SessionFiles {
     ) -> Result<(), PersistError> {
         let replaced = session_saved && self.target == SESSION && !self.target_unusable;
         if !self.unlisted.noting {
-            if replaced && self.unlisted.on_disk && self.dir.remove(UNLISTED_PROFILES).is_ok() {
+            if replaced && self.unlisted.on_disk {
+                self.dir.remove(UNLISTED_PROFILES)?;
                 self.unlisted.on_disk = false;
             }
             return Ok(());

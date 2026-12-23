@@ -32,6 +32,11 @@ fn delete(store: &BrowserStore, id: &str) {
     store.dispatch(Action::DeleteProfile { profile }).unwrap();
 }
 
+fn change(store: &BrowserStore, mark: &str) {
+    let mark = mark.into();
+    store.dispatch(Action::SetSyncMark { mark }).unwrap();
+}
+
 fn end_run(store: BrowserStore, release: Release, saves: bool) {
     if saves {
         release();
@@ -126,14 +131,22 @@ fn a_profile_used_during_a_long_lock_is_listed_at_the_next_start() {
         if let Some(saves) = second_saves {
             let (store, release) = computer.open_locked();
             computer.uses("again");
-            store
-                .dispatch(Action::SetSyncMark {
-                    mark: "second".into(),
-                })
-                .unwrap();
+            change(&store, "second");
             end_run(store, release, saves);
         }
         let never_saved = !first_saves && second_saves != Some(true);
+
+        if computer.path(UNLISTED_PROFILES).exists() {
+            let release = LONG_LOCK(&computer.path(UNLISTED_PROFILES));
+            let store = computer.open();
+            let state = store.snapshot();
+            assert!(state.persisted.deletions_wait, "{case:?}");
+            let notes = &state.persisted.data_to_delete;
+            let owed = notes.iter().any(|note| note.data == "old");
+            assert_ne!(owed, state.profiles.contains_key("old"), "{case:?}");
+            change(&store, "unread");
+            end_run(store, release, true);
+        }
 
         for start in ["first", "after a crash before the next save"] {
             let state = computer.open().snapshot();
@@ -165,6 +178,31 @@ fn a_profile_used_during_a_long_lock_is_listed_at_the_next_start() {
         assert!(!state.profiles.contains_key("old"), "{case:?}");
         assert!(state.profiles.contains_key("made"), "{case:?}");
     }
+}
+
+#[test]
+fn noted_profiles_that_cannot_be_removed_are_tried_again_without_a_new_session_write() {
+    let computer = Computer::new(None);
+    let (store, release) = computer.open_locked();
+    end_run(store, release, false);
+    let noted = computer.path(UNLISTED_PROFILES);
+    let store = computer.open();
+    fs::remove_file(&noted).unwrap();
+    fs::create_dir(&noted).unwrap();
+    change(&store, "saved");
+    let (tell, told) = std::sync::mpsc::channel();
+    store.when_session_saved(move |saved| tell.send(saved).unwrap());
+    assert_eq!(told.recv_timeout(WAIT), Ok(true));
+    assert!(!store.flush(WAIT));
+    let error = store.last_save_error().unwrap();
+    assert!(error.starts_with("unlisted profiles: "), "{error}");
+    let writes = store.session_writes();
+    fs::remove_dir(&noted).unwrap();
+    fs::write(&noted, "{}").unwrap();
+    assert!(store.flush(WAIT));
+    assert!(!noted.exists());
+    assert_eq!(store.session_writes(), writes);
+    assert_eq!(store.last_save_error(), None);
 }
 
 #[test]
