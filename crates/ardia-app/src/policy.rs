@@ -160,6 +160,10 @@ impl HostPolicy for AppPolicy {
             .is_some_and(|coordinator| coordinator.holds_system_quit())
     }
 
+    fn session_ends(&self) {
+        crate::platform::hosted_desktop::save_when_the_display_closes(&self.coordinator);
+    }
+
     fn context_menu_items(
         &self,
         tab: EngineTabId,

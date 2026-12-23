@@ -4,7 +4,7 @@ use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::sync_channel;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -23,15 +23,18 @@ const STOPPED: u8 = 4;
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 static OWNER: AtomicI32 = AtomicI32::new(0);
 static SESSION_NOTE: Mutex<()> = Mutex::new(());
+static FINAL_DEADLINE: OnceLock<Instant> = OnceLock::new();
+static FINALLY_SAVED: Mutex<bool> = Mutex::new(false);
 
 type Job = Box<dyn FnOnce() + Send>;
 type Mark = fn(&AppCoordinator, Instant);
+type Save = fn(&Weak<AppCoordinator>, Instant, Mark) -> bool;
 
 pub(crate) fn save_first(app: &Arc<AppCoordinator>) -> Option<Box<dyn Any>> {
     let app = app.weak();
     let save = move |deadline| {
         pages_end_from_now_on(&app);
-        save(&app, deadline, mark_ended)
+        save_for_good(&app, deadline, mark_ended)
     };
     match Watch::start(spawn, LIMIT, save) {
         Ok(watch) => Some(Box::new(watch)),
@@ -64,8 +67,27 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark: Mark) -> bool {
     true
 }
 
+fn save_for_good(app: &Weak<AppCoordinator>, deadline: Instant, mark: Mark) -> bool {
+    let deadline = *FINAL_DEADLINE.get_or_init(|| deadline);
+    let Some(mut saved) = FINALLY_SAVED.try_lock_until(deadline) else {
+        return false;
+    };
+    *saved = *saved || save(app, deadline, mark);
+    *saved
+}
+
+pub(crate) fn save_when_the_display_closes(app: &Weak<AppCoordinator>) {
+    save_for_good_within(LIMIT, app, mark_ended);
+}
+
+fn save_for_good_within(limit: Duration, app: &Weak<AppCoordinator>, mark: Mark) {
+    let deadline = *FINAL_DEADLINE.get_or_init(|| Instant::now() + limit);
+    let left = deadline.saturating_duration_since(Instant::now());
+    save_within(left, app, mark, save_for_good);
+}
+
 pub(crate) fn save_for_an_announced_end(app: &Weak<AppCoordinator>) {
-    save_within(LIMIT, app, note_the_end);
+    save_within(LIMIT, app, note_the_end, save);
     let app = app.clone();
     crate::counted::schedule_under("ardia-session-end-late", STILL_HERE, move || {
         pages_count_again(&app);
@@ -100,7 +122,7 @@ fn pages_count_again(app: &Weak<AppCoordinator>) {
     }
 }
 
-fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark: Mark) {
+fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark: Mark, save: Save) {
     pages_end_from_now_on(app);
     let deadline = Instant::now() + limit;
     let (done, saved) = sync_channel(1);
@@ -268,7 +290,6 @@ fn next(woken: &mut PipeReader, deadline: Option<Instant>) -> Option<u8> {
 mod tests {
     use std::path::Path;
     use std::process::Command;
-    use std::sync::OnceLock;
 
     use ardia_engine::MockBrowserEngine;
     use ardia_state::persistence::session::LoadOptions;
@@ -345,7 +366,9 @@ mod tests {
         if scenario != "too early" {
             let mut engines: libc::sigaction = unsafe { std::mem::zeroed() };
             engines.sa_sigaction = match scenario {
-                "outlived" => slow_engines_handler as *const () as usize,
+                "outlived" | "closes during a logout" | "closes after a stuck logout" => {
+                    slow_engines_handler as *const () as usize
+                }
                 _ => engines_handler as *const () as usize,
             };
             swap_handler(Some(&engines)).unwrap();
@@ -363,12 +386,14 @@ mod tests {
             _ => spawn,
         };
         let limit = match scenario {
-            "stuck" | "outlived" | "asked again from inside" => SOON,
+            "stuck" | "outlived" | "asked again from inside" | "closes after a stuck logout" => {
+                SOON
+            }
             "quitting" => Duration::from_secs(5),
             _ => NEVER,
         };
         let watch = Watch::start(spawn, limit, move |deadline| {
-            save(&weak, deadline, |_, _| say("marked as ended"))
+            save_for_good(&weak, deadline, |_, _| say("marked as ended"))
         });
         if ["too early", "no thread"].contains(&scenario) {
             assert!(watch.is_err());
@@ -389,11 +414,20 @@ mod tests {
             "outlived",
             "announced and stuck",
             "asked again from inside",
+            "closes and stuck",
+            "closes during a logout",
+            "closes after a stuck logout",
         ]
         .contains(&scenario)
         .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
+        let display_closes =
+            |limit| save_for_good_within(limit, &app.weak(), |_, _| say("marked as ended"));
         match scenario {
             "before the first window" => {}
+            "announced, then closes" => {
+                save_for_an_announced_end(&app.weak());
+                open_tab(&app);
+            }
             "quitting" => {
                 open_tab(&app);
                 app.hold_for_quit();
@@ -430,10 +464,21 @@ mod tests {
         }
         let marked: Mark = |_, _| say("expected to end");
         match scenario {
-            "announced first" => save_within(NEVER, &app.weak(), marked),
+            "closes" | "announced, then closes" => {
+                display_closes(NEVER);
+                display_closes(NEVER);
+                std::process::exit(0);
+            }
+            "closes and stuck" => {
+                let asked = Instant::now();
+                display_closes(SOON);
+                assert!(asked.elapsed() >= SOON);
+                std::process::exit(0);
+            }
+            "announced first" => save_within(NEVER, &app.weak(), marked, save),
             "announced and stuck" => {
                 let asked = Instant::now();
-                save_within(SOON, &app.weak(), marked);
+                save_within(SOON, &app.weak(), marked, save);
                 assert!(asked.elapsed() >= SOON);
                 std::process::exit(0);
             }
@@ -453,6 +498,28 @@ mod tests {
             ("asked twice", Some((saving, _))) => {
                 saving.recv_timeout(GIVE_UP).unwrap();
                 terminate_from_outside(me);
+            }
+            ("closes during a logout", Some((saving, finish_saving))) => {
+                saving.recv_timeout(GIVE_UP).unwrap();
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        std::thread::sleep(SOON);
+                        finish_saving.send(()).unwrap();
+                    });
+                    display_closes(GIVE_UP);
+                });
+                display_closes(GIVE_UP);
+                std::process::exit(0);
+            }
+            ("closes after a stuck logout", Some((saving, _))) => {
+                saving.recv_timeout(GIVE_UP).unwrap();
+                let asked = Instant::now();
+                display_closes(GIVE_UP);
+                assert!(
+                    asked.elapsed() < GIVE_UP,
+                    "the display got a limit of its own"
+                );
+                std::process::exit(0);
             }
             ("outlived", Some((_, finish_saving))) => {
                 while is_ours() {
@@ -526,13 +593,37 @@ mod tests {
     }
 
     #[test]
+    fn a_closing_display_saves_the_last_change_and_marks_the_end_once() {
+        for scenario in ["closes", "announced, then closes", "closes during a logout"] {
+            let ran = run_fresh(scenario);
+            assert_eq!(ran.code, Some(0), "{scenario}: {}", ran.said);
+            assert!(
+                ran.session.contains(LATE_TAB),
+                "{scenario}: {}",
+                ran.session
+            );
+            let marked = ran.said.matches("SAID marked as ended").count();
+            assert_eq!(marked, 1, "{scenario}: {}", ran.said);
+        }
+    }
+
+    #[test]
+    fn a_closing_display_waits_for_a_stuck_save_only_until_the_first_limit_and_marks_no_end() {
+        for scenario in ["closes and stuck", "closes after a stuck logout"] {
+            let ran = run_fresh(scenario);
+            assert_eq!(ran.code, Some(0), "{scenario}: {}", ran.said);
+            assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
+        }
+    }
+
+    #[test]
     fn pages_count_as_crashed_again_once_a_logout_is_called_off() {
         let folder = tempfile::tempdir().unwrap();
         let data = DataDir::new(folder.path());
         let (store, _) = BrowserStore::open(data, LoadOptions::default()).unwrap();
         let engine = Arc::new(MockBrowserEngine::started());
         let app = AppCoordinator::new(Arc::new(store), engine, crate::CoordinatorConfig::default());
-        save_within(NEVER, &app.weak(), |_, _| {});
+        save_within(NEVER, &app.weak(), |_, _| {}, save);
         assert!(app.pages_end_with_the_app());
         session_goes_on(&app.weak());
         assert!(!app.pages_end_with_the_app());

@@ -3781,6 +3781,25 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct HearsTheEnd(AtomicU64);
+
+    impl HostPolicy for HearsTheEnd {
+        fn session_ends(&self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn the_app_hears_that_the_session_ends_even_inside_one_of_its_own_calls() {
+        let (engine, _host, _window, _profile) = desktop();
+        let policy = Arc::new(HearsTheEnd::default());
+        engine.set_policy(policy.clone());
+        let _inside_a_call = engine.shared.state.lock();
+        let answer = engine.shared.answer(&json!({ "question": "sessionEnds" }));
+        assert_eq!((answer, policy.0.load(Ordering::Relaxed)), (None, 1));
+    }
+
     #[test]
     fn the_engine_hears_that_a_window_without_pages_closed_and_a_page_window_detaches_once() {
         let (engine, host, _window, _profile) = desktop();

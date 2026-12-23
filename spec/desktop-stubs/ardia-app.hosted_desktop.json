@@ -3,6 +3,7 @@
   "stubs": {
     "remember_own_executable": "tracked:#5077",
     "save_before_the_session_ends": "desktop-only:windows-and-macos-ask-before-the-session-ends",
+    "save_when_the_display_closes": "desktop-only:windows-and-macos-ask-before-the-session-ends",
     "sync_native_messaging": "tracked:#5077"
   }
 }

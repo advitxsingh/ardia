@@ -40,6 +40,12 @@ struct SingleThreadTaskRunner {
 };
 }
 
+namespace browser_shutdown {
+enum class ShutdownType { kNotValid, kBrowserExit, kEndSession };
+ShutdownType type = ShutdownType::kNotValid;
+ShutdownType GetShutdownType() { return type; }
+}
+
 enum class AppPhase { kStarting, kRunning };
 enum class KeepAliveOrigin { APP_CONTROLLER };
 enum class KeepAliveRestartOption { DISABLED };
@@ -57,7 +63,11 @@ struct AppQuitState {
   int cancelled = 0;
   int committed_quit_watch_stops = 0;
 
+  std::vector<std::string> asked;
+
   void StopWatchingCommittedQuit() { ++committed_quit_watch_stops; }
+
+  void AskQuestion(const base::DictValue& question) { asked.push_back(*question.FindString("question")); }
 
   void Emit(std::string_view topic, base::DictValue payload) {
     assert(!quit_committed_ && keep_alive_);
@@ -92,6 +102,14 @@ int main() {
   assert(app_quit.committed_quit_watch_stops == 1);
   app_quit.OnClosingAllBrowsers(false);
   assert(app_quit.cancelled == 1);
+
+  browser_shutdown::type = browser_shutdown::ShutdownType::kBrowserExit;
+  app_quit.OnClosingAllBrowsers(true);
+  browser_shutdown::type = browser_shutdown::ShutdownType::kEndSession;
+  app_quit.OnClosingAllBrowsers(false);
+  assert(app_quit.asked.empty());
+  app_quit.OnClosingAllBrowsers(true);
+  assert(app_quit.asked == std::vector<std::string>{"sessionEnds"});
 
   downloads = 3;
   auto count = Invoke("ArdiaShell.downloadsInProgress", base::ListValue());
@@ -143,6 +161,8 @@ struct BrowserProcess {
 BrowserProcess* g_browser_process = nullptr;
 
 namespace browser_shutdown {
+enum class ShutdownType { kNotValid, kEndSession };
+ShutdownType GetShutdownType() { return ShutdownType::kNotValid; }
 bool trying_to_quit = true;
 void SetTryingToQuit(bool quitting) {
   trying_to_quit = quitting;
@@ -246,6 +266,7 @@ struct LinuxAppHost {
   bool committed_quit_watched = false;
   void WatchCommittedQuit(bool) { committed_quit_watched = true; }
   void StopWatchingCommittedQuit() { committed_quit_watched = false; }
+  void AskQuestion(const base::DictValue&) {}
   void Emit(std::string_view topic, base::DictValue payload) {
     assert(topic == "bridge");
     const std::string* command = payload.FindString("command");

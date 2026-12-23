@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::cli::LaunchConfig;
 pub(crate) use crate::control_peer::remember_own_executable;
 use crate::coordinator::AppCoordinator;
+pub(crate) use crate::platform::session_end::save_when_the_display_closes;
 
 pub(crate) const ENGINE_READS_ENV_DATA_DIR: bool = false;
 

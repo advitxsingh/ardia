@@ -186,6 +186,8 @@ pub trait HostPolicy: Send + Sync {
     fn holds_terminate(&self) -> bool {
         false
     }
+
+    fn session_ends(&self) {}
 }
 
 #[derive(Debug, Default)]

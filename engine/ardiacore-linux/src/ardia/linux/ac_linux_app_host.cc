@@ -1645,6 +1645,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   void OnClosingAllBrowsers(bool closing) {
     if (closing) {
+      if (browser_shutdown::GetShutdownType() ==
+          browser_shutdown::ShutdownType::kEndSession) {
+        base::DictValue question;
+        question.Set("question", "sessionEnds");
+        AskQuestion(question);
+      }
       return;
     }
     const bool cancelled_committed_quit = std::exchange(quit_committed_, false);

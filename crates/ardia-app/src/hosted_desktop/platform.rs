@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::cli::LaunchConfig;
 use crate::coordinator::AppCoordinator;
@@ -15,3 +15,5 @@ pub(crate) fn sync_native_messaging(_: &LaunchConfig) -> Option<Box<dyn Any>> {
 pub(crate) fn save_before_the_session_ends(_: &Arc<AppCoordinator>) -> Option<Box<dyn Any>> {
     None
 }
+
+pub(crate) fn save_when_the_display_closes(_: &Weak<AppCoordinator>) {}

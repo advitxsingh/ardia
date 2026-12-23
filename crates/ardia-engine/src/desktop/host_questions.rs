@@ -8,6 +8,11 @@ impl DesktopShared {
         match question.get("question").and_then(Value::as_str) {
             Some("holdsTerminate") => return None,
             Some("dialogParent") => return self.dialog_parent(question.get("window")),
+            Some("sessionEnds") => {
+                let policy = self.policy.read().clone();
+                policy.session_ends();
+                return None;
+            }
             _ => {}
         }
         let mut question = question.clone();
