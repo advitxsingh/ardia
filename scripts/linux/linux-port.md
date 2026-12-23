@@ -55,8 +55,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
     `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker or `Backups`. `Default` and `Default/Ardia` must be
     real folders and each document a regular file opened with `O_NOFOLLOW`, so nothing is read through a link. Each
-    file is capped at 64 MiB and the import at 512 MiB and 512 files. A data folder that overlaps
-    `$XDG_CONFIG_HOME/ardia` (after resolving links) imports nothing.
+    file is capped at 64 MiB and the import at 512 MiB and 512 files. `sync-state.nns` alone may use whatever is left
+    of the 512 MiB, since a long-synced profile's state outgrows 64 MiB and refusing it lost the tabs and settings too
+    (#14411). A data folder that overlaps `$XDG_CONFIG_HOME/ardia` (after resolving links) imports nothing.
   - The files are copied into `ardia-gpui/.linux-webui-import/`, `linux-session.json` becoming `session.json` (same
     schema; a session without `version` is stamped 9, as the web UI read it). It must pass the loader's own
     primary-session check (`usable_session`), or nothing moves and the next start tries again. When the GPUI app

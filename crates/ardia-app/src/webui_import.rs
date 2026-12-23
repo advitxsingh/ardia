@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::sync_engine::store::durable::{Durable, RealFs, write_atomic};
+use crate::sync_engine::store::migrate::LEGACY_STATE;
 
 pub const MARKER_FILE: &str = "linux-webui-imported.json";
 pub const MOVING_FILE: &str = "linux-webui-import.moving";
@@ -23,7 +24,7 @@ pub const DOCUMENTS: &[&str] = &[
     "pins-backup.json",
     "bangs.txt",
     "sync.json",
-    "sync-state.nns",
+    LEGACY_STATE,
     "sync-journal.nns",
     "sync-extensions.json",
     "plugins.json",
@@ -225,6 +226,14 @@ fn stage(engine_dir: &Path, data_dir: &Path, staging: &Path) -> std::io::Result<
         .collect())
 }
 
+fn copy_cap(name: &str, budget: u64) -> u64 {
+    if name == LEGACY_STATE {
+        budget
+    } else {
+        MAX_FILE.min(budget)
+    }
+}
+
 fn copy_bounded(
     source: std::fs::File,
     name: &str,
@@ -232,7 +241,7 @@ fn copy_bounded(
     budget: &mut u64,
 ) -> std::io::Result<()> {
     use std::io::Read;
-    let cap = MAX_FILE.min(*budget);
+    let cap = copy_cap(name, *budget);
     let mut copy = crate::adopt::create_new(to)?;
     let copied = std::io::copy(&mut source.take(cap + 1), &mut copy)?;
     if copied > cap {

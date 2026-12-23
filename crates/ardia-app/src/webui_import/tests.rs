@@ -240,6 +240,34 @@ fn a_source_document_that_cant_be_carried_changes_nothing_and_the_next_start_ret
 }
 
 #[test]
+fn a_sync_state_over_the_file_cap_is_carried_whole_with_the_tabs_and_settings() {
+    use std::os::unix::fs::FileExt;
+    let current = session(Some(11));
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &current),
+        ("onboarding.json", r#"{"done":true}"#),
+        (LEGACY_STATE, "state"),
+    ]);
+    let source = documents_of(engine.path()).join(LEGACY_STATE);
+    std::fs::File::options()
+        .write(true)
+        .open(&source)
+        .unwrap()
+        .write_all_at(b"end", MAX_FILE)
+        .unwrap();
+    let data = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 6).unwrap(),
+        Imported::Done { files: 3, .. }
+    ));
+    assert_eq!(read(data.path(), SESSION), current);
+    assert_eq!(read(data.path(), "onboarding.json"), r#"{"done":true}"#);
+    let carried = std::fs::read(data.path().join(LEGACY_STATE)).unwrap();
+    assert!(carried == std::fs::read(&source).unwrap());
+    assert_eq!(copy_cap(LEGACY_STATE, 5), 5);
+}
+
+#[test]
 fn a_document_that_cant_be_read_leaves_the_folder_as_it_was_and_the_next_start_retries() {
     use std::os::unix::fs::PermissionsExt;
     let current = session(Some(11));
