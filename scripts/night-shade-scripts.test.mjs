@@ -6,6 +6,8 @@ import vm from "node:vm";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const NATIVE_SOURCE = "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift";
+const ANDROID_SOURCE = "packages/phone/android/src/main/assets/ardia-browser/night-shade.js";
+const KEEP = "data-ardia-night-shade-keep";
 const STYLE_ID = "ardia-night-shade";
 const WHITE = "rgb(255, 255, 255)";
 const DARK = "rgb(17, 17, 17)";
@@ -22,6 +24,9 @@ function bake(source, placeholder, state) {
   return source.replace(placeholder, JSON.stringify(state ?? null));
 }
 
+const rectOf = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+const within = (element) => [element, ...element.children.flatMap(within)];
+
 class FakeElement {
   constructor(tagName) {
     this.tagName = tagName.toUpperCase();
@@ -32,9 +37,37 @@ class FakeElement {
     this.sheet = null;
     this.background = null;
     this.disabled = false;
+    this.rect = rectOf(0, 0, 0, 0);
+    this.texts = [];
+    this.marks = new Set();
+  }
+
+  get parentElement() {
+    return this.parentNode;
+  }
+
+  get offsetWidth() {
+    return this.rect.width;
+  }
+
+  getBoundingClientRect() {
+    return this.rect;
+  }
+
+  matches(selector) {
+    return selector.split(",").includes(this.tagName.toLowerCase());
+  }
+
+  toggleAttribute(name) {
+    this.marks.add(name);
+  }
+
+  removeAttribute(name) {
+    this.marks.delete(name);
   }
 
   appendChild(child) {
+    child.remove();
     child.parentNode = this;
     this.children.push(child);
     return child;
@@ -66,6 +99,8 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     posted: [],
     pendingAnswers: [],
     observers: [],
+    watched: new Set(),
+    showPictures() {},
     listeners: { document: [], window: [] },
   };
 
@@ -99,7 +134,12 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     },
     getElementById: (id) => find(root, id),
     createElement: (tagName) => new FakeElement(tagName),
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) => within(root).filter((element) => element.matches(selector)),
+    createTreeWalker: (box) => {
+      const nodes = within(box).flatMap((element) => element.texts.map((rect) => ({ data: "Text", parentElement: element, rect })));
+      return { currentNode: null, nextNode() { return (this.currentNode = nodes.shift() ?? null); } };
+    },
+    createRange: () => ({ selectNodeContents(node) { this.node = node; }, getClientRects() { return [this.node.rect]; } }),
     addEventListener: addListener("document"),
   };
 
@@ -119,10 +159,30 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     }
   }
 
+  class FakeIntersectionObserver {
+    constructor(callback) {
+      page.showPictures = (isIntersecting = true) => callback([...page.watched].map((target) => ({ target, isIntersecting })));
+    }
+
+    observe(target) {
+      page.watched.add(target);
+    }
+
+    unobserve(target) {
+      page.watched.delete(target);
+    }
+
+    disconnect() {
+      page.watched.clear();
+    }
+  }
+
   const sandbox = {
+    IntersectionObserver: FakeIntersectionObserver,
+    NodeFilter: { SHOW_TEXT: 4 },
     document,
     location: { hostname: host },
-    getComputedStyle: (element) => ({ colorScheme: "", backgroundColor: backgroundOf(element) }),
+    getComputedStyle: (element) => ({ colorScheme: "", backgroundColor: backgroundOf(element), filter: "invert(1)" }),
     matchMedia: () => ({ matches: prefersDark, addEventListener() {} }),
     addEventListener: addListener("window"),
     MutationObserver: FakeObserver,
@@ -160,6 +220,9 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     loadEvent() {
       page.readyState = "complete";
       dispatch("window", "load", {});
+    },
+    pictureLoaded(target) {
+      dispatch("document", "load", { target }, true);
     },
     answerNative(answer) {
       for (const resolve of page.pendingAnswers.splice(0)) resolve(answer);
@@ -276,4 +339,82 @@ describe("the native iPhone app's Night Shade script", () => {
     page.run(`window.__ardiaNightShade("always")`);
     assert.equal(page.isShaded(), true);
   });
+});
+
+const phones = {
+  iPhone: { source: pageScript(NATIVE_SOURCE), open: (mode, options) => nativePage({ start: { host: "light.example", mode, knownDark: false }, ...options }) },
+  Android: {
+    source: readFileSync(`${ROOT}${ANDROID_SOURCE}`, "utf8"),
+    open(mode, options) {
+      const page = createPage({ host: "light.example", ...options });
+      page.run(`(${this.source.trim()})(${JSON.stringify({ host: "light.example", mode, verdict: "light" })})`);
+      return page;
+    },
+  },
+};
+
+function pageWithPicture(phone, { texts, mode = "always", inlineBackground = WHITE }) {
+  const page = phone.open(mode, { inlineBackground });
+  page.startHead();
+  page.startBody();
+  page.body.rect = rectOf(0, 0, 400, 210);
+  const box = page.body.appendChild(new FakeElement("div"));
+  box.rect = rectOf(0, 0, 400, 240);
+  box.texts = texts;
+  const picture = box.appendChild(new FakeElement("img"));
+  picture.rect = rectOf(0, 0, 400, 200);
+  page.domContentLoaded();
+  page.pictureLoaded({});
+  page.pictureLoaded(picture);
+  return { page, box, picture };
+}
+
+const OVER = rectOf(20, 20, 200, 30);
+const BELOW = rectOf(20, 210, 200, 20);
+
+for (const [name, phone] of Object.entries(phones)) {
+  describe(`pictures under Night Shade on ${name}`, () => {
+    test("an inline background is turned back only when it is a picture", () => {
+      const page = phone.open("always");
+      const css = find(page.root, STYLE_ID).textContent;
+      const chosen = css.split("}").filter((rule) => rule.includes("{filter:") && !rule.startsWith("html")).flatMap((rule) => rule.split("{")[0].split(","))
+        .filter((selector) => selector.startsWith(":not(html)[style"));
+      const turnedBack = (style) => chosen.some((selector) => [...selector.matchAll(/="([^"]+)"/g)].every((part) => style.includes(part[1])));
+      assert.equal(turnedBack("background-image:url(photo.jpg)"), true);
+      assert.equal(turnedBack("background-image:none"), false);
+    });
+
+    test("text over a picture is turned back together with it, until the picture is gone", () => {
+      const { page, box } = pageWithPicture(phone, { texts: [OVER] });
+      page.showPictures();
+      assert.deepEqual([...box.marks], [KEEP]);
+      assert.equal(page.body.marks.size + page.root.marks.size, 0);
+      page.showPictures(false);
+      assert.equal(box.marks.size, 0);
+    });
+
+    test("a box with text beside its picture, or no text at all, is left as it is", () => {
+      for (const texts of [[OVER, BELOW], []]) {
+        const { page, box } = pageWithPicture(phone, { texts });
+        page.body.texts = [OVER];
+        page.showPictures();
+        assert.equal(box.marks.size + page.body.marks.size, 0);
+      }
+    });
+
+    test("no picture is measured while Night Shade is off or the site is dark", () => {
+      for (const options of [{ mode: "disabled" }, { inlineBackground: DARK }]) {
+        assert.equal(pageWithPicture(phone, { texts: [OVER], ...options }).page.watched.size, 0);
+      }
+    });
+  });
+}
+
+test("both phones shade pictures with the same code", () => {
+  const shared = ({ source }) => {
+    const lines = source.split("\n").map((line) => line.trim());
+    return lines.slice(lines.findIndex((line) => line.startsWith("const CSS =")), lines.findIndex((line) => line.startsWith("const watchPictures =")) + 1);
+  };
+  assert.ok(shared(phones.iPhone).length > 1);
+  assert.deepEqual(shared(phones.iPhone), shared(phones.Android));
 });

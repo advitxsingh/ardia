@@ -38,9 +38,54 @@ nonisolated enum NightShadeScript {
   (() => {
     if (window.__ardiaNightShade) return;
     const STYLE_ID = "ardia-night-shade";
-    const CSS = "html{filter:invert(0.87) hue-rotate(180deg) contrast(0.92)!important;background-color:#fff!important}" +
-      "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]{filter:invert(1) hue-rotate(180deg)!important}" +
-      "picture img{filter:none!important}";
+    const CSS = "html{--ardia-night-shade-picture:invert(1) hue-rotate(180deg) brightness(1.05);filter:brightness(0.84) invert(1) hue-rotate(180deg)!important;background-color:#fff!important}" +
+      "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"][style*=\"url(\"],[data-ardia-night-shade-keep]{filter:var(--ardia-night-shade-picture)!important}" +
+      "picture>*,object>*,:not(html)[style*=\"background-image\"][style*=\"url(\"]>*,[data-ardia-night-shade-keep]>*{--ardia-night-shade-picture:none}";
+    const KEEP = "data-ardia-night-shade-keep";
+    const kept = new Map();
+    const onlyHasTextOver = (box, picture) => {
+      const texts = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      const range = document.createRange();
+      let found = false;
+      while (texts.nextNode()) {
+        const node = texts.currentNode;
+        if (!node.data.trim() || node.parentElement.offsetWidth < 5) continue;
+        range.selectNodeContents(node);
+        for (const text of range.getClientRects()) {
+          if (text.width < 5) continue;
+          const x = text.left + text.width / 2;
+          const y = text.top + text.height / 2;
+          if (x < picture.left || x > picture.right || y < picture.top || y > picture.bottom) return false;
+          found = true;
+        }
+      }
+      return found;
+    };
+    const markBoxWithText = (element) => {
+      const picture = element.getBoundingClientRect();
+      if (picture.width < 120 || picture.height < 80) return null;
+      for (let box = element.parentElement; box && box !== document.body; box = box.parentElement) {
+        const { width, height } = box.getBoundingClientRect();
+        if (width * height > picture.width * picture.height * 1.3) return null;
+        if (!onlyHasTextOver(box, picture)) continue;
+        box.toggleAttribute(KEEP, true);
+        const after = element.getBoundingClientRect();
+        const turnedBack = getComputedStyle(box).filter !== "none";
+        if (turnedBack && ["left", "top", "width", "height"].every((side) => after[side] === picture[side])) return box;
+        box.removeAttribute(KEEP);
+      }
+      return null;
+    };
+    const seen = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        const before = kept.get(target);
+        const box = isIntersecting ? markBoxWithText(target) : null;
+        if (box) kept.set(target, box);
+        else kept.delete(target);
+        if (before && ![...kept.values()].includes(before)) before.removeAttribute(KEEP);
+      }
+    }, { rootMargin: "100%" });
+    const watchPictures = (pictures) => pictures.forEach((picture) => { seen.unobserve(picture); seen.observe(picture); });
     const start = __ARDIA_NIGHT_SHADE_START__;
     const host = location.hostname.toLowerCase().replace(/\.$/, "").replace(/^(www\.)+/, "");
     let mode = "disabled";
@@ -82,7 +127,9 @@ nonisolated enum NightShadeScript {
         style.id = STYLE_ID;
         style.textContent = CSS;
         parent.appendChild(style);
+        watchPictures(document.querySelectorAll("img,video"));
       } else if (!on && style) {
+        seen.disconnect();
         style.remove();
       }
     };
@@ -104,6 +151,9 @@ nonisolated enum NightShadeScript {
       settle();
     };
     prefersDark.addEventListener("change", settle);
+    for (const type of ["load", "loadeddata"]) document.addEventListener(type, ({ target }) => {
+      if (target.matches?.("img,video") && document.getElementById(STYLE_ID)) watchPictures([target]);
+    }, true);
     const whenReady = () => {
       if (document.readyState === "loading") {
         if (wanted() && !knownDark) {

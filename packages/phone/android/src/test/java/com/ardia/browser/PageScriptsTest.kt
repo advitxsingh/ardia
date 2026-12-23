@@ -34,7 +34,8 @@ class PageScriptsTest {
     fun nightShadeShadesPagesAndReadsBrightnessAsTheIphoneDoes() {
         val iphone = swiftScript("ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift", "static let template = #\"\"\"")
         val android = File(assets, "night-shade.js").readText().split('\n')
-        assertEquals(block(iphone, "const CSS =", "\"picture img{filter:none!important}\";"), block(android, "const CSS =", "\"picture img{filter:none!important}\";"))
+        val lastShared = "const watchPictures = (pictures) => pictures.forEach((picture) => { seen.unobserve(picture); seen.observe(picture); });"
+        assertEquals(block(iphone, "const CSS =", lastShared), block(android, "const CSS =", lastShared))
         assertEquals(block(iphone, "const luminance =", "};"), block(android, "const luminance =", "};"))
     }
 
