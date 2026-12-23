@@ -181,6 +181,7 @@ other	socket	crashpad::UnixCredentialSocket::SendMsg(int, void const*, unsigned 
 own thread	condition	<ardia_app::platform::folder_watch::backend::FolderWatcher>::flush
 own thread	condition	<ardia_app::windows_updates::settings::Prefs>::flush_within
 own thread	condition	<gpui::app::App>::finish_window_update < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+own thread	condition	<gpui_wgpu::fast::rounded_clip::Masks>::bind
 own thread	condition	<gpui_wgpu::wgpu_renderer::WgpuRenderer>::present_rendered
 own thread	condition	<gpui_wgpu::wgpu_renderer::WgpuRenderer>::update_drawable_size
 own thread	condition	ardia_app::boot::shutdown::drain_profile_writers_by
@@ -189,6 +190,7 @@ own thread	condition	gpui_wgpu::fast::frame::draw_scene
 own thread	condition	gpui_wgpu::fast::frame::record
 own thread	condition	libglib.so
 own thread	condition	libwayland-client.so
+own thread	condition	mojo::core::ipcz_driver::MojoTrap::RemoveTrigger(unsigned long)
 own thread	join	<ardia_app::coordinator::AppCoordinator>::start_plugins
 own thread	join	<gpui::app::App>::finish_window_update < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
 own thread	join	ardia_state::store::load_state

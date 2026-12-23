@@ -245,6 +245,14 @@ test("a new wait fails, and so does a listed one that is gone", () => {
 const ownThread = (name) => ({ kind: "condition", target: "", count: 1, stack: frames(name) });
 const fileRead = (name, target = "/a") => ({ kind: "file", target, count: 1, stack: frames(name) });
 
+test("the renderer's waits for other threads are one line, whatever made it draw, and nobody else's are", () => {
+  const from = (site, kind, target = "") => ({ kind, target, count: 1, stack: frames(site, "ardia_app::hosted_desktop::start") });
+  const lines = (wait) => [...listOf([wait]).keys()];
+  assert.deepEqual(lines(from("gpui_wgpu::fast::frame::draw_scene", "condition")), ["own thread\tcondition\tgpui_wgpu::fast::frame::draw_scene"]);
+  assert.deepEqual(lines(from("gpui_wgpu::fast::frame::draw_scene", "file", "/a")), ["disk\tfile\tgpui_wgpu::fast::frame::draw_scene < ardia_app::hosted_desktop::start"]);
+  assert.deepEqual(lines(from("gpui_linux::linux::wait", "condition")), ["own thread\tcondition\tgpui_linux::linux::wait < ardia_app::hosted_desktop::start"]);
+});
+
 test("every run says on its own page whether its list was clean", () => {
   const file = "scripts/tripwire/baseline-x11.txt";
   assert.equal(verdict(file, { added: [], gone: [] }), "::notice title=Main-thread waits (x11)::clean, the same waits as the baseline");
