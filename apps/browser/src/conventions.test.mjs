@@ -1439,7 +1439,9 @@ if (ARGS.includes("--expired")) {
     };
     const writes = (text) => {
       const { code } = scanFile(text, "swift");
-      return /@AppStorage\b|[dD]efaults\b(?:\([^()]*\))?(?:\s*[?!]?\.\w+)*?\s*[?!]?\.setValue\(/.test(code) || [...code.matchAll(/\.set\(/g)].some((call) => /\bforKey:/.test(ownArguments(code, call.index + call[0].length)));
+      let calls = code;
+      for (let before = ""; before !== calls; ) [before, calls] = [calls, calls.replace(/\([^()]+\)/g, "()")];
+      return /@AppStorage\b|[dD]efaults\b(?:\(\))?(?:\s*[?!]?\.\w+(?:\(\))?)*?\s*[?!]?\.setValue\(/.test(calls) || [...code.matchAll(/\.set\(/g)].some((call) => /\bforKey:/.test(ownArguments(code, call.index + call[0].length)));
     };
     for (const text of [
       "UserDefaults.standard.set(isOn, forKey: Self.onKey)",
@@ -1447,6 +1449,7 @@ if (ARGS.includes("--expired")) {
       "UserDefaults.standard.setValue(true, forKey: key)",
       "UserDefaults.standard\n  .setValue(true, forKey: key)",
       "UserDefaults(suiteName: suite)?.setValue(true, forKey: key)",
+      "UserDefaults(suiteName: name(of: makeSuite()))?.setValue(true, forKey: key)",
       "store.set(transform(clamp(value())), forKey: key)",
       '@AppStorage("reader.step") private var step = 1',
     ]) assert.ok(writes(text), text);
