@@ -85,6 +85,8 @@ import kotlinx.coroutines.launch
 
 fun cleanLink(url: String, clean: (String) -> String = ::cleanUrl): String = runCatching { clean(url) }.getOrDefault(url)
 
+fun cleanSharedTitle(title: String): String = if (title.trim().any(Char::isWhitespace)) title else cleanLink(title.trim())
+
 fun copyLink(context: Context, url: String, isPrivate: Boolean = false) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
     val clip = ClipData.newPlainText("Link", cleanLink(url))
@@ -100,7 +102,7 @@ fun shareLink(context: Context, url: String, title: String?) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, cleanLink(url))
-        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanLink(title))
+        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(title))
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

@@ -1438,8 +1438,9 @@ if (ARGS.includes("--expired")) {
       const [sink] = line.match(sinks) ?? [];
       return sink && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
     };
-    const found = new Set(paths.flatMap((path) => readFileSync(REPO + path, "utf8").split("\n").map((line) => sinkOf(path, line)).filter(Boolean)));
-    const allowed = new Set([
+    const sinksIn = (path, text) => text.split("\n").map((line) => sinkOf(path, line)).filter(Boolean);
+    const found = paths.flatMap((path) => sinksIn(path, readFileSync(REPO + path, "utf8")));
+    const allowed = [
       "AppUpdates.kt .setPrimaryClip(",
       "BrowseForMeScreen.kt copyText(context,",
       "BrowseForMeScreen.kt shareText(context,",
@@ -1452,6 +1453,7 @@ if (ARGS.includes("--expired")) {
       "LinkPasteboard.swift asteboard.url =",
       "LinkRow.swift ShareLink( cleaned",
       "LiveServices.swift UIActivityViewController(",
+      "LiveServices.swift share(text: S",
       "LiveServices.swift share(text: S",
       "PageMenu.kt .setPrimaryClip(",
       "PageMenu.kt ClipData.newPlainText( cleaned",
@@ -1468,9 +1470,19 @@ if (ARGS.includes("--expired")) {
       "SummaryCard.kt shareText(context,",
       "TextShare.swift UIActivityViewController(",
       'WebTab.swift UIAction(title: String(localized: "Share")',
-    ]);
-    const unlisted = [...found].filter((sink) => !allowed.has(sink)).sort();
-    assert.deepEqual(unlisted, [], "Copy and share page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
+    ];
+    const unlisted = (writes) => {
+      const left = [...allowed];
+      return writes.filter((sink) => {
+        const at = left.indexOf(sink);
+        if (at >= 0) left.splice(at, 1);
+        return at < 0;
+      }).sort();
+    };
+    const again = sinksIn("LinkPasteboard.swift", "      pasteboard.url = rawURL");
+    assert.deepEqual(unlisted([...allowed, ...again]), again, "a second write of a listed kind needs its own line");
+    assert.deepEqual(unlisted(allowed.slice(1)), []);
+    assert.deepEqual(unlisted(found), [], "Copy and share page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
   });
   test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);

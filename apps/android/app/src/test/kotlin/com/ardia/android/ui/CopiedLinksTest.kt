@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import com.ardia.android.reading.shareText
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,7 +52,12 @@ class CopiedLinksTest {
     @Test
     fun aSharedTitleThatIsAnAddressLosesItsTrackers() {
         assertEquals("https://a.example/", shared("https://a.example/", "https://a.example/?gclid=1").getStringExtra(Intent.EXTRA_SUBJECT))
-        assertEquals("Sale? Yes & no", shared("https://a.example/", "Sale? Yes & no").getStringExtra(Intent.EXTRA_SUBJECT))
+        for (title in listOf("Sale? Yes & no", "https://a.example/?utm_source=mail - Breaking news")) {
+            assertEquals(title, shared("https://a.example/", title).getStringExtra(Intent.EXTRA_SUBJECT))
+        }
+        shareText(app, "Summary", "https://a.example/?gclid=1")
+        val sent = shadowOf(app).nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals("https://a.example/", sent.getStringExtra(Intent.EXTRA_SUBJECT))
     }
 
     @Test
