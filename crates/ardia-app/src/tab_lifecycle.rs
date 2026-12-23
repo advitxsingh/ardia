@@ -1981,7 +1981,19 @@ impl AppCoordinator {
                 Err(_) => Some(KeptAwake::NoPage),
             }
         };
-        let slept = kept_by.is_none();
+        let slept = self.settle_asked_sleep(listed, kept_by, past_automatic);
+        if slept {
+            self.suspend_media_for_discard(&listed.id);
+        }
+        slept
+    }
+
+    pub(crate) fn settle_asked_sleep(
+        &self,
+        listed: &Tab,
+        kept_by: Option<KeptAwake>,
+        past_automatic: bool,
+    ) -> bool {
         let from_menu = self.bridge.lock().lifecycle.menu_sleeps.settle(
             &listed.id,
             kept_by,
@@ -1996,13 +2008,11 @@ impl AppCoordinator {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_past_automatic", 1);
             }
         }
-        if slept {
-            self.suspend_media_for_discard(&listed.id);
-        } else {
+        if kept_by.is_some() {
             log::info!("{} stays awake: it's busy", listed.id);
             self.mark_page_awake(listed);
         }
-        slept
+        kept_by.is_none()
     }
 }
 
@@ -2805,7 +2815,7 @@ pub(crate) mod tests {
             self.take_toasts()
         }
 
-        fn take_toasts(&self) -> Vec<String> {
+        pub(crate) fn take_toasts(&self) -> Vec<String> {
             let state = self.app.store().snapshot();
             let window = state.tabs[&self.front].window_id.clone();
             let toasts = state.windows[&window].chrome.toasts.iter();

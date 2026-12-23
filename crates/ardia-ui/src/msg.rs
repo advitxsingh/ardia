@@ -249,6 +249,13 @@ pub enum FindMsg {
     Previous,
 }
 
+fn dispatch_asked(host: &dyn UiHost, action: Action) {
+    match action {
+        Action::SleepTabs { tabs } => host.send(HostCommand::SleepTabsFromMenu(tabs)),
+        action => host.dispatch(action),
+    }
+}
+
 impl Msg {
     pub const OPEN_COMMAND_BAR: Msg = Msg::OpenCommandPanel {
         new_tab: false,
@@ -285,11 +292,11 @@ impl Msg {
                 if matches!(action, Action::MovePane { .. }) {
                     ardia_telemetry::counts::count("split_pane_menu_moves");
                 }
-                host.dispatch(action)
+                dispatch_asked(host, action)
             }
             Msg::Stores(actions) => {
                 for action in actions {
-                    host.dispatch(action);
+                    dispatch_asked(host, action);
                 }
             }
             Msg::SleepFromMenu(tabs) => host.send(HostCommand::SleepTabsFromMenu(tabs)),

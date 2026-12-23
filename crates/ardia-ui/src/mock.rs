@@ -104,6 +104,7 @@ pub enum HostCall {
         url: String,
     },
     BarLoad(TabId),
+    SleepFromMenu(Vec<TabId>),
     Back(TabId),
     Forward(TabId),
     Reload {
@@ -1807,7 +1808,7 @@ impl UiHost for MockUiHost {
 
     fn send(&self, cmd: HostCommand) {
         match cmd {
-            HostCommand::SleepTabsFromMenu(tabs) => self.dispatch(Action::SleepTabs { tabs }),
+            HostCommand::SleepTabsFromMenu(tabs) => self.sleep_from_menu(tabs),
             HostCommand::Navigate(window, tab, input) => self.navigate(window, tab, input),
             HostCommand::GoBack(tab) => self.record(HostCall::Back(tab)),
             HostCommand::GoForward(tab) => self.record(HostCall::Forward(tab)),

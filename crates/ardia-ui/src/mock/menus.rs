@@ -1,4 +1,6 @@
-use super::MockUiHost;
+use ardia_state::{Action, TabId};
+
+use super::{HostCall, MockUiHost};
 
 #[derive(Default)]
 pub(super) struct Menus {
@@ -9,6 +11,11 @@ pub(super) struct Menus {
 }
 
 impl MockUiHost {
+    pub(super) fn sleep_from_menu(&self, tabs: Vec<TabId>) {
+        self.record(HostCall::SleepFromMenu(tabs.clone()));
+        self.act(Action::SleepTabs { tabs });
+    }
+
     #[cfg(all(feature = "preview", target_os = "macos"))]
     pub fn enable_preview_popups(&self) {
         self.recorded.lock().menus.preview_popups = true;

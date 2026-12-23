@@ -122,7 +122,7 @@ impl MenuSleeps {
 }
 
 impl AppCoordinator {
-    pub(super) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
+    pub(crate) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
         let state = self.store().snapshot();
         let tab = state.tab(listed.id.as_str()).map_or(listed, |now| now);
         if only_in_picture_in_picture(&state, tab) {

@@ -195,3 +195,30 @@ fn closed_tabs_are_pruned_from_webkit_side_maps() {
         assert!(!bridge.webkit.cooling.contains(&closed));
     }
 }
+
+#[test]
+fn a_webkit_tab_kept_awake_shares_the_toast_of_the_press_that_asked() {
+    use ardia_ui::{HostCommand, UiHost};
+    let world = World::new(2);
+    for tab in &world.hidden {
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                audible: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+    }
+    world
+        .app
+        .send(HostCommand::SleepTabsFromMenu(world.hidden.clone()));
+    let state = world.app.store().snapshot();
+    let webkit = state.tab(world.hidden[0].as_str()).expect("the tab");
+    assert!(webkit.page.is_asleep(), "no pass has settled the press yet");
+    assert!(!world.app.webkit_page_rests(webkit, &HashSet::new()));
+    world.pump();
+    assert_eq!(
+        world.take_toasts(),
+        ["2 tabs stayed awake: something is playing or being shared"]
+    );
+}

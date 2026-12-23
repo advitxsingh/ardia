@@ -568,13 +568,8 @@ impl AppCoordinator {
         match listed.page.kind {
             ardia_state::model::PageKind::Frozen { .. } => true,
             ardia_state::model::PageKind::Asleep => {
-                if self.tab_in_use(listed) {
-                    log::info!("{} stays awake: it's busy", listed.id);
-                    self.mark_page_awake(listed);
-                    false
-                } else {
-                    true
-                }
+                let kept_by = self.tab_in_use(listed).then(|| self.why_in_use(listed));
+                self.settle_asked_sleep(listed, kept_by, false)
             }
             _ => false,
         }
