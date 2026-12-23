@@ -54,21 +54,28 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     if has_frame && cx.compositor_name() == super::WAYLAND_COMPOSITOR {
         bounds.origin = Default::default();
     } else if has_frame {
-        let displays = cx.displays();
-        let shapes: Vec<Display> = displays
-            .iter()
-            .map(|display| Display {
-                bounds: fit_rect(display.bounds()),
-                visible: fit_rect(display.visible_bounds()),
+        let (ids, shapes): (Vec<_>, Vec<_>) = cx
+            .displays()
+            .into_iter()
+            .flat_map(|display| {
+                let id = display.id();
+                let visible = display.visible_bounds();
+                display.monitor_bounds().into_iter().map(move |monitor| {
+                    (
+                        id,
+                        Display {
+                            bounds: fit_rect(monitor),
+                            visible: fit_rect(monitor.intersect(&visible)),
+                        },
+                    )
+                })
             })
-            .collect();
+            .unzip();
         let primary = cx.primary_display().map(|primary| primary.id());
-        let primary = displays
-            .iter()
-            .position(|display| Some(display.id()) == primary);
+        let primary = ids.iter().position(|id| Some(*id) == primary);
         if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
             bounds = pixel_bounds(fitted);
-            options.display_id = Some(displays[index].id());
+            options.display_id = Some(ids[index]);
             options.restore_position = true;
         }
     }
@@ -110,6 +117,19 @@ fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
     Some((frame, maximized))
 }
 
+fn observed_placement(
+    bounds: WindowBounds,
+    last: Option<(Frame, bool)>,
+    x11: bool,
+) -> Option<(Frame, bool)> {
+    match bounds {
+        WindowBounds::Fullscreen(normal) if x11 && matches!(last, Some((_, false))) => {
+            placement(WindowBounds::Windowed(normal))
+        }
+        _ => placement(bounds),
+    }
+}
+
 pub fn watch(
     host: Arc<dyn UiHost>,
     id: WindowId,
@@ -118,11 +138,12 @@ pub fn watch(
 ) {
     let mut timer: Option<Task<()>> = None;
     let mut last = placement(window.window_bounds());
+    let x11 = cx.compositor_name() == "X11";
     cx.observe_window_bounds(window, move |_, window, cx| {
         if !window.is_visible() {
             return;
         }
-        let Some(placed) = placement(window.window_bounds()) else {
+        let Some(placed) = observed_placement(window.window_bounds(), last, x11) else {
             return;
         };
         if last.replace(placed) == Some(placed) {
@@ -190,6 +211,24 @@ mod tests {
             Some((frame, false))
         );
         assert_eq!(placement(WindowBounds::Fullscreen(bounds())), None);
+    }
+
+    #[test]
+    fn fullscreen_corrects_an_early_x11_resize_and_preserves_a_previous_maximize() {
+        let fullscreen = WindowBounds::Fullscreen(bounds());
+        let early = Frame::new(0., 0., 1920., 1080.);
+        assert_eq!(
+            observed_placement(fullscreen, Some((early, false)), true),
+            placement(WindowBounds::Windowed(bounds()))
+        );
+        assert_eq!(
+            observed_placement(fullscreen, Some((early, true)), true),
+            None
+        );
+        assert_eq!(
+            observed_placement(fullscreen, Some((early, false)), false),
+            None
+        );
     }
 
     #[gpui::test]

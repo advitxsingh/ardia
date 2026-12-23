@@ -788,6 +788,11 @@ pub trait PlatformDisplay: Debug {
         self.bounds()
     }
 
+    #[allow(missing_docs)]
+    fn monitor_bounds(&self) -> Vec<Bounds<Pixels>> {
+        vec![self.bounds()]
+    }
+
     /// Get the default bounds for this display to place a window
     fn default_bounds(&self) -> Bounds<Pixels> {
         let bounds = self.bounds();

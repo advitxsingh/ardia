@@ -1948,7 +1948,10 @@ mod linux_host {
         assert_eq!(focus(), other_app, "another app keeps the keys");
         focus_window(host, engine, xid);
         assert_eq!(focus(), page, "the page gets them when its window returns");
-        assert!(!window.keys_are_elsewhere(), "a page's keys are its window's");
+        assert!(
+            !window.keys_are_elsewhere(),
+            "a page's keys are its window's"
+        );
 
         window.set_focused_native_view(None);
         focus_window(host, engine, xproto::InputFocus::POINTER_ROOT.into());
@@ -2310,6 +2313,10 @@ mod linux_host {
             assert_eq!(hints.win_gravity, Some(xproto::Gravity::STATIC));
             window.zoom();
             assert!(!is_viewable(engine, xid));
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(window.bounds())
+            );
             let reply = engine
                 .get_property(
                     false,
@@ -2347,8 +2354,11 @@ mod linux_host {
             (&maximized[..], WindowBounds::Maximized as fn(_) -> _),
             (&fullscreen[..], WindowBounds::Fullscreen),
         ] {
-            for (move_only, configure_first) in
-                [(false, false), (false, true), (true, false), (true, true)]
+            for (move_only, configure_first, dispatch_between) in
+                [false, true].into_iter().flat_map(|move_only| {
+                    [(false, false), (true, false), (false, true), (true, true)]
+                        .map(|(first, dispatch)| (move_only, first, dispatch))
+                })
             {
                 id += 1;
                 let (window, xid) = open_window(platform, id);
@@ -2362,6 +2372,12 @@ mod linux_host {
                 };
                 if configure_first {
                     place(engine, xid, target);
+                    if dispatch_between {
+                        host.pump_until(
+                            || device_bounds(window.as_ref()) == target,
+                            "geometry before the window manager publishes the new state",
+                        );
+                    }
                 }
                 engine
                     .change_property32(
@@ -2374,6 +2390,12 @@ mod linux_host {
                     .unwrap();
                 engine.sync().unwrap();
                 if !configure_first {
+                    if dispatch_between {
+                        host.pump_until(
+                            || window.is_maximized() || window.is_fullscreen(),
+                            "window state before the window manager changes geometry",
+                        );
+                    }
                     place(engine, xid, target);
                 }
                 host.pump_until(
@@ -2386,7 +2408,7 @@ mod linux_host {
                 assert_eq!(
                     window.window_bounds(),
                     wrap(normal),
-                    "move only {move_only}, configure first {configure_first}"
+                    "move only {move_only}, configure first {configure_first}, dispatch between {dispatch_between}"
                 );
 
                 if configure_first && window.is_maximized() {

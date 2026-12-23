@@ -29,7 +29,14 @@ use x11rb::{
 };
 
 use std::{
-    cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
+    cell::RefCell,
+    ffi::c_void,
+    fmt::Display,
+    num::NonZeroU32,
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
@@ -276,7 +283,7 @@ pub struct X11WindowState {
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
-    restore_bounds: Bounds<Pixels>,
+    placement: NormalPlacement,
     pub(crate) scale_factor: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
@@ -307,7 +314,40 @@ pub struct X11WindowState {
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
+struct NormalPlacement {
+    bounds: Bounds<Pixels>,
+    before_configure: Option<(Instant, Bounds<Pixels>)>,
+}
+
+impl NormalPlacement {
+    fn new(bounds: Bounds<Pixels>) -> Self {
+        Self {
+            bounds,
+            before_configure: None,
+        }
+    }
+
+    fn configure(&mut self, bounds: Bounds<Pixels>, now: Instant) {
+        if self.bounds != bounds {
+            self.before_configure = Some((now, self.bounds));
+            self.bounds = bounds;
+        }
+    }
+
+    fn mode_changed(&mut self, now: Instant) {
+        if let Some((at, previous)) = self.before_configure.take()
+            && now.duration_since(at) < Duration::from_millis(250)
+        {
+            self.bounds = previous;
+        }
+    }
+}
+
 impl X11WindowState {
+    fn normal(&self) -> bool {
+        !self.fullscreen && !self.maximized_vertical && !self.maximized_horizontal && !self.hidden
+    }
+
     fn is_transparent(&self) -> bool {
         self.client_alpha || self.background_appearance != WindowBackgroundAppearance::Opaque
     }
@@ -860,7 +900,7 @@ impl X11WindowState {
                 x_screen_index,
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
-                restore_bounds: bounds.to_pixels(scale_factor),
+                placement: NormalPlacement::new(bounds.to_pixels(scale_factor)),
                 scale_factor,
                 renderer: Some(renderer),
                 render_xcb: Rc::clone(render_xcb),
@@ -1167,7 +1207,13 @@ impl X11WindowStatePtr {
         let mut state = self.state.borrow_mut();
         if event.atom == state.atoms._NET_WM_STATE {
             let was_fullscreen = state.fullscreen;
+            let was_normal = state.normal();
             let maximized_changed = self.read_wm_properties(&mut state)?;
+            if was_normal
+                && (state.fullscreen || state.maximized_vertical || state.maximized_horizontal)
+            {
+                state.placement.mode_changed(Instant::now());
+            }
             let fullscreen_changed = state.fullscreen != was_fullscreen;
             drop(state);
             if maximized_changed {
@@ -1485,7 +1531,7 @@ impl X11WindowStatePtr {
         let is_resize = bounds.size != state.bounds.size;
         let origin_request = self.xcb.translate_coordinates(self.x_window, root, 0, 0);
         let extent_request = self.xcb.get_geometry(self.x_window);
-        let maximized_changed = self.read_wm_properties(&mut state).log_err();
+        let wm_state = self.read_wm_properties(&mut state).log_err();
         let gpu_size = render_extent(extent_request);
         let origin_on_screen = get_reply(
             || "X11 TranslateCoordinates to the root window failed.",
@@ -1510,13 +1556,9 @@ impl X11WindowStatePtr {
             None => state.bounds = bounds,
         }
 
-        if maximized_changed.is_some()
-            && !state.fullscreen
-            && !state.maximized_vertical
-            && !state.maximized_horizontal
-            && !state.hidden
-        {
-            state.restore_bounds = state.bounds;
+        if wm_state.is_some() && state.normal() {
+            let bounds = state.bounds;
+            state.placement.configure(bounds, Instant::now());
         }
 
         let gpu_size = gpu_size?;
@@ -1531,7 +1573,7 @@ impl X11WindowStatePtr {
         }
         drop(state);
         self.notify_resize();
-        if !is_resize || maximized_changed == Some(true) {
+        if !is_resize || wm_state == Some(true) {
             self.notify_moved();
         }
         crate::fast::popup_host::x11::moved(self);
@@ -1659,9 +1701,9 @@ impl PlatformWindow for X11Window {
     fn window_bounds(&self) -> WindowBounds {
         let state = self.0.state.borrow();
         if state.fullscreen {
-            WindowBounds::Fullscreen(state.restore_bounds)
+            WindowBounds::Fullscreen(state.placement.bounds)
         } else if state.maximized_vertical && state.maximized_horizontal {
-            WindowBounds::Maximized(state.restore_bounds)
+            WindowBounds::Maximized(state.placement.bounds)
         } else {
             WindowBounds::Windowed(state.bounds)
         }
@@ -1985,9 +2027,10 @@ impl PlatformWindow for X11Window {
     }
 
     fn zoom(&self) {
-        let state = self.0.state.borrow();
+        let mut state = self.0.state.borrow_mut();
+        state.placement.before_configure = None;
         if !state.mapped_by_client {
-            check_reply(
+            if check_reply(
                 || "X11 setting initial maximized state failed.",
                 self.0.xcb.change_property32(
                     xproto::PropMode::APPEND,
@@ -2000,9 +2043,16 @@ impl PlatformWindow for X11Window {
                     ],
                 ),
             )
-            .log_err();
+            .log_err()
+            .is_some()
+            {
+                state.maximized_vertical = true;
+                state.maximized_horizontal = true;
+            }
             return;
         }
+        drop(state);
+        let state = self.0.state.borrow();
         self.set_wm_hints(
             || "X11 SendEvent to maximize a window failed.",
             zoom_hint(state.maximized_vertical, state.maximized_horizontal),
@@ -2013,6 +2063,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn toggle_fullscreen(&self) {
+        self.0.state.borrow_mut().placement.before_configure = None;
         let state = self.0.state.borrow();
         self.set_wm_hints(
             || "X11 SendEvent to fullscreen a window failed.",
@@ -2495,6 +2546,20 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
 #[cfg(test)]
 mod zoom_tests {
     use super::*;
+
+    #[test]
+    fn a_late_mode_change_rolls_back_only_the_unconfirmed_configure() {
+        let now = Instant::now();
+        let bounds = |width| Bounds::new(Point::default(), gpui::size(px(width), px(600.)));
+        for (elapsed, expected) in [(0, 960.), (249, 960.), (250, 1280.), (500, 1280.)] {
+            let mut placement = NormalPlacement::new(bounds(800.));
+            placement.configure(bounds(960.), now);
+            placement.configure(bounds(1280.), now);
+            placement.configure(bounds(1280.), now);
+            placement.mode_changed(now + Duration::from_millis(elapsed));
+            assert_eq!(placement.bounds, bounds(expected));
+        }
+    }
 
     #[test]
     fn tiled_edges_refresh_without_a_resize_and_clear_on_property_removal() {
