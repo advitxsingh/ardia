@@ -74,6 +74,12 @@ case "$*" in
       echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}'
     fi ;;
   "api graphql"*) { [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ]; } && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
+  *"actions/workflows/agent-check.yml/runs?created="*)
+    if [ -n "$FAKE_GH_SPEND_RUNS" ] && [ -f "$FAKE_GH_SPEND_RUNS" ]; then
+      cat "$FAKE_GH_SPEND_RUNS"
+    else
+      echo '{"workflow_runs":[]}'
+    fi ;;
   *"actions/runs?status="*)
     [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1
     if [ -n "$FAKE_GH_ACTIVE_RUNS" ] && [ -f "$FAKE_GH_ACTIVE_RUNS" ]; then
@@ -1044,6 +1050,41 @@ test("--runner macos falls back to Blacksmith when all 5 free GitHub Macs are bu
     assert.match(kept.dispatch, new RegExp(`inputs\\[runner\\]=${pinned} `), `${pinned} stays pinned on GitHub`);
     assert.match(kept.result.stderr, new RegExp(`all 5 free GitHub Macs are busy \\(5 active/queued\\); keeping ${label} as requested and waiting`));
   }
+
+  const spendRuns = join(scratch, "spend-runs.json");
+  writeFileSync(
+    spendRuns,
+    JSON.stringify({
+      workflow_runs: [
+        {
+          id: 9001,
+          status: "completed",
+          display_title: "agent-check deadbeef n1 [blacksmith-6vcpu-macos-27]: cargo test",
+          run_started_at: "2026-12-23T01:00:00Z",
+          updated_at: "2026-12-23T06:13:00Z",
+        },
+      ],
+    }),
+  );
+  const capped = dispatchOf(["--ci", "--runner", "macos", "--", "true"], {
+    FAKE_GH_ACTIVE_RUNS: activeRuns,
+    FAKE_GH_JOBS_DIR: jobsDir,
+    FAKE_GH_SPEND_RUNS: spendRuns,
+    AC_RUN_SPEND_CACHE_TTL: "0",
+  });
+  assert.equal(capped.result.status, 0, capped.result.stderr);
+  assert.match(capped.dispatch, /inputs\[runner\]=macos /, "above the $25 daily cap, swarm agent-check runs queue on free macos-26 again");
+  assert.match(capped.result.stderr, /agent-check Blacksmith Mac spend today is \$25\.04 \(>= \$25\.00 daily cap\); queuing on GitHub macos-26 instead/);
+
+  const releaseLane = dispatchOf(["--ci", "--runner", "macos", "--", "true"], {
+    FAKE_GH_ACTIVE_RUNS: activeRuns,
+    FAKE_GH_JOBS_DIR: jobsDir,
+    FAKE_GH_SPEND_RUNS: spendRuns,
+    AC_RUN_SPEND_CACHE_TTL: "0",
+    ARDIA_CI_LANE: "release",
+  });
+  assert.equal(releaseLane.result.status, 0, releaseLane.result.stderr);
+  assert.match(releaseLane.dispatch, /inputs\[runner\]=macos-blacksmith /, "release lane bypasses the swarm daily cap");
 });
 
 test("a macos CI run that stays queued past the fallback wait starts on Blacksmith and cancels only its own waiting run", () => {
@@ -1125,6 +1166,7 @@ test("the Agent check workflow runs each runner on the expected GitHub or Blacks
   assert.equal(pick("macos-15"), "macos-15");
   assert.equal(pick("macos-26"), "macos-26");
   assert.equal(pick("macos-blacksmith"), "blacksmith-6vcpu-macos-27");
+  assert.match(workflowText, /^run-name: .*inputs\.runner == 'macos-blacksmith' && ' \[blacksmith-6vcpu-macos-27\]'/m);
   assert.match(stepWith(/actions\/cache\/restore@[^]*path: \|[^]*target\n/), /if: runner\.os != 'Windows' && inputs\.runner != 'macos-15'\n/, "macOS 15 can't use what was built on macOS 26");
   assert.equal(pick("windows"), "windows-latest");
   assert.equal(pick("windows-arm"), "windows-11-arm");

@@ -1,5 +1,5 @@
 name: Agent check
-run-name: "agent-check ${{ inputs.sha }} ${{ inputs.nonce }}: ${{ inputs.command }}"
+run-name: "agent-check ${{ inputs.sha }} ${{ inputs.nonce }}${{ inputs.runner == 'macos-blacksmith' && ' [blacksmith-6vcpu-macos-27]' || '' }}: ${{ inputs.command }}"
 
 on:
   workflow_dispatch:

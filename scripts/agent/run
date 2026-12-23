@@ -20,7 +20,8 @@
 # workflow is main's) runs the command from the repository root on GitHub's macos-26 when a free GitHub Mac slot is
 # open, or automatically falls back to Blacksmith's blacksmith-6vcpu-macos-27 when all AC_RUN_FREE_MACOS_SLOTS (default
 # 5) free Macs are busy or a dispatched macos-26 run waits in the queue past AC_RUN_MACOS_QUEUE_WAIT (default 180)
-# seconds (cancelling only our own waiting run). That run restores the Cargo cache
+# seconds (cancelling only our own waiting run), unless today's UTC agent-check Blacksmith Mac spend has reached
+# AC_RUN_BLACKSMITH_DAILY_CAP (default 25 USD; bypassed for ARDIA_CI_LANE=release). That run restores the Cargo cache
 # the GPUI workflow saved on main for the same runner, never writes one, and deletes the branch when it ends. To reuse
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
 #   --local          never go to CI or another Mac: wait for a slot here up to --wait (default 500 with --local), even
@@ -789,6 +790,84 @@ print(busy)
 PY
 }
 
+agent_check_blacksmith_spend_cents() {
+  local cap_cents=$1 cache_root=${AC_CI_CACHE:-$HOME/.cache/ardia-ci} ttl=${AC_RUN_SPEND_CACHE_TTL:-300}
+  python3 -I - "$cap_cents" "$cache_root" "$ttl" <<'PY'
+import datetime, json, math, os, re, subprocess, sys, time
+
+cap_cents, cache_root, ttl = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+now = datetime.datetime.now(datetime.timezone.utc)
+today = now.strftime("%Y-%m-%d")
+cache_path = os.path.join(cache_root, "agent-check-blacksmith-spend.json")
+if ttl > 0:
+    try:
+        cached = json.load(open(cache_path))
+        if cached.get("date") == today and time.time() - float(cached.get("at", 0)) < ttl:
+            print(int(cached["cents"]))
+            sys.exit(0)
+    except Exception:
+        pass
+
+cents = 0
+any_ok = False
+pat = re.compile(r"\[blacksmith-(\d+)vcpu-macos-[^\]]+\]")
+for page in range(1, 6):
+    res = subprocess.run(["gh", "api", f"repos/{{owner}}/{{repo}}/actions/workflows/agent-check.yml/runs?created={today}&per_page=100&page={page}"], capture_output=True, text=True)
+    if res.returncode != 0:
+        break
+    try:
+        runs = json.loads(res.stdout).get("workflow_runs") or []
+    except Exception:
+        break
+    any_ok = True
+    for run in runs:
+        m = pat.search(run.get("display_title") or "")
+        if not m:
+            continue
+        start_s = run.get("run_started_at")
+        if not start_s:
+            continue
+        end_s = run.get("updated_at") if run.get("status") == "completed" else None
+        try:
+            start = datetime.datetime.fromisoformat(start_s.replace("Z", "+00:00"))
+            end = datetime.datetime.fromisoformat(end_s.replace("Z", "+00:00")) if end_s else now
+        except Exception:
+            continue
+        dur = max(1.0, (end - start).total_seconds())
+        mins = max(1, math.ceil(dur / 60.0))
+        cents += mins * round(int(m.group(1)) / 6 * 8)
+        if cents >= cap_cents:
+            break
+    if cents >= cap_cents or len(runs) < 100:
+        break
+if not any_ok:
+    sys.exit(1)
+try:
+    os.makedirs(cache_root, exist_ok=True)
+    tmp = f"{cache_path}.{os.getpid()}"
+    with open(tmp, "w") as fh:
+        json.dump({"date": today, "at": time.time(), "cents": cents}, fh)
+    os.replace(tmp, cache_path)
+except Exception:
+    pass
+print(cents)
+PY
+}
+
+blacksmith_swarm_capped() {
+  [[ "${ARDIA_CI_LANE:-}" == release ]] && return 1
+  local cap_dollars=${AC_RUN_BLACKSMITH_DAILY_CAP:-25} cap_cents spent_cents
+  [[ "$cap_dollars" =~ ^[0-9]+$ ]] || cap_dollars=25
+  ((cap_dollars > 0)) || return 1
+  cap_cents=$((cap_dollars * 100))
+  spent_cents=$(agent_check_blacksmith_spend_cents "$cap_cents" 2>/dev/null) || return 1
+  [[ "$spent_cents" =~ ^[0-9]+$ ]] || return 1
+  ((spent_cents >= cap_cents)) || return 1
+  blacksmith_spent_fmt=$(printf '$%d.%02d' $((spent_cents / 100)) $((spent_cents % 100)))
+  blacksmith_cap_fmt=$(printf '$%d.00' "$cap_dollars")
+  return 0
+}
+
 push_branch() { git push -q --no-verify origin "$commit:refs/heads/$1" 2>&1; }
 delete_branches() {
   local b
@@ -798,6 +877,7 @@ delete_branches() {
 }
 
 dispatch_runner=$runner
+swarm_capped=0
 free_macos_slots=${AC_RUN_FREE_MACOS_SLOTS:-5}
 queue_wait=${AC_RUN_MACOS_QUEUE_WAIT:-180}
 [[ "$free_macos_slots" =~ ^[1-9][0-9]*$ ]] || free_macos_slots=5
@@ -806,8 +886,13 @@ if [[ "$runner" == macos || "$runner" == macos-26 || "$runner" == macos-15 ]]; t
   if busy_macos=$(count_busy_free_macos "$free_macos_slots" 2>/dev/null) && [[ "$busy_macos" =~ ^[0-9]+$ ]]; then
     if ((busy_macos >= free_macos_slots)); then
       if [[ "$runner" == macos ]]; then
-        dispatch_runner=macos-blacksmith
-        say "all ${free_macos_slots} free GitHub Macs are busy (${busy_macos} active/queued); using $(runner_label "$dispatch_runner") instead of $(runner_label macos)"
+        if blacksmith_swarm_capped; then
+          swarm_capped=1
+          say "agent-check Blacksmith Mac spend today is ${blacksmith_spent_fmt} (>= ${blacksmith_cap_fmt} daily cap); queuing on $(runner_label macos) instead"
+        else
+          dispatch_runner=macos-blacksmith
+          say "all ${free_macos_slots} free GitHub Macs are busy (${busy_macos} active/queued); using $(runner_label "$dispatch_runner") instead of $(runner_label macos)"
+        fi
       else
         say "all ${free_macos_slots} free GitHub Macs are busy (${busy_macos} active/queued); keeping $(runner_label "$dispatch_runner") as requested and waiting"
       fi
@@ -881,7 +966,7 @@ say "CI run $url on $(runner_label "$dispatch_runner") (commit ${commit:0:12}, $
 deadline=$(($(date +%s) + timeout))
 queue_fallback=0
 queue_deadline=0
-if [[ "$runner" == macos && "$dispatch_runner" == macos && "$queue_wait" -gt 0 ]]; then
+if [[ "$runner" == macos && "$dispatch_runner" == macos && "$queue_wait" -gt 0 && "$swarm_capped" == 0 ]]; then
   queue_fallback=1
   queue_deadline=$((dispatched_at + queue_wait))
 fi
@@ -895,6 +980,10 @@ switch_to_blacksmith() {
   local old_run_id=$run_id old_url=$url waited_s=$(($(date +%s) - dispatched_at))
   local fb_nonce="${nonce}-bs" fb_branch="agent-check/${nonce}-bs" fb_push_error
   queue_fallback=0
+  if blacksmith_swarm_capped; then
+    say "agent-check Blacksmith Mac spend today is ${blacksmith_spent_fmt} (>= ${blacksmith_cap_fmt} daily cap); keeping $(runner_label macos) run $old_url in queue"
+    return 1
+  fi
   if ! fb_push_error=$(push_branch "$fb_branch") && ! fb_push_error=$(push_branch "$fb_branch"); then
     say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s, but couldn't push $fb_branch (${fb_push_error:-nothing}); keeping $old_url"
     return 1
