@@ -145,6 +145,8 @@ impl Taken {
         let job = move || {
             let _ = send.send(parse(held));
         };
+        #[cfg(test)]
+        let job = tests::gated(job);
         let token = crate::counted::token();
         if let Err(problem) = crate::counted::thread_under("ardia-devtools-events", token, job) {
             log::warn!("held DevTools events couldn't be read: {problem}");
@@ -199,4 +201,4 @@ fn written_within(value: &Value, left: usize) -> Option<Box<str>> {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

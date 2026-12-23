@@ -1,3 +1,6 @@
+use std::cell::Cell;
+
+use futures::channel::oneshot;
 use futures::executor::block_on;
 
 use super::*;
@@ -5,6 +8,26 @@ use crate::control_ops::devtools::{inspection_events, route, watch_inspection, w
 use crate::control_scope::ControlScope;
 
 const MIB: usize = 1024 * 1024;
+
+thread_local! {
+    static GATE: Cell<Option<oneshot::Receiver<()>>> = const { Cell::new(None) };
+}
+
+pub fn gate_next_parse() -> oneshot::Sender<()> {
+    let (open, gate) = oneshot::channel();
+    GATE.set(Some(gate));
+    open
+}
+
+pub fn gated(job: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+    let gate = GATE.take();
+    move || {
+        if let Some(gate) = gate {
+            let _ = block_on(gate);
+        }
+        job();
+    }
+}
 
 fn sheet(session: i64, bytes: usize) -> Value {
     json!({ "session": session, "method": "CSS.styleSheetAdded", "params": { "text": "x".repeat(bytes) } })

@@ -680,6 +680,8 @@ pub const METHODS: &[SocketMethod] = &[
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt as _;
+
     use super::*;
 
     #[test]
@@ -724,30 +726,39 @@ mod tests {
 
     const SCRIPT: &str = "https://x.test/app.js";
 
-    fn held_with_a_script_to_read() -> Held {
-        let map = format!("data:application/json,{}", "x".repeat(8 << 20));
+    fn held_with_a_script_to_read() -> Rc<Held> {
         crate::control_ops::devtools::watch_inspection(1, "", "o");
         crate::control_ops::devtools::route(
-            &json!({ "session": 1, "method": "Debugger.scriptParsed", "params": { "scriptId": "7", "url": SCRIPT, "sourceMapURL": map } }),
+            &json!({ "session": 1, "method": "Debugger.scriptParsed", "params": { "scriptId": "7", "url": SCRIPT, "sourceMapURL": "data:application/json,{}" } }),
         );
-        Held {
+        Rc::new(Held {
             inspection: Inspection::watching(1),
             book: Mutex::new(ScriptBook::default()),
             logpoints: Mutex::new(Vec::new()),
             pending: AtomicUsize::new(0),
-        }
+        })
     }
 
     #[test]
     fn a_lookup_waits_for_the_scripts_another_call_is_still_reading() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let held = held_with_a_script_to_read();
-        let second = async {
+        let parse = crate::control_ops::devtools::gate_next_parse();
+        let mut first = Box::pin(absorb(&held));
+        assert!(
+            (&mut first).now_or_never().is_none(),
+            "the first call is still reading"
+        );
+        let mut second = Box::pin(async {
             absorb(&held).await.expect("open");
             locate(&held.book.lock(), SCRIPT, 3, None).is_some()
-        };
-        let (first, found) =
-            futures::executor::block_on(async { futures::join!(absorb(&held), second) });
+        });
+        assert!(
+            (&mut second).now_or_never().is_none(),
+            "the second call didn't wait for the first"
+        );
+        drop(parse);
+        let (first, found) = futures::executor::block_on(async { futures::join!(first, second) });
         assert!(first.is_ok());
         assert!(
             found,
@@ -758,16 +769,20 @@ mod tests {
 
     #[test]
     fn scripts_read_after_their_inspection_ended_are_not_kept() {
-        use futures::FutureExt as _;
         let _scope = crate::control_scope::ControlScope::isolated();
         let held = held_with_a_script_to_read();
-        let mut reading = Box::pin(absorb(&held).fuse());
-        let done = (&mut reading).now_or_never().is_some();
-        held.book.lock().discard();
-        crate::control_ops::devtools::forget_inspection(1);
-        if !done {
-            let _ = futures::executor::block_on(reading);
-        }
+        let key: Key = (1, "tab".to_owned());
+        with_held(|all| all.insert(key.clone(), held.clone()));
+        let parse = crate::control_ops::devtools::gate_next_parse();
+        let mut reading = Box::pin(absorb(&held));
+        assert!(
+            (&mut reading).now_or_never().is_none(),
+            "the tab closes while its scripts are still being read"
+        );
+        release(&key, &held);
+        assert!(held.inspection.is_closed());
+        drop(parse);
+        assert!(futures::executor::block_on(reading).is_err());
         let book = held.book.lock();
         assert!(book.scripts.is_empty());
         assert_eq!(

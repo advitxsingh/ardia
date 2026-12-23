@@ -15,6 +15,8 @@ use crate::ipc::ControlError;
 
 mod held;
 
+#[cfg(test)]
+pub use held::tests::gate_next_parse;
 use held::{Events, HeldEvents};
 pub use held::{Loss, TRANSPORT_LOSS};
 
