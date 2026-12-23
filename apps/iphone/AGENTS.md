@@ -124,6 +124,8 @@ Storage
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
   keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
   again too, with Connect still on screen in case it never can be.
+- Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
+  again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
