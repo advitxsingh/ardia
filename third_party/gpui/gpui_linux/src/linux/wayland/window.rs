@@ -42,13 +42,13 @@ use gpui::{
     FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
     PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility,
+    TouchEvent, TouchPhase, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControls, WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_wgpu::{CompositorGpuHint, DeviceRecovery, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 #[derive(Default)]
 pub(crate) struct Callbacks {
@@ -140,6 +140,7 @@ pub struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    recovery_wait: Option<Duration>,
     presentation: PresentationState,
     in_progress_configure: Option<InProgressConfigure>,
     resize_throttle: bool,
@@ -663,6 +664,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            recovery_wait: None,
             presentation: PresentationState::Unpresented,
             in_progress_window_controls: None,
             window_controls: WindowControls::default(),
@@ -874,6 +876,10 @@ impl<T: PartialEq> FrameCallbacks<T> {
         true
     }
 
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     fn done(&mut self, callback: &T) -> bool {
         if self.pending.as_ref() != Some(callback) && self.delayed.as_ref() != Some(callback) {
             return false;
@@ -913,6 +919,24 @@ mod frame_callback_tests {
         callbacks.pending = Some(2);
         assert!(callbacks.demand(deadline, TIMEOUT).is_none());
         assert!(!callbacks.recover(deadline + delay, Some(TIMEOUT)));
+    }
+
+    #[test]
+    fn a_recovered_device_can_wake_every_frame_a_later_loss_drops() {
+        let mut now = Instant::now();
+        let mut callbacks = FrameCallbacks::default();
+        for lost in 1..=3 {
+            callbacks.pending = Some(lost);
+            let (delay, timer) = callbacks
+                .demand(now, TIMEOUT)
+                .unwrap_or_else(|| panic!("loss {lost} arms the watchdog"));
+            now += delay;
+            assert!(callbacks.should_wake(&timer), "loss {lost}");
+            assert!(callbacks.recover(now, Some(TIMEOUT)), "loss {lost}");
+            callbacks.forget();
+            assert!(!callbacks.should_wake(&timer), "loss {lost}");
+            assert!(!callbacks.done(&lost), "loss {lost}");
+        }
     }
 
     #[test]
@@ -1206,8 +1230,10 @@ impl WaylandWindowStatePtr {
         let state = self.state.borrow();
         let serial =
             press.unwrap_or_else(|| state.client.get_serial(SerialKind::MousePress).as_raw());
-        if let Some(toplevel) = state.surface_state.toplevel() {
-            toplevel._move(&state.globals.seat, serial);
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
+            toplevel._move(&seat, serial);
         }
     }
 
@@ -1381,6 +1407,12 @@ impl WaylandWindowStatePtr {
     }
 
     fn complete_frame(&self) {
+        let delay = self
+            .state
+            .borrow_mut()
+            .recovery_wait
+            .take()
+            .unwrap_or(crate::linux::wayland::client::FRAME_RETRY_INTERVAL);
         let state = self.state.borrow();
 
         let frame_loop = self.frame_loop.get();
@@ -1410,7 +1442,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, delay);
             return;
         }
 
@@ -1419,7 +1451,7 @@ impl WaylandWindowStatePtr {
             let surface_id = state.surface.id();
             let client = state.client.clone();
             drop(state);
-            client.schedule_frame_retry(&surface_id);
+            client.schedule_frame_retry(&surface_id, delay);
             return;
         }
 
@@ -2093,9 +2125,18 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn handle_input(&self, input: PlatformInput) {
-        if self.is_blocked() {
-            return;
-        }
+        let input = match input {
+            input if !self.is_blocked() => input,
+            PlatformInput::Touch(touch)
+                if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Cancelled) =>
+            {
+                PlatformInput::Touch(TouchEvent {
+                    phase: TouchPhase::Cancelled,
+                    ..touch
+                })
+            }
+            _ => return,
+        };
         let callback = self.callbacks.borrow_mut().input.take();
         if let Some(mut fun) = callback {
             let result = fun(input.clone());
@@ -2399,7 +2440,9 @@ impl PlatformWindow for WaylandWindow {
             // token: KWin and Mutter mark the window as demanding attention and end their
             // launch feedback once the token is passed to `activate`.
             if let Some(context) = state.client.activation_context() {
-                token.set_serial(context.serial.as_raw(), &state.globals.seat);
+                if let Some(seat) = state.globals.seat.get() {
+                    token.set_serial(context.serial.as_raw(), &seat);
+                }
                 token.set_surface(&context.requesting_surface);
             } else {
                 token.set_surface(&state.surface);
@@ -2575,9 +2618,6 @@ impl PlatformWindow for WaylandWindow {
         self.0.callbacks.borrow_mut().close = Some(callback);
     }
 
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
-    }
-
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.callbacks.borrow_mut().appearance_changed = Some(callback);
     }
@@ -2617,14 +2657,13 @@ impl PlatformWindow for WaylandWindow {
                     .cast::<std::ffi::c_void>(),
             };
             match renderer.recover(&raw_window) {
-                Ok(()) => {
+                DeviceRecovery::Recovered => {
+                    self.0.frame_callbacks.borrow_mut().forget();
                     crate::fast::composition::wayland::Composition::renderers_lost(
                         &state.fast_composition,
                     );
                 }
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
+                DeviceRecovery::RetryIn(wait) => state.recovery_wait = Some(wait),
             }
 
             state.redraw_requested = true;
@@ -2667,15 +2706,20 @@ impl PlatformWindow for WaylandWindow {
                 renderer.render_acquired(frame, scene)
             },
             |_| {
+                native_views.place(scene);
                 if let Some(steps) = staged_input.take() {
                     apply_input_region(surface, &globals.compositor, &globals.qh, steps.as_deref());
                     *applied_input = steps;
                 }
-                native_views.place(scene);
             },
             |renderer, frame| renderer.present_rendered(frame),
             || native_views.after_commit(),
         );
+        if renderer.device_lost() {
+            state.redraw_requested = true;
+            self.0.frame_loop.set(FrameLoop::RescheduleRequested);
+            return false;
+        }
         if drew {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
@@ -2690,7 +2734,7 @@ impl PlatformWindow for WaylandWindow {
         drew
     }
 
-    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) -> bool {
         crate::fast::composition::wayland::draw_composed(self, scene)
     }
 
@@ -2729,9 +2773,11 @@ impl PlatformWindow for WaylandWindow {
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        if let Some(toplevel) = state.surface_state.toplevel() {
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
             toplevel.show_window_menu(
-                &state.globals.seat,
+                &seat,
                 serial.as_raw(),
                 f32::from(position.x) as i32,
                 f32::from(position.y) as i32,
@@ -2767,9 +2813,14 @@ impl PlatformWindow for WaylandWindow {
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
-        if let Some(toplevel) = state.surface_state.toplevel() {
+        if state.client.lifting_touch() {
+            return;
+        }
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
             toplevel.resize(
-                &state.globals.seat,
+                &seat,
                 state.client.get_serial(SerialKind::MousePress).as_raw(),
                 edge.to_xdg(),
             )

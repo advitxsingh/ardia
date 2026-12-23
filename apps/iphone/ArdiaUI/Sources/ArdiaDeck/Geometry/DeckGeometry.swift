@@ -48,6 +48,7 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
   public let safeTop: CGFloat
   public let safeSide: CGFloat
   let keyboardBottom: CGFloat
+  let strip: BarStrip?
   public let cardWidth: CGFloat
   public let cardHeight: CGFloat
   public let spacing: CGFloat
@@ -59,7 +60,7 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
   public let screenCorner: CGFloat
   public let insets: BarInsets
 
-  public init(screen: CGSize, safeTop: CGFloat, safeSide: CGFloat = 0, safeBottom: CGFloat = 0, keyboardBottom: CGFloat = 0, insets: BarInsets? = nil) {
+  public init(screen: CGSize, safeTop: CGFloat, safeSide: CGFloat = 0, safeBottom: CGFloat = 0, keyboardBottom: CGFloat = 0, insets: BarInsets? = nil, strip: BarStrip? = nil) {
     let w = max(screen.width.isFinite ? screen.width : 1, 1)
     let h = max(screen.height.isFinite ? screen.height : 1, 1)
     let insets = insets ?? BarInsets(screen: CGSize(width: w, height: h), safeBottom: safeBottom)
@@ -78,6 +79,7 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
     self.safeTop = safeTop
     self.safeSide = safeSide
     self.keyboardBottom = keyboardBottom
+    self.strip = strip
     self.insets = insets
     self.cardWidth = cardWidth
     self.cardHeight = cardHeight
@@ -234,6 +236,17 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
     let center = mountedAround.map { CGFloat($0) } ?? scroll
     return mountedRange(scroll: center, count: count).last { index in
       cardFrame(CGFloat(index) - scroll + offset(index)).contains(point)
+    }
+  }
+
+  public func isBackground(
+    _ point: CGPoint, count: Int, scroll: CGFloat, offset: (Int) -> CGFloat = { _ in 0 }, lift: (Int) -> CGFloat = { _ in 0 }
+  ) -> Bool {
+    guard point.y < bandExclusionY else { return false }
+    let header = Self.headerGap + Band.headerHeight
+    return !mountedRange(scroll: scroll, count: count).contains { index in
+      let card = cardFrame(CGFloat(index) - scroll + offset(index), lift: lift(index))
+      return CGRect(x: card.minX, y: card.minY - header, width: card.width, height: card.height + header).contains(point)
     }
   }
 

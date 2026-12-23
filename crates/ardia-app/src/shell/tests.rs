@@ -13,6 +13,16 @@ fn windows_claims_its_app_id_before_any_window_opens() {
             .starts_with("Shell::install_identity(cx);"),
         "the app id is the first thing install sets, before any window or icon"
     );
+    let asking = include_str!("../hosted_desktop/first_start.rs");
+    let (_, opens) = asking
+        .split_once(".run_embedded(move |cx| {")
+        .expect("the question before the first start");
+    assert!(
+        opens
+            .trim_start()
+            .starts_with("crate::shell::claim_identity(cx);"),
+        "the question opens a window before install, so it claims the app id itself"
+    );
     let windows = include_str!("windows.rs");
     let (_, identity) = windows
         .split_once("fn install_identity(")
@@ -934,5 +944,66 @@ fn launch_binds_the_keymap_the_first_window_would_otherwise_reinstall(
     assert!(
         !cx.update(|cx| ardia_ui::keybindings::sync(&state, cx)),
         "the first window's sync_shortcuts finds the launch keymap already bound"
+    );
+}
+
+#[gpui::test]
+fn a_question_closes_when_its_asker_stops_waiting(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use ardia_engine::MockBrowserEngine;
+
+    use crate::ShellEffect;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("withdrawn-question"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+    let id = ardia_state::WindowId::new("w");
+    let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    app.bridge.lock().gpui.insert(id.clone(), handle);
+    let question = ardia_ui::Confirmation {
+        title: "Delete “Work”?".into(),
+        message: String::new(),
+        confirm: "Delete".into(),
+        destructive: true,
+    };
+    let asked = || {
+        let reply = app.ask_confirmation(Some(id.clone()), question.clone(), "Cancel");
+        let effect = app
+            .take_effects()
+            .into_iter()
+            .find(|effect| matches!(effect, ShellEffect::Confirm(_)))
+            .expect("a question for the shell");
+        (reply, effect)
+    };
+    let drawn = |cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |_, window, _| window.active_prompt_id().is_some())
+            .expect("the window is open")
+    };
+
+    let (reply, effect) = asked();
+    cx.update(|cx| shell.apply(effect, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx), "the question shows while its asker waits");
+    drop(reply);
+    cx.run_until_parked();
+    assert!(!drawn(cx), "the question closes once nobody waits for it");
+
+    let (reply, effect) = asked();
+    drop(reply);
+    cx.update(|cx| shell.apply(effect, cx));
+    cx.run_until_parked();
+    assert!(
+        !drawn(cx),
+        "a question withdrawn before it was drawn never shows"
     );
 }

@@ -178,7 +178,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ),
     ("shared_folders/bindings.rs start thread", "per-event"),
     ("shell/effects.rs apply executor", "token-captured"),
-    ("shell/effects.rs apply executor", "token-captured"),
+    ("shell/effects.rs ask_confirm executor", "token-captured"),
     (
         "shell/downloads.rs ask_about_downloads executor",
         "token-captured",
@@ -210,10 +210,6 @@ const REVIEWED: &[(&str, &str)] = &[
     (
         "system_permissions/macos.rs ask_for_notifications block",
         "no-telemetry",
-    ),
-    (
-        "system_state/linux.rs start_notifications thread",
-        "per-event",
     ),
     (
         "system_state/macos.rs start_notifications block",
@@ -352,7 +348,6 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell/queue.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
     ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),
-    ("control_ops/devtools.rs HeldEvents", "data"),
     ("control_ops/logpoints.rs HELD", "data"),
     ("coordinator.rs events_ahead", "data"),
     ("coordinator.rs jobs", "token-captured"),
@@ -387,6 +382,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("strip_follow.rs inserted", "data"),
     ("sync_engine/host.rs sender", "data"),
     ("webkit/autofill.rs queue", "no-telemetry"),
+    ("webkit/notification_hub.rs held", "data"),
     ("webkit/page/macos/mod.rs CLOSED_HELD", "data"),
     ("webkit/page_safety.rs waiting", "no-telemetry"),
     ("webkit/services/mod.rs order", "data"),
@@ -397,6 +393,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell.rs senders", "data"),
     ("control_events.rs held_navigations", "token-captured"),
     ("control_events.rs pending_replay", "token-captured"),
+    ("control_events/outbox.rs lines", "token-captured"),
     ("import_run/mod.rs Pending", "data"),
     ("power_up/mod.rs WORKER", "no-telemetry"),
     ("recorder/macos.rs PENDING_CLOSE", "data"),

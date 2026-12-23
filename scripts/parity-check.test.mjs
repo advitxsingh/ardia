@@ -14,7 +14,7 @@ import {
   validateDesktopStubs,
 } from "./desktop-stubs.mjs";
 
-import { closedIssueErrors, trackedIssueRefs } from "./parity-open-issues.mjs";
+import { closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
 
 import {
   ALLOWED_DESKTOP_ONLY_REASONS,
@@ -22,14 +22,19 @@ import {
   collectUnmetNeeds,
   DESKTOP_ONLY_CATCHALL_CEILINGS,
   extractCargoDependencies,
+  extractCommandRefusals,
   extractDesktopCommands,
   extractDesktopSettings,
   extractMobileActions,
   extractMobileSettings,
+  extractUnreadPhoneSettings,
   needErrors,
   readMatrix,
+  refusalErrors,
   repositoryUnmetNeeds,
   resolveWorkspaceCrates,
+  uncalledActionErrors,
+  unreadSettingErrors,
   validateParity,
 } from "./parity-check.mjs";
 
@@ -41,6 +46,18 @@ test("repository feature-matrix.json matches desktop settings, commands, mobile 
   assert.ok(counts.commands > 0);
   assert.ok(counts.mobileSettings > 0);
   assert.ok(counts.mobileActions > 0);
+});
+
+test("a phone can't share a command whose core action it only matches on and never calls", () => {
+  const commands = { cleanUpTabs: { iphone: "shared", android: "shared", mobileAction: "RunAutoArchive" } };
+  const called = { iphone: "if case .day = interval { run(.runAutoArchive(interval: day)) }", android: "apply(TabAction.RunAutoArchive(day))" };
+  assert.deepEqual(uncalledActionErrors(commands, called), []);
+  const matched = { iphone: "case .archive(ids: _), .runAutoArchive: true\ncase let .runAutoArchive(interval, inUse): true", android: "is\n TabAction.RunAutoArchive -> true" };
+  assert.deepEqual(uncalledActionErrors(commands, matched), [
+    'Command "cleanUpTabs" is shared on iphone, but no iphone code calls RunAutoArchive',
+    'Command "cleanUpTabs" is shared on android, but no android code calls RunAutoArchive',
+  ]);
+  assert.deepEqual(uncalledActionErrors({ cleanUpTabs: { ...commands.cleanUpTabs, iphone: "tracked:#1", android: "tracked:#1" } }, matched), []);
 });
 
 test("validateParity rejects unregistered desktop settings and commands", () => {
@@ -211,6 +228,33 @@ test("tracked gaps must point at open issues", () => {
   assert.match(errors[1], /#3 wasn't found.*c\.json z/);
 });
 
+test("an issue the pull request closes counts as closed, even when it leaves the tables alone", async () => {
+  const refs = new Map([[1, ["a.json x"]], [2, ["b.json y"]], [3, ["c.json z"]]]);
+  const states = new Map([[1, "OPEN"], [2, "CLOSED"], [3, "OPEN"]]);
+  const named = (closing, tablesChanged) => errorsAfterMerge(refs, states, closing, { tablesChanged }).map((error) => error.split(" ")[0]);
+  assert.deepEqual(named([1, 9], false), ["#1"]);
+  assert.deepEqual(named([], false), []);
+  assert.deepEqual(named([1], true), ["#1", "#2"]);
+  const answering = (pullRequest) => ({ repository: "o/n", token: "t", request: async () => ({ status: 200, json: async () => ({ data: { repository: { pullRequest } } }) }) });
+  assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1, repository: { nameWithOwner: "O/n" } }, { number: 4, repository: { nameWithOwner: "o/other" } }] } })), [1]);
+  await assert.rejects(issuesClosedBy(7, answering(null)), /didn't find pull request #7/);
+});
+
+test("an iPhone setting that nothing reads can't be claimed as working", () => {
+  const unread = extractUnreadPhoneSettings("  static let unreadSettings: Set<SettingsKey> = [.barTint, .collapseBottomBar]\n");
+  assert.deepEqual(unread, ["barTint", "collapseBottomBar"]);
+  const settings = {
+    tint: { iphone: "implemented", mobileKey: "settings.barTint" },
+    collapse: { iphone: "tracked:#1", mobileKey: "settings.collapseBottomBar" },
+    clarity: { iphone: "shared", mobileKey: "settings.glassClarity" },
+    desktop: { iphone: "desktop-only:mac-window-chrome" },
+  };
+  const errors = unreadSettingErrors(settings, unread);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /"tint" claims "implemented" on iphone, but the app never reads settings\.barTint/);
+  assert.throws(() => extractUnreadPhoneSettings("nothing here"), /unreadSettings/);
+});
+
 test("extractors parse settings, commands, mobile actions, and Cargo.toml dependencies", () => {
   const settings = extractDesktopSettings('\nsettings! {\n    alpha_mode: "alphaMode" => bool = false, any, true;\n}\n');
   assert.deepEqual(settings, ["alphaMode"]);
@@ -281,6 +325,22 @@ test("validateParity verifies shared mobile command actions and bases", () => {
           android: "shared",
           mobileBasis: "Invalid Basis!",
         },
+        generalActionCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "tracked:#1",
+          android: "implemented",
+          mobileAction: "Open",
+        },
+        generalPatchCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "shared",
+          android: "shared",
+          mobileAction: "Update",
+        },
         missingProofCmd: {
           macos: "shared",
           windows: "shared",
@@ -304,6 +364,23 @@ test("validateParity verifies shared mobile command actions and bases", () => {
           android: "shared",
           mobileBasis: "mobile-store-bookmarks",
         },
+        okGeneralActionWithBasisCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "shared",
+          android: "shared",
+          mobileAction: "Open",
+          mobileBasis: "mobile-store-bookmarks",
+        },
+        okTrackedGeneralActionCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "tracked:#1",
+          android: "desktop-only:desktop-windowing",
+          mobileAction: "Open",
+        },
         unknownActionCmd: {
           macos: "shared",
           windows: "shared",
@@ -315,15 +392,27 @@ test("validateParity verifies shared mobile command actions and bases", () => {
       },
     },
     desktopSettings: [],
-    desktopCommands: ["badBasisCmd", "missingProofCmd", "okActionCmd", "okBasisCmd", "unknownActionCmd"],
+    desktopCommands: [
+      "badBasisCmd",
+      "generalActionCmd",
+      "generalPatchCmd",
+      "missingProofCmd",
+      "okActionCmd",
+      "okBasisCmd",
+      "okGeneralActionWithBasisCmd",
+      "okTrackedGeneralActionCmd",
+      "unknownActionCmd",
+    ],
     mobileSettings: [],
-    mobileActions: ["Close", "Open"],
+    mobileActions: ["Close", "Open", "Update"],
   });
 
-  assert.equal(errors.length, 3);
+  assert.equal(errors.length, 5);
   assert.ok(errors.some((e) => e.includes('Command "missingProofCmd" claims shared mobile parity without')));
   assert.ok(errors.some((e) => e.includes('Command "unknownActionCmd" references unknown mobileAction "DoesNotExist"')));
   assert.ok(errors.some((e) => e.includes('Command "badBasisCmd" has invalid mobileBasis')));
+  assert.ok(errors.some((e) => e.includes('Command "generalActionCmd" claims mobile parity with only mobileAction "Open", which is too general')));
+  assert.ok(errors.some((e) => e.includes('Command "generalPatchCmd" claims mobile parity with only mobileAction "Update", which is too general')));
 });
 
 test("validateParity validates feature core crates and Cargo.toml dependencies", () => {
@@ -713,6 +802,34 @@ const fixtureCrate = {
     2,
   )}\n`,
 };
+
+test("the matrix and Availability::of must agree on what each desktop refuses", () => {
+  const commands = 'string_enum!(Command {\n    NewTab = "newTab",\n    Hide = "std:hide:",\n    Cast = "cast",\n    Share = "share",\n    VideoTour = "videoTour",\n} default NewTab);';
+  const availability = (arms, tour = "None") =>
+    `pub const VIDEO_TOUR_URL: Option<&str> = ${tour};\nimpl Availability {\n    pub(super) const fn of(command: Command) -> Self {\n        use Command::*;\n        match command {\n${arms}\n            _ => Self::Everywhere,\n        }\n    }\n}`;
+  const arms = [
+    '            Hide | Cast => Self::MacOnly("only on macOS"),',
+    '            Share => Self::NotOnLinux("no dialog"),',
+    '            VideoTour if VIDEO_TOUR_URL.is_none() => {\n                Self::Nowhere("There\'s no video")\n            }',
+  ].join("\n");
+  const refusals = extractCommandRefusals(commands, availability(arms));
+  assert.deepEqual(Object.fromEntries(refusals), {
+    "std:hide:": ["windows", "linux"],
+    cast: ["windows", "linux"],
+    share: ["linux"],
+    videoTour: ["macos", "windows", "linux"],
+  });
+  assert.equal(extractCommandRefusals(commands, availability(arms, 'Some("https://a.example")')).has("videoTour"), false);
+  assert.throws(() => extractCommandRefusals(commands, availability("            NewTab => gone(),")), /can't read: NewTab/);
+  assert.throws(() => extractCommandRefusals(commands, availability('            Gone => Self::MacOnly("x"),')), /isn't a Command/);
+
+  const na = "not-applicable:app-hiding-is-a-macos-concept";
+  const row = (macos, windows, linux) => ({ macos, windows, linux });
+  const good = { newTab: row("implemented", "shared", "implemented"), "std:hide:": row("implemented", na, na), cast: row("implemented", "tracked:#1", "tracked:#1"), share: row("implemented", "implemented", na), videoTour: row("tracked:#2", "tracked:#2", "tracked:#2") };
+  assert.deepEqual(refusalErrors(good, refusals), []);
+  assert.match(refusalErrors({ ...good, cast: row("implemented", "implemented", "tracked:#1") }, refusals).join(), /"cast" claims "implemented" on windows/);
+  assert.match(refusalErrors({ ...good, newTab: row("implemented", "implemented", na) }, refusals).join(), /"newTab" is .* on linux, but Availability::of still offers it/);
+});
 
 test("desktop stub gate passes a fixture whose every non-macOS stub is baselined", () => {
   const root = stubFixture(fixtureCrate);

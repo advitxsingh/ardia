@@ -76,6 +76,10 @@ pub trait V3Env: Send + Sync {
         Err("Command Line control is unavailable".into())
     }
 
+    fn restore_control_after_failure(&self, _updated: bool) {}
+
+    fn finish_control_restore(&self, _approved: bool) {}
+
     fn turn_on_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
     }
@@ -311,8 +315,7 @@ impl V3Env for CoordinatorV3Env {
 
     fn dispatch(&self, action: Action) -> Result<Option<TabId>, String> {
         self.with(|c| {
-            c.store()
-                .dispatch(action)
+            c.dispatch_to_store(action)
                 .map(|outcome| outcome.tab)
                 .map_err(|error| error.to_string())
         })
@@ -321,8 +324,7 @@ impl V3Env for CoordinatorV3Env {
 
     fn dispatch_outcome(&self, action: Action) -> Result<ardia_state::actions::Outcome, String> {
         self.with(|c| {
-            c.store()
-                .dispatch(action)
+            c.dispatch_to_store(action)
                 .map_err(|error| error.to_string())
         })
         .unwrap_or_else(|| Err("Ardia is closing".into()))
@@ -414,6 +416,14 @@ impl V3Env for CoordinatorV3Env {
     fn restore_migrated_control(&self) -> Result<(), String> {
         self.with(|c| c.restore_migrated_control())
             .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn restore_control_after_failure(&self, updated: bool) {
+        self.with(|c| c.restore_control_after_failure(updated));
+    }
+
+    fn finish_control_restore(&self, approved: bool) {
+        self.with(|c| c.finish_control_restore(approved));
     }
 
     fn turn_on_control(&self) -> Result<(), String> {
