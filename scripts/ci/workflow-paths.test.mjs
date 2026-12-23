@@ -5309,6 +5309,34 @@ exit 0
   const noMoldArgs = readFileSync(join(dir, "nomold.args"), "utf8");
   assert.doesNotMatch(noMoldArgs, /\bmold\b/);
   assert.match(noMoldArgs, /\blibasound2t64\b/);
+
+  writeFileSync(join(dir, "installed"), "");
+  writeFileSync(join(dir, "dpkg.calls"), "");
+  writeFileSync(join(bin, "sudo"), `#!/usr/bin/env bash
+for arg in "$@"; do
+  if [[ "$arg" == apt-get ]]; then
+    printf '%s\\n' "$@" > "${dir}/pending"
+    exit 0
+  fi
+  if [[ "$arg" == dpkg ]]; then
+    printf '%s\\n' "$*" >> "${dir}/dpkg.calls"
+    if [[ " $* " != *" --skip-same-version "* && -f "${dir}/pending" ]]; then
+      cat "${dir}/pending" >> "${dir}/installed"
+      rm -f "${dir}/pending"
+    fi
+    exit 0
+  fi
+done
+exit 0
+`, { mode: 0o755 });
+  const retryRes = spawnSync("bash", ["--norc", "scripts/ci/gpui-linux-dev-packages.sh", cache], {
+    cwd: REPO, encoding: "utf8", env: { ...env, NEED_MOLD: "0" },
+  });
+  assert.equal(retryRes.status, 0, retryRes.stdout + retryRes.stderr);
+  const dpkgCalls = readFileSync(join(dir, "dpkg.calls"), "utf8").trim().split("\n");
+  assert.equal(dpkgCalls.length, 2, dpkgCalls.join("\n"));
+  assert.match(dpkgCalls[0], /--skip-same-version/);
+  assert.doesNotMatch(dpkgCalls[1], /--skip-same-version/);
 });
 
 test("GPUI Linux sticky jobs store rustup, apt caches, and sources.pack on their sticky disks", () => {

@@ -42,7 +42,7 @@ dpkg_cmd=(sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1)
 if [ -x /usr/bin/eatmydata ]; then
   dpkg_cmd+=(/usr/bin/eatmydata)
 fi
-dpkg_options=(--force-unsafe-io --auto-deconfigure --skip-same-version
+dpkg_options=(--force-unsafe-io --auto-deconfigure
   '--path-exclude=/usr/share/doc/*'
   '--path-include=/usr/share/doc/*/copyright'
   '--path-exclude=/usr/share/man/*'
@@ -52,7 +52,7 @@ install_cached() {
   if installed liboss4-salsa-asound2 2>/dev/null; then
     "${dpkg_cmd[@]}" dpkg --purge --force-depends liboss4-salsa-asound2
   fi
-  "${dpkg_cmd[@]}" dpkg "${dpkg_options[@]}" -i "${cached[@]}"
+  "${dpkg_cmd[@]}" dpkg "${dpkg_options[@]}" "$@" -i "${cached[@]}"
 }
 want=$(printf '%s\n' "${libraries[@]}")
 shopt -s nullglob
@@ -67,7 +67,7 @@ if installed "${libraries[@]}" 2>/dev/null; then
   exit 0
 fi
 cached=("$archives"/*.deb)
-if (( ${#cached[@]} )) && install_cached && installed "${libraries[@]}"; then
+if (( ${#cached[@]} )) && install_cached --skip-same-version && installed "${libraries[@]}"; then
   printf '%s\n' "$want" > "$archives/.packages"
   exit 0
 fi
@@ -81,10 +81,6 @@ if ! sudo apt-get "${options[@]}" install -y -qq --no-install-recommends --downl
     sudo apt-get "${options[@]}" update --allow-releaseinfo-change
     sudo apt-get "${options[@]}" install -y --no-install-recommends --download-only "${libraries[@]}"
   fi
-fi
-if installed "${libraries[@]}" 2>/dev/null; then
-  printf '%s\n' "$want" > "$archives/.packages"
-  exit 0
 fi
 cached=("$archives"/*.deb)
 if (( ${#cached[@]} )); then
