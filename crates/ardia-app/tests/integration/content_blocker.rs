@@ -755,6 +755,7 @@ struct RestoredLaunch {
     awake: Arc<std::sync::atomic::AtomicBool>,
     reloading: Arc<std::sync::atomic::AtomicBool>,
     reloading_after_copy: Arc<std::sync::atomic::AtomicBool>,
+    _scope: ardia_app::control_scope::Entered,
 }
 
 impl RestoredLaunch {
@@ -771,6 +772,7 @@ impl RestoredLaunch {
         prepare: impl FnOnce(&MockBrowserEngine),
     ) -> RestoredLaunch {
         use std::sync::atomic::{AtomicBool, Ordering};
+        let scope = ardia_app::control_scope::ControlScope::isolated();
         let engine = Arc::new(MockBrowserEngine::started());
         let awake = Arc::new(AtomicBool::new(false));
         let reloading = Arc::new(AtomicBool::new(false));
@@ -820,6 +822,7 @@ impl RestoredLaunch {
             awake,
             reloading,
             reloading_after_copy,
+            _scope: scope,
         }
     }
 
