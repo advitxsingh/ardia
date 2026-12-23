@@ -225,7 +225,9 @@ public final class SyncCoordinator {
       return nil
     case .lost, .stopping, .nothing:
       guard keyIsGone(current.deviceId) else {
-        guard let stamp = try? LegacySyncPairing.expoStamp(directory: paths.sync) else { return current }
+        guard (try? LegacySyncPairing.retiring(directory: paths.sync)) != nil,
+          let stamp = try? LegacySyncPairing.expoStamp(directory: paths.sync)
+        else { return current }
         var kept = current
         kept.expoSeen = stamp
         try? pairingStore.save(kept)

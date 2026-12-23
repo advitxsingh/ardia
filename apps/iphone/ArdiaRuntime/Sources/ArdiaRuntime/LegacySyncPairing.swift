@@ -48,18 +48,18 @@ nonisolated public enum LegacySyncPairing {
     guard meta.enabled == true else { return stopping(meta, expo: data, directory: directory, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder) }
     guard let deviceId = meta.deviceId, isDeviceId(deviceId) else { return .nothing }
     let ghosts = [meta.retiringDeviceId].compactMap(\.self).filter { isDeviceId($0) && $0 != deviceId }
-    guard meta.outOfSync != true else { return try lose([deviceId] + ghosts, expo: data, directory: directory) }
+    guard meta.outOfSync != true else { return lose([deviceId] + ghosts, expo: data, directory: directory) }
     let entropy: Data
     do {
       entropy = try readEntropy(deviceId)
     } catch .missing {
-      return try lose([deviceId] + ghosts, expo: data, directory: directory)
+      return lose([deviceId] + ghosts, expo: data, directory: directory)
     } catch {
       return .later
     }
     guard entropy.count == 32,
       let pairing = makePairing(deviceId, meta: meta, ghosts: ghosts, expo: data, defaultDeviceName: defaultDeviceName, resolveFolder: resolveFolder)
-    else { return try lose([deviceId] + ghosts, expo: data, directory: directory) }
+    else { return lose([deviceId] + ghosts, expo: data, directory: directory) }
     do {
       try SyncPairingStore(directory: directory).save(pairing)
     } catch {
@@ -133,8 +133,8 @@ nonisolated public enum LegacySyncPairing {
       && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "-" || $0 == "_" }
   }
 
-  private static func lose(_ deviceIds: [String], expo: Data, directory: URL) throws -> Outcome {
-    let known = try retiring(directory: directory)
+  private static func lose(_ deviceIds: [String], expo: Data, directory: URL) -> Outcome {
+    guard let known = try? retiring(directory: directory) else { return .lost(retiring: deviceIds) }
     let all = Array((known + deviceIds.filter { !known.contains($0) }).suffix(16))
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
