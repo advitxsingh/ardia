@@ -626,7 +626,7 @@ jobs:
 
   upload:
     needs: release
-    if: ${{ !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}
+    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -677,7 +677,7 @@ jobs:
 
   wait-upload:
     needs: [release, upload]
-    if: ${{ !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}
+    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:

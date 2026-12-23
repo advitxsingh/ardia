@@ -51,6 +51,7 @@ test("the Intel engine is fetched with the release checkout's bundler from the t
 });
 
 const { env, jobs } = YAML.parse(workflow);
+const ownerGated = (condition) => condition.replace("${{ ", () => jobs.preflight.if.replace(/ \}\}$/, () => " && "));
 const runStep = (name, stepName) => jobs[name].steps.find((candidate) => candidate.name === stepName);
 
 test("only fresh Mac packaging jobs import Developer ID and notarize once per target", () => {
@@ -161,7 +162,7 @@ test("arm64 smoke jobs run in parallel after signing without waiting on deltas o
     assert.ok(!jobs[name].steps.some((s) => s.with?.name === "release-symbols"));
   }
   assert.deepEqual(jobs["gpui-update-smoke"].needs, ["preflight", "sign-package", "appcast-deltas"]);
-  assert.equal(jobs["gpui-update-smoke"].if, "${{ !cancelled() && needs.sign-package.result == 'success' && needs.appcast-deltas.result == 'success' }}");
+  assert.equal(jobs["gpui-update-smoke"].if, ownerGated("${{ !cancelled() && needs.sign-package.result == 'success' && needs.appcast-deltas.result == 'success' }}"));
   assert.ok(jobs["gpui-update-smoke"].steps.some((s) => s.uses?.includes("download-artifact") && s.with.name === "release-zip"));
   assert.ok(jobs["gpui-update-smoke"].steps.some((s) => s.uses?.includes("download-artifact") && s.with.name === "release"));
   assert.ok(!jobs["gpui-update-smoke"].steps.some((s) => s.with?.name === "release-symbols"));
@@ -292,7 +293,7 @@ test("publish requires every primary gate or promotion, folds Intel in without b
   const gates = ["checks", "checks-macos", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke"];
   for (const id of ["preflight", ...gates, "intel-sign-package", "intel-appcast-deltas", "intel-launch"]) assert.ok(publish.needs.includes(id));
   const required = gates.map((id) => "needs." + id + ".result == 'success'").join(" && ");
-  assert.equal(publish.if, "${{ !cancelled() && needs.preflight.result == 'success' && ((" + required + ") || needs.preflight.outputs.promoted == 'true') }}");
+  assert.equal(publish.if, ownerGated("${{ !cancelled() && needs.preflight.result == 'success' && ((" + required + ") || needs.preflight.outputs.promoted == 'true') }}"));
   const download = runStep("publish", "Download release artifacts in parallel");
   assert.equal(download.env.SOURCE_RUN_ID, "${{ needs.preflight.outputs.source_run_id || github.run_id }}");
   const intelStep = runStep("publish", "Publish the Intel app");
@@ -304,7 +305,7 @@ test("publish requires every primary gate or promotion, folds Intel in without b
   assert.equal(intelStep.env.INTEL_OUTCOME, "${{ steps.publish-arm64.outputs.intel_outcome }}");
   assert.equal(download.env.HAS_INTEL, intelStep.if);
   for (const key of ["HAS_INTEL_ZIP", "HAS_INTEL_DMG", "HAS_INTEL_SYMBOLS"]) assert.match(download.env[key], /needs.intel-appcast-deltas.result == 'success'/);
-  assert.equal(jobs["intel-appcast-deltas"].if, jobs["intel-launch"].if);
+  assert.equal(jobs["intel-appcast-deltas"].if, ownerGated(jobs["intel-launch"].if));
   assert.equal(intelStep.env.ARDIA_ARCH, "x86_64");
   assert.match(intelStep.run, /--dry-run/);
 });

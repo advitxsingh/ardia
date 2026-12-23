@@ -6133,24 +6133,35 @@ test("a change to any workflow runs the GPUI planner tests", () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("every release workflow gates every entry job to .github/OWNER.td", () => {
+test("every release workflow gates every entry, secret and write job to .github/OWNER.td", () => {
   const owners = repoFile(".github/OWNER.td")
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#"));
   assert.ok(owners.length > 0, ".github/OWNER.td must list at least one owner");
+  const gate = ["github.actor", "github.triggering_actor"].map((field) => `contains(fromJSON('${JSON.stringify(owners)}'), ${field})`).join(" && ");
+  const secret = /secrets\s*(?:\.\s*(?!GITHUB_TOKEN\b)[\w*]|\[\s*(?!'GITHUB_TOKEN'\s*\])|\))/i;
+  const isGated = (condition) => {
+    const body = String(condition ?? "").replace(/^\$\{\{\s*([^]*?)\s*\}\}$/, "$1");
+    if (/\$\{\{|\}\}/.test(body) || (body !== gate && !body.startsWith(`${gate} && `))) return false;
+    let rest = body.replace(/'[^']*'/g, "''");
+    while (/\([^()]*\)/.test(rest)) rest = rest.replace(/\([^()]*\)/g, "");
+    return !rest.includes("||");
+  };
+  const dependents = new Set();
+  const ungated = [];
   for (const name of ["release.yml", "ios-release.yml", "android-release.yml", "mobile-release.yml"]) {
     const doc = YAML.parse(workflow(name), { merge: true });
     const jobs = Object.entries(doc.jobs ?? {});
     assert.ok(jobs.length > 0, `${name} has no jobs`);
     for (const [jobId, job] of jobs) {
-      if (job.needs) continue;
-      const cond = String(job.if ?? "");
-      for (const field of ["github.actor", "github.triggering_actor"]) {
-        const match = new RegExp(`contains\\(fromJSON\\('(\\[[^']*\\])'\\),\\s*${field.replace(".", "\\.")}\\)`).exec(cond);
-        assert.ok(match, `${name} entry job ${jobId} must gate ${field} to .github/OWNER.td`);
-        assert.deepEqual(JSON.parse(match[1]).sort(), [...owners].sort(), `${name} ${jobId} ${field} list must match .github/OWNER.td`);
-      }
+      const entry = [job.needs ?? []].flat().length === 0;
+      const writes = JSON.stringify(job.permissions ?? doc.permissions ?? "write-all").includes("write");
+      if (!entry && !writes && !("secrets" in job) && !secret.test(JSON.stringify([doc.env, job]))) continue;
+      if (!entry) dependents.add(`${name} ${jobId}`);
+      if (!isGated(job.if)) ungated.push(`${name} ${jobId}`);
     }
   }
+  assert.deepEqual(ungated, [], `these jobs must start their if with the .github/OWNER.td gate, with no top-level || after it: ${ungated.join(", ")}`);
+  for (const id of ["release.yml sign-package", "release.yml arch", "release.yml iphone", "ios-release.yml upload"]) assert.ok(dependents.has(id), `${id} must count as a secret or write job`);
 });
