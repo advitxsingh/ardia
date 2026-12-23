@@ -237,6 +237,7 @@ public final class LiveDeckSource: DeckSource {
       return finish(run(.move(id: id, before: before)))
     case .selectSpace(let id):
       guard id != currentSpaceId, snapshot.spaces.contains(where: { $0.id == id }) else { return false }
+      model.personActed()
       currentSpaceId = id
       if let look = snapshot.currentSpace?.look { model.syncedLook = look }
       return true
@@ -319,9 +320,16 @@ public final class LiveDeckSource: DeckSource {
     return closed.filter { !$0.isPrivate }.map { Self.tab($0, host: hosts[$0.url] ?? Self.host(of: $0.url)) }
   }
 
-  public func restoreClosed(id: String) -> Bool {
-    guard (try? runtime.client?.tabs.fetchArchivedWaiting(id: id)) != nil else { return false }
-    return finish(run(.restoreArchived(id: id, selecting: true)))
+  public func fetchClosed(id: String) async -> String? {
+    for stored in [id, id.uppercased()] {
+      if (try? await runtime.client?.tabs.fetchArchived(id: stored)) == true { return stored }
+    }
+    return nil
+  }
+
+  public func restoreClosed(id: String, selecting: Bool) -> Bool {
+    let change = try? runtime.applyMobile(.restoreArchived(id: id, selecting: selecting), nowMs: wallClockMs())
+    return finish(change?.reopenedIds.contains(id) == true)
   }
 
   @discardableResult
