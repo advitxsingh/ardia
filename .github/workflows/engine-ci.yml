@@ -78,24 +78,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: &engine-sparse |
-            /*
-            !/apps/site/
-            !/apps/videos/
-            !/apps/iphone/
-            !/apps/android/
-            !/apps/dashboard/
-            !/apps/docs/
-            !/assets/
-            !/crates/
-            !/extras/
-            !/packages/core/
-            !/packages/import/
-            !/packages/phone/
-            !/packages/shaders/
-            !/packages/sync/
-            !/third_party/
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -247,7 +229,23 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           sparse-checkout-cone-mode: false
-          sparse-checkout: *engine-sparse
+          sparse-checkout: &engine-sparse |
+            /*
+            !/apps/site/
+            !/apps/videos/
+            !/apps/iphone/
+            !/apps/android/
+            !/apps/dashboard/
+            !/apps/docs/
+            !/assets/
+            !/crates/
+            !/extras/
+            !/packages/core/
+            !/packages/import/
+            !/packages/phone/
+            !/packages/shaders/
+            !/packages/sync/
+            !/third_party/
       - id: plan
         env:
           GH_TOKEN: ${{ github.ref == 'refs/heads/main' && github.token || '' }}

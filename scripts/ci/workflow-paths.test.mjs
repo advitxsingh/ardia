@@ -5511,7 +5511,7 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
   const seedTree = YAML.parse(workflow("engine-seed-tree.yml"));
   const seriesBase = YAML.parse(workflow("engine-series-base.yml"));
   const targets = [
-    ...["checks", "plan", "pr-tree", "pr-mac", "main-tree", "main-mac"].map((id) => ({
+    ...["plan", "pr-tree", "pr-mac", "main-tree", "main-mac"].map((id) => ({
       name: `engine-ci.yml:${id}`,
       step: engineCi.jobs[id].steps.find((s) => s.uses?.startsWith("actions/checkout@")),
     })),
@@ -5549,13 +5549,6 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
     "packages/core-rs/BUILD.gn",
     "apps/browser/assets/offline-game/index.html",
     ".github/engine-ci/age-recipient.txt",
-    "scripts/engine/ci/tests/test_ci_helpers.py",
-    "scripts/engine/pgo/test_pgo.py",
-    "scripts/benchmarks/desktop/pgo-train.test.mjs",
-    ".github/vouch/engine.test.cjs",
-    ".github/TEAM.td",
-    ".github/VOUCHED.td",
-    ".agents/skills/optimize-ci/scripts/audit.py",
   ]);
   const repoFiles = tracked();
   for (const platform of ["macos", "linux", "win"]) {
@@ -5584,10 +5577,13 @@ test("Engine CI and PGO blobless checkouts use sparse checkout covering every en
   ];
   const selected = sparseSelection(t, (name) => targets.find((item) => item.name === name).step.with);
   for (const { name, step } of targets) {
-    assert.equal(step.with.filter, name === "engine-ci.yml:checks" ? undefined : "blob:none", name);
+    assert.equal(step.with.filter, "blob:none", name);
     assert.equal(step.with["sparse-checkout-cone-mode"], false, name);
     assert.deepEqual(selected(name, [...required, ...excluded]), required, name);
   }
+  const checksCheckout = engineCi.jobs.checks.steps.find((s) => s.uses?.startsWith("actions/checkout@"));
+  assert.equal(checksCheckout.with.filter, undefined, "engine-ci.yml:checks");
+  assert.equal(checksCheckout.with["sparse-checkout"], undefined, "engine-ci.yml:checks");
   const pgoSteps = enginePgo.jobs.build.steps;
   assert.match(pgoSteps[0].run ?? "", /git config --global checkout\.workers 0/);
   const pgoMacRestore = pgoSteps.find((s) => s.run?.includes("artifact_store.py fetch-tree"));
