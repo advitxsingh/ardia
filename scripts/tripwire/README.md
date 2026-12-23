@@ -25,3 +25,4 @@ The recorder is a small library loaded from outside (`LD_PRELOAD`). The program 
 - The baseline only shrinks. When a line is gone, take it out. When a line is new, move the wait off the main thread.
 - Waits for our own threads (`own thread`) happen only when that thread is late. A listed one may be absent, and a new one still fails. Locks inside the software graphics driver are left out in six named functions of the renderer, because a different few of them happen on every machine.
 - To make a baseline, record one commit on three machines or more and give all the recordings to `check --write`. It refuses when they differ in anything else.
+- Each run says on its own page whether its list was clean. #14976 counts the clean runs of main: the check may block after 20 in a row without a false alarm. If a change needs a new wait on the main thread, say why in its PR and add the line there.

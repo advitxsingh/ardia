@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { KINDS, Namer, RECORDER, kindOf, namedWaits, nearestSymbols, openTripwire, plainName, readTripwire } from "../lib/tripwire.mjs";
 import { agreedLines, checkBaseline, compareRuns, isIdle, listOf, readBaseline, siteOf, whyLeftOut } from "../lib/tripwire-list.mjs";
 import { countByService, serviceOf } from "../lib/tripwire-services.mjs";
-import { UsageError, countAt, fromReport, graphicsLibraries, group, orderProblems, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf, unwatched } from "./tripwire.mjs";
+import { UsageError, countAt, fromReport, graphicsLibraries, group, orderProblems, parseArgs, recorderEnv, selftestProblems, testBinaries, timesOf, unwatched, verdict } from "./tripwire.mjs";
 
 const HEADER = 312;
 const MODULE = 280;
@@ -244,6 +244,20 @@ test("a new wait fails, and so does a listed one that is gone", () => {
 
 const ownThread = (name) => ({ kind: "condition", target: "", count: 1, stack: frames(name) });
 const fileRead = (name, target = "/a") => ({ kind: "file", target, count: 1, stack: frames(name) });
+
+test("every run says on its own page whether its list was clean", () => {
+  const file = "scripts/tripwire/baseline-x11.txt";
+  assert.equal(verdict(file, { added: [], gone: [] }), "::notice title=Main-thread waits (x11)::clean, the same waits as the baseline");
+  assert.equal(verdict(file, { added: ["a", "b"], gone: ["c"] }), "::warning title=Main-thread waits (x11)::2 new and 1 gone. This job's log names them");
+});
+
+test("the baselines are sorted, name each wait once, and give every line a service, a kind and a place", () => {
+  for (const display of ["x11", "wayland"]) {
+    const lines = readBaseline(readFileSync(new URL(`../tripwire/baseline-${display}.txt`, import.meta.url), "utf8"));
+    assert.ok(lines.size > 100, display);
+    for (const line of lines) assert.match(line, /^[^\t]+\t[a-z]+\t[^\t]+$/, line);
+  }
+});
 
 test("a wait for our own thread may be absent, but a new one fails like any other", () => {
   const baseline = readBaseline("disk\tfile\tardia_app::a\nown thread\tcondition\tardia_app::b\n");
