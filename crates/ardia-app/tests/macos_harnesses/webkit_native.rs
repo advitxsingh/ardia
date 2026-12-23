@@ -68,6 +68,7 @@ mod macos {
         )
     }
 
+    static PAGE_MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static HELD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
     struct Server {
@@ -113,6 +114,15 @@ mod macos {
         }
         let other_site = format!("Location: http://localhost:{}/pending\r\n", server.port);
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
+            "/moves" if PAGE_MOVED.load(std::sync::atomic::Ordering::SeqCst) => {
+                ("302 Found", "text/plain", other_site.as_str(), Vec::new())
+            }
+            "/moves" => (
+                "200 OK",
+                "text/html",
+                "Cache-Control: no-store\r\n",
+                b"<title>moves</title>".to_vec(),
+            ),
             "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
                 ("200 OK", "text/html", "", INDEX.as_bytes().to_vec())
@@ -872,6 +882,94 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 page::document_count(tab) > documents && !services::page_loading(tab)
             }),
         );
+    }
+
+    fn a_history_step_redirected_to_another_site_ends(run: &mut Run, base: &str, server: &Server) {
+        let (item, showing) = (format!("{base}/moves"), format!("{base}/theme"));
+        let other = format!("http://localhost:{}/pending", server.port);
+        let source = TabId::new("native-moves-source");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let mut ready =
+            page::open(spec(&source, item, &seen)).is_some() && wait(10, titled(&seen, "moves"));
+        page::load(&source, &showing);
+        ready &= wait(10, titled(&seen, "Theme removal"));
+        run.check("a page that moves later is left in the history", ready);
+        let restored = |name: &str| {
+            let copy = TabId::new(name);
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            page::copy_history(&copy, &source, "native-test");
+            let opened = page::open(spec(&copy, showing.clone(), &seen)).is_some()
+                && wait(15, titled(&seen, "Theme removal"));
+            opened.then_some((copy, seen))
+        };
+        let reached = |tab: &TabId| services::page_url(tab).as_deref() == Some(other.as_str());
+        PAGE_MOVED.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(server.pending.lock().expect("pending request").take());
+
+        let opened = restored("native-moves-back").is_some_and(|(tab, seen)| {
+            page::go_back(&tab);
+            wait(10, || {
+                server.pending.lock().is_ok_and(|held| held.is_some())
+            });
+            if let Some(mut held) = server.pending.lock().expect("pending request").take() {
+                let _ = held.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 22\r\nConnection: close\r\n\r\n<title>arrived</title>");
+            }
+            let arrived = wait(10, titled(&seen, "arrived"));
+            let ended = arrived && reached(&tab) && !services::page_loading(&tab);
+            page::close(&tab);
+            ended
+        });
+        run.check(
+            "Back in a restored tab opens the other site its page now redirects to",
+            opened,
+        );
+
+        let mut stuck = Vec::new();
+        let mut next_loads = true;
+        for delay in 0..8 {
+            let Some((tab, _seen)) = restored(&format!("native-moves-stop-{delay}")) else {
+                stuck.push(delay);
+                continue;
+            };
+            page::go_back(&tab);
+            let redirected =
+                crate::common::wait_until(Duration::from_secs(10), one_run_loop_turn, || {
+                    reached(&tab)
+                });
+            crate::common::wait_until(Duration::from_millis(delay * 2), one_run_loop_turn, || {
+                false
+            });
+            page::stop(&tab);
+            let still_going = services::page_loading(&tab);
+            let mut ended = wait(5, || !services::page_loading(&tab));
+            pump(Duration::from_millis(300));
+            ended &= !services::page_loading(&tab)
+                && services::page_url(&tab).as_deref() == Some(showing.as_str());
+            eprintln!(
+                "Stop {} ms into a restored Back's redirect: redirected {redirected}, still loading right after {still_going}, ended {ended}",
+                delay * 2
+            );
+            if !redirected || !ended {
+                stuck.push(delay);
+            }
+            drop(server.pending.lock().expect("pending request").take());
+            let documents = page::document_count(&tab);
+            page::load(&tab, &showing);
+            next_loads &= wait(10, || {
+                page::document_count(&tab) > documents && !services::page_loading(&tab)
+            });
+            page::close(&tab);
+        }
+        run.check(
+            "Stop at any moment of a restored Back's redirect ends the load for good",
+            stuck.is_empty(),
+        );
+        run.check(
+            "the next load after a stopped Back redirect finishes",
+            next_loads,
+        );
+        PAGE_MOVED.store(false, std::sync::atomic::Ordering::SeqCst);
+        page::close(&source);
     }
 
     struct Backdrop {
@@ -2221,6 +2319,8 @@ true"#,
             "a copy of a closed page starts with its saved back and forward history",
             in_the_middle && opens_in_the_middle(&TabId::new("native-copy-of-closed")),
         );
+
+        a_history_step_redirected_to_another_site_ends(&mut run, &base, &server);
 
         let origin = format!("http://127.0.0.1:{}", server.port);
         let cookie_seen: Seen = Arc::new(Mutex::new(Vec::new()));
