@@ -112,7 +112,7 @@ pub fn dispatch(event: &str, window: &str, cx: &mut App) -> bool {
 pub fn swipe(mut effects: SwipeEffects, window: &str, cx: &mut App) -> SwipeEffects {
     if let Some((_, commit)) = &effects.commit {
         let event = match commit {
-            SwipeCommit::Step(HistoryDirection::Back) => "swipe.back",
+            SwipeCommit::Step(HistoryDirection::Back) | SwipeCommit::NewTabBehind => "swipe.back",
             SwipeCommit::Step(HistoryDirection::Forward) => "swipe.forward",
             SwipeCommit::Offset(_) => "swipe.history",
         };

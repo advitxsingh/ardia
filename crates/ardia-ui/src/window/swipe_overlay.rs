@@ -92,6 +92,7 @@ pub struct SwipeItem {
 pub enum SwipeCommit {
     Step(HistoryDirection),
     Offset(i32),
+    NewTabBehind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +182,8 @@ pub fn swipe_items(
 
 pub fn commit_of(item: &SwipeItem) -> SwipeCommit {
     match item.offset {
-        Some(-1) | None => SwipeCommit::Step(HistoryDirection::Back),
+        None => SwipeCommit::NewTabBehind,
+        Some(-1) => SwipeCommit::Step(HistoryDirection::Back),
         Some(1) => SwipeCommit::Step(HistoryDirection::Forward),
         Some(offset) => SwipeCommit::Offset(offset),
     }
@@ -761,6 +763,10 @@ pub fn effects_msgs(
             host.send(crate::HostCommand::GoToOffset(tab, offset));
             Vec::new()
         }
+        SwipeCommit::NewTabBehind => {
+            host.send(crate::HostCommand::ShowNewTabBehind(tab));
+            Vec::new()
+        }
     }
 }
 
@@ -1235,8 +1241,21 @@ mod tests {
         assert_eq!(rows[0].offset, Some(-1));
         assert_eq!(rows[1].offset, None);
         assert_eq!(
-            commit_of(&rows[1]),
+            commit_of(&rows[0]),
             SwipeCommit::Step(HistoryDirection::Back)
+        );
+        assert_eq!(commit_of(&rows[1]), SwipeCommit::NewTabBehind);
+        let state = BrowserState::default();
+        let store = ardia_state::BrowserStore::in_memory(state.clone(), ardia_state::IdGen::new(1));
+        let host = crate::mock::MockUiHost::new(std::sync::Arc::new(store));
+        let picked = SwipeEffects {
+            commit: Some((TabId::new("t"), commit_of(&rows[1]))),
+            ..SwipeEffects::default()
+        };
+        assert!(effects_msgs(&state, host.as_ref(), &WindowId::new("w"), picked).is_empty());
+        assert_eq!(
+            host.calls(),
+            vec![crate::mock::HostCall::NewTabBehind(TabId::new("t"))]
         );
         assert!(swipe_items(&steps, HistoryDirection::Forward, true).is_empty());
     }

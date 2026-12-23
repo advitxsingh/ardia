@@ -105,6 +105,7 @@ pub enum HostCall {
     },
     BarLoad(TabId),
     Back(TabId),
+    NewTabBehind(TabId),
     Forward(TabId),
     Reload {
         tab: TabId,
@@ -1807,6 +1808,7 @@ impl UiHost for MockUiHost {
             HostCommand::SleepTabsFromMenu(tabs) => self.dispatch(Action::SleepTabs { tabs }),
             HostCommand::Navigate(window, tab, input) => self.navigate(window, tab, input),
             HostCommand::GoBack(tab) => self.record(HostCall::Back(tab)),
+            HostCommand::ShowNewTabBehind(tab) => self.record(HostCall::NewTabBehind(tab)),
             HostCommand::GoForward(tab) => self.record(HostCall::Forward(tab)),
             HostCommand::Reload(tab, ignore_cache) => self.record(HostCall::Reload {
                 tab,

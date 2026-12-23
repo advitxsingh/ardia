@@ -69,6 +69,9 @@ impl AppCoordinator {
                 self.with_engine_tab(&tab, "go forward", |engine, id| engine.go_forward(id));
             }
             HostCommand::GoToOffset(tab, offset) => self.go_to_offset_in(&tab, offset),
+            HostCommand::ShowNewTabBehind(tab) => {
+                self.show_new_tab_behind(&tab);
+            }
             HostCommand::Reload(tab, ignore_cache) => self.reload(tab, ignore_cache),
             HostCommand::StopLoading(tab) => {
                 self.bridge.lock().cancel_reload(&tab);
@@ -414,10 +417,18 @@ impl AppCoordinator {
     }
 
     fn go_back(&self, tab: TabId) {
-        if self.back_from_internal_page(&tab) || self.go_back_across_engines(&tab) {
+        if self.back_from_internal_page(&tab)
+            || self.new_tab_shown(&tab)
+            || self.go_back_across_engines(&tab)
+        {
             return;
         }
-        if self.show_new_tab_behind(&tab) {
+        let engine_can_go_back = self.store.read(|state| {
+            state
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.live.can_go_back)
+        });
+        if !engine_can_go_back && self.show_new_tab_behind(&tab) {
             return;
         }
         if self.webkit_go_back(&tab) {

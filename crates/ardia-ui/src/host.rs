@@ -161,6 +161,7 @@ pub enum HostCommand {
     GoBack(TabId),
     GoForward(TabId),
     GoToOffset(TabId, i32),
+    ShowNewTabBehind(TabId),
     Reload(TabId, bool),
     StopLoading(TabId),
     RecoverCrashedPage(TabId),

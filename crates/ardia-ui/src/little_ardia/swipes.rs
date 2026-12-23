@@ -11,7 +11,8 @@ impl LittleArdiaWindowView {
             let can_go_back = self
                 .state
                 .tab(swipe.tab.as_str())
-                .is_some_and(|tab| tab.live.can_go_back);
+                .is_some_and(|tab| tab.live.can_go_back)
+                && !self.host.new_tab_shown(&swipe.tab);
             if matches!(
                 swipe.phase,
                 crate::window::swipe_overlay::SwipePhase::Began

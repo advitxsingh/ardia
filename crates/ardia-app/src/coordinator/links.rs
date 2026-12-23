@@ -569,11 +569,7 @@ impl AppCoordinator {
         let Some(runtime) = bridge.tab_runtime.get_mut(tab) else {
             return false;
         };
-        if listed.live.can_go_back
-            || listed.url.is_empty()
-            || runtime.new_tab_shown.is_some()
-            || !runtime.back_to_new_tab
-        {
+        if listed.url.is_empty() || runtime.new_tab_shown.is_some() || !runtime.back_to_new_tab {
             return false;
         }
         runtime.new_tab_shown = Some((
