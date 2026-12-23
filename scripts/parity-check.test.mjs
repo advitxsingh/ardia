@@ -52,11 +52,25 @@ test("a phone can't share a command whose core action it only matches on and nev
   const commands = { cleanUpTabs: { iphone: "shared", android: "shared", mobileAction: "RunAutoArchive" } };
   const called = { iphone: "if case .day = interval { run(.runAutoArchive(interval: day)) }", android: "apply(TabAction.RunAutoArchive(day))" };
   assert.deepEqual(uncalledActionErrors(commands, called), []);
+  for (const android of [
+    "store.apply(\n    TabAction.RunAutoArchive(interval, tabsInUse()),\n)",
+    "apply(if (privately) TabAction.CloseAll else TabAction.RunAutoArchive)",
+    "apply(wrap(first(day()), TabAction.RunAutoArchive(day)))",
+  ]) {
+    assert.deepEqual(uncalledActionErrors(commands, { ...called, android }), [], android);
+  }
   const matched = { iphone: "case .archive(ids: _), .runAutoArchive: true\ncase let .runAutoArchive(interval, inUse): true", android: "is\n TabAction.RunAutoArchive -> true" };
   assert.deepEqual(uncalledActionErrors(commands, matched), [
     'Command "cleanUpTabs" is shared on iphone, but no iphone code calls RunAutoArchive',
     'Command "cleanUpTabs" is shared on android, but no android code calls RunAutoArchive',
   ]);
+  for (const android of [
+    "store.apply(TabAction.Other(x()))\nwhen (a) { is TabAction.RunAutoArchive -> true }",
+    "store.apply(TabAction.Other(x()))\nval next = TabAction.RunAutoArchive(day)",
+    "store.apply(when (a) { is TabAction.RunAutoArchive -> TabAction.Other })",
+  ]) {
+    assert.equal(uncalledActionErrors(commands, { ...called, android }).length, 1, android);
+  }
   assert.deepEqual(uncalledActionErrors({ cleanUpTabs: { ...commands.cleanUpTabs, iphone: "tracked:#1", android: "tracked:#1" } }, matched), []);
 });
 

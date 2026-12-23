@@ -170,7 +170,7 @@ const PHONE_ACTION_CALLS = {
   android: {
     folder: "apps/android/app/src/main",
     extension: ".kt",
-    call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
+    call: (action) => new RegExp(`\\bapply\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\)|\\()*?(?<!\\bis\\s+)\\bTabAction\\.${action}\\b`),
   },
 };
 
