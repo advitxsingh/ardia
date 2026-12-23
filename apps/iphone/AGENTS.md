@@ -130,7 +130,10 @@ Storage
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
   keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
-  again too, with Connect still on screen in case it never can be.
+  again too, with Connect still on screen in case it never can be. The same goes for the old Expo `sync.json`,
+  `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
+  launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
+  it is, and the next launch adds the old device ids unless sync was connected again before that.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
@@ -186,6 +189,9 @@ Sync
   stays unapplied. The file becomes eligible for retry when the stamp enters range or the replica reloads.
   Malformed stamps wait until reload. The clock ignores both, and compaction drops tombstones stamped beyond
   the lead. Change both sides together.
+- A session keeps the folder it opened. When a cycle can't list it, `SyncCoordinator.reopenFolder` resolves the saved
+  bookmark again and starts a new session only if that folder has the sync data. It never uses `change_folder`, which
+  is for a different folder and resets what the phone knows about it (#15347).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
   outbox item and never edits, moves or deletes.
 - Not in this pass: Google Drive transport and compaction on the phone.
@@ -279,7 +285,9 @@ Security (every external input is untrusted)
   `link-signing-key`. The old bare `key=` file is deleted on load, so links signed with it count as unsigned.
 - Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the
   iPhone is locked.
-- Site icons come from the site itself (`FaviconLoader`), never a third party. `Favicon` takes `isPrivate` with no
+- Site icons come from the site itself (`FaviconLoader`), never a third party. The one exception is Google Docs,
+  Sheets, Slides, Forms and Drawings: they share `docs.google.com`, so their icons come from Google's own image host,
+  `ssl.gstatic.com`, without cookies (`shared_hosts.rs` in `ardia-browsing-core`). `Favicon` takes `isPrivate` with no
   default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. The core sends
   `IconsUnlisted` after every history delete, and both phones then drop the stored icons `History.listed_icons` no
   longer lists. It must list every row that draws a `Favicon`, so add new kinds of rows there. Icons and
@@ -292,8 +300,10 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
-- Copied and shared page links lose their trackers through `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the
-  desktop's rule). `LinkPasteboard` takes only a `CleanLink`. Files and links that aren't http or https stay as they are.
+- Copied and shared page links, and links dragged out of Tabs, the library and search, lose their trackers through
+  `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
+  `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)
+  stay as they are.
 
 ## Release
 

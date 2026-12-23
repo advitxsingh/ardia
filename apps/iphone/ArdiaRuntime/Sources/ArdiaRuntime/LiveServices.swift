@@ -210,7 +210,8 @@ public final class LiveServices {
     unlistedIconsWatch = Task { [runtime, sync] in
       for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
         await FaviconLoader.shared.dropUnlisted {
-          try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: []).sites
+          let listed = try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: [])
+          return listed.map { (sites: $0.sites, icons: $0.icons) }
         }
       }
     }
