@@ -1786,11 +1786,13 @@ fn site_moves_a_tab_closed_during_its_move_leaves_no_pages_behind() {
 #[test]
 fn site_moves_a_link_to_a_webkit_site_keeps_the_pages_an_earlier_move_left() {
     let (_offered, lab) = webkit_lab(json!({}));
+    let time = lab.hold_time();
     let tab = after_two_pages(&lab);
     open_in_webkit(&lab, &tab);
     assert!(back(&lab, &tab));
     let read = format!("{}/", lab.origin("read"));
     lab.app.set_website_engine(&read, Some(PageEngine::Webkit));
+    time.advance(&lab, SITE_MOVE_SPACING);
     visit(&lab, &tab, &read);
     settle_a_while(&lab);
     assert_eq!(engine_of(&lab, &tab), PageEngine::Webkit);
@@ -1801,4 +1803,23 @@ fn site_moves_a_link_to_a_webkit_site_keeps_the_pages_an_earlier_move_left() {
             (url.to_owned(), PageEngine::Chromium, shows_back)
         );
     }
+}
+
+#[test]
+fn site_moves_back_goes_off_at_once_when_the_last_page_opens_in_webkit() {
+    let (_offered, lab) = webkit_lab(json!({ "offerWebKitForProtectedVideo": true }));
+    let tab = lab.open(LIST);
+    visit(&lab, &tab, WATCH);
+    refuse_video(&lab, &tab);
+    lab.app.answer_engine_offer(&tab, true, false);
+    settle_a_while(&lab);
+    assert_eq!(
+        heading_for(&lab, &tab),
+        (WATCH.into(), PageEngine::Webkit, true)
+    );
+    assert!(back(&lab, &tab));
+    assert_eq!(
+        heading_for(&lab, &tab),
+        (LIST.into(), PageEngine::Webkit, false)
+    );
 }
