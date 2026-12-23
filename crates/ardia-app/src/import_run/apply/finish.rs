@@ -119,6 +119,11 @@ impl AppCoordinator {
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
+                let _held = if ready {
+                    coordinator.hold_for_import(&job.profile).await
+                } else {
+                    None
+                };
                 let writes = if ready {
                     ardia_telemetry::counts::counting_under(consent.clone(), || {
                         (job.work)(&coordinator)
@@ -146,6 +151,41 @@ impl AppCoordinator {
                 coordinator.finish_import(run, &cancel, tallies, listing, adoption, consent);
             }
         });
+    }
+
+    async fn hold_for_import(&self, profile: &ProfileId) -> Option<ImportHold> {
+        let engine = self.engine()?;
+        let engine_profile = self.engine_profile(profile)?;
+        let reservation = self
+            .reserve_hidden(
+                engine_profile,
+                crate::hidden_windows::Purpose::Import,
+                ardia_engine::Rect::new(0.0, 0.0, 400.0, 300.0),
+                self.clock_now() + HOLD_WAIT,
+                || Ok(()),
+            )
+            .await
+            .inspect_err(|problem| log::warn!("the import couldn't hold {profile}: {problem}"))
+            .ok()?;
+        let window = reservation.window;
+        let hold = ImportHold {
+            coordinator: self.weak(),
+            reservation: Some(reservation),
+        };
+        let tab = engine
+            .open_tab(
+                window,
+                ardia_engine::OpenTab {
+                    url: "about:blank".into(),
+                    profile: engine_profile,
+                    foreground: false,
+                    container: None,
+                },
+            )
+            .inspect_err(|problem| log::warn!("the import couldn't hold {profile}: {problem}"))
+            .ok()?;
+        self.hidden_tab_added(window, tab);
+        Some(hold)
     }
 
     fn import_target_ready(&self, profile: &ProfileId, bookmarks: bool) -> Option<bool> {
@@ -198,6 +238,26 @@ impl AppCoordinator {
             .is_some_and(|progress| progress.run == run)
         {
             bridge.import_cancel = None;
+        }
+    }
+}
+
+const HOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+struct ImportHold {
+    coordinator: std::sync::Weak<AppCoordinator>,
+    reservation: Option<crate::hidden_windows::HiddenReservation>,
+}
+
+impl Drop for ImportHold {
+    fn drop(&mut self) {
+        let Some(reservation) = self.reservation.take() else {
+            return;
+        };
+        let window = reservation.window;
+        drop(reservation);
+        if let Some(coordinator) = self.coordinator.upgrade() {
+            coordinator.close_hidden(window);
         }
     }
 }

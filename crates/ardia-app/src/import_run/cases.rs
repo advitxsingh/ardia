@@ -172,6 +172,63 @@ fn cancelling_stops_the_passwords_still_to_save() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
+fn drop_unless_a_tab_holds_it(engine: &ardia_engine::MockBrowserEngine, dir: &str) {
+    use ardia_engine::BrowserEngine as _;
+    let held = engine.live_tabs().into_iter().any(|tab| {
+        engine
+            .tab_info(tab)
+            .ok()
+            .and_then(|info| info.profile)
+            .and_then(|profile| engine.profile_info(profile).ok())
+            .is_some_and(|profile| profile.path == dir)
+    });
+    if held {
+        return;
+    }
+    let folder = std::path::Path::new(dir).file_name().unwrap();
+    let profile =
+        futures::executor::block_on(engine.load_profile(&folder.to_string_lossy())).unwrap();
+    engine.release_profile(profile).unwrap();
+}
+
+#[test]
+fn a_second_profile_saves_every_password_while_no_window_shows_it() {
+    let (app, engine) = coordinator_and_engine(|_| {});
+    let chromium = Arc::downgrade(&engine);
+    engine.set_service_handler("ac_passwords_add", move |dir, _| {
+        let engine = chromium.upgrade().expect("the engine outlives its calls");
+        if !engine.profile_loaded_at(dir) {
+            return Ok(json!({ "error": "profile not loaded" }));
+        }
+        drop_unless_a_tab_holds_it(&engine, dir);
+        Ok(json!({ "ok": true }))
+    });
+    let second = ReadProfile {
+        name: "Second".into(),
+        passwords: Some(Ok((0..5)
+            .map(|n| Credential {
+                url: format!("https://site{n}.example/"),
+                username: "alex".into(),
+                password: zeroize::Zeroizing::new("pw".into()),
+                realm: None,
+            })
+            .collect())),
+        ..ReadProfile::default()
+    };
+    apply(
+        &app,
+        chrome(&["passwords"]),
+        vec![ReadProfile::default(), second],
+    );
+    let passwords = stage(&app, "passwords");
+    assert_eq!((passwords.done, passwords.state), (5, StageState::Done));
+    settle(&app);
+    assert!(
+        engine.live_tabs().is_empty(),
+        "the import lets the profile go once it has finished"
+    );
+}
+
 #[test]
 fn firefox_passwords_are_saved_under_the_page_that_kept_them() {
     let origins = Arc::new(parking_lot::Mutex::new(Vec::new()));
