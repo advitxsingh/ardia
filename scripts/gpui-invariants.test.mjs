@@ -711,6 +711,39 @@ test("every macOS glass view is built with adaptive appearance off", () => {
   assert.match(read("scripts/lint-patterns.sh"), /^gpui_rules='[^'\n]*\bglass-view-outside-constructor\b/m);
 });
 
+test("an open popover and a drawn frame reuse what macOS said about the screens until it says they changed (#15267)", () => {
+  const gpui = "third_party/gpui";
+  const popovers = "crates/ardia-app/swift/popovers/Popovers.swift";
+  const code = (path) => path.endsWith(".rs") ? maskLiterals(production(read(path))) : withoutComments(read(path));
+  const sources = ["crates", gpui].flatMap((dir) => files(dir, (path) => /\.(?:rs|swift|mm|m)$/.test(path) && !/(?:^|\/)[^/]*tests?\.rs$/.test(path)));
+  assert.deepEqual(sources.filter((path) => /\bvisibleFrame\b/.test(code(path))), [
+    "crates/ardia-app/src/acted_full_screen/macos.rs",
+    "crates/ardia-app/src/host_window/macos.rs",
+    "crates/ardia-app/src/window_frames/macos/placement.rs",
+    "crates/ardia-app/src/window_frames/macos/utility.rs",
+    popovers,
+    "crates/ardia-engine/src/macos/bridge.mm",
+    "crates/ardia-engine/src/macos/pip/ArdiaPiPController+Swipe.mm",
+    "crates/ardia-engine/src/macos/pip/ArdiaPiPController.mm",
+    "crates/ardia-engine/src/macos/pip/ArdiaPiPZoom.mm",
+    "crates/ardia-webkit/src/dropdown/macos.rs",
+    `${gpui}/gpui_macos/src/display.rs`,
+    `${gpui}/gpui_macos/src/fast/anchored_popup.rs`,
+    `${gpui}/gpui_macos/src/window.rs`,
+  ], "visibleFrame can wait on macOS for seconds: keep the answer until the screens change, then list the file here");
+  const host = code(popovers);
+  assert.equal(host.match(/\.visibleFrame\b/g).length, 1);
+  assert.match(block(host, /private func freeArea\(of screen: NSScreen\) -> NSRect \{([\s\S]*?)\n  \}/, "the free area keeper"), /keptFreeArea\.screen == frame \{ return keptFreeArea\.area \}\s*let area = screen\.visibleFrame\s*keptFreeArea = \(frame, area\)/);
+  assert.match(block(host, /\n  func finish\(\) \{([\s\S]*?)\n  \}/, "finish"), /keptFreeArea = nil/);
+  assert.match(host, /didChangeScreenParametersNotification, object: nil, queue: \.main\s*\) \{ \[weak self\] _ in\s*self\?\.keptFreeArea = nil\s*self\?\.reposition\(\)/);
+  const fn = (path, name) => rustFns(code(`${gpui}/${path}`)).find((fn) => fn.name === name)?.body ?? "";
+  assert.match(fn("gpui/src/window.rs", "display"), /cx\.platform\.known_display\(self\.display_id\?\)/);
+  assert.match(fn("gpui_macos/src/platform.rs", "known_display"), /MacDisplay::known\(id\)/);
+  assert.match(fn("gpui_macos/src/display.rs", "known"), /let generation = crate::window::display_generation\(\);[\s\S]*\*listed_at == generation \{\s*search\(listed\)[\s\S]*kept\.or_else\(\|\| \{[\s\S]*Self::all\(\)[\s\S]*LISTED_DISPLAYS\.set\(\(generation, listed\)\);/);
+  assert.match(fn("gpui/src/app.rs", "find_display"), /\{\s*self\.displays\(\)\s*\.iter\(\)/, "placing a window asks macOS");
+  assert.match(fn("gpui_macos/src/display.rs", "find_by_id"), /\{\s*Self::all\(\)\.find\(/, "placing a window asks macOS");
+});
+
 function rawEngineGlass(code) {
   let rest = code;
   for (const helper of code.matchAll(/\bNewGlassView\s*\([^)]*\)\s*\{/g)) {
