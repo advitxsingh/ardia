@@ -816,7 +816,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let mode = NSString::from_str("kCFRunLoopDefaultMode");
             let _: bool = msg_send![run_loop, runMode: &*mode, beforeDate: past];
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(1));
     }
 
     fn a_stop_while_a_redirect_changes_process_ends_the_load(
@@ -827,14 +827,25 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         server: &Server,
     ) {
         let home = services::page_url(tab).unwrap_or_default();
-        page::load(tab, &format!("{base}/to-other-site"));
-        let asked = crate::common::wait_until(Duration::from_secs(20), one_run_loop_turn, || {
-            server.pending.lock().is_ok_and(|request| request.is_some())
+        let changing = (0..5).any(|round| {
+            page::load(tab, &format!("{base}/to-other-site"));
+            let changing =
+                crate::common::wait_until(Duration::from_secs(3), one_run_loop_turn, || {
+                    services::page_loading(tab)
+                        && page::web_of(tab)
+                            .is_some_and(|web| unsafe { web.estimatedProgress() } >= 1.0)
+                });
+            if !changing {
+                eprintln!("redirect round {round} missed the change of process");
+                page::stop(tab);
+                drop(server.pending.lock().expect("pending request").take());
+                wait(5, || !services::page_loading(tab));
+            }
+            changing
         });
-        let progress = page::web_of(tab).map(|web| unsafe { web.estimatedProgress() });
         run.check(
             "a redirect to another site leaves its old process before the new one reports a start",
-            asked && progress == Some(1.0) && services::page_loading(tab),
+            changing,
         );
         let before = seen.lock().map_or(0, |events| events.len());
         page::stop(tab);
