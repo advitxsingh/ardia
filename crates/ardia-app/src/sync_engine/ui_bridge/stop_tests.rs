@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_state::IdGen;
+use ardia_sync::phrase_entropy;
 use ardia_sync::store::RealFs;
 use ardia_sync::store::migrate::current_doc;
 use ardia_ui::UiHost;
@@ -74,11 +75,12 @@ fn set_up(dir: &Path, folder: &Path) -> String {
     words.join(" ")
 }
 
-fn as_an_old_document(from: &Path, to: &Path) {
+fn write_old_document(from: &Path, to: &Path, words: &str) {
     let doc = current_doc(&RealFs, from).unwrap().unwrap();
+    let key = to.join(format!("sync-key-{}", doc.device_id.as_deref().unwrap()));
+    let entropy = phrase_entropy(words).unwrap();
+    std::fs::write(key, &entropy[..]).unwrap();
     std::fs::write(to.join("sync.json"), doc.to_value().to_string()).unwrap();
-    let key = format!("sync-key-{}", doc.device_id.as_deref().unwrap());
-    std::fs::copy(from.join(&key), to.join(&key)).unwrap();
 }
 
 fn assert_off(app: &AppCoordinator, folder: &Path, case: &str) {
@@ -97,7 +99,7 @@ fn click_during_a_deletion(old_document: bool) {
         let words = set_up(first.path(), folder.path());
         assert_eq!(setups(folder.path()).len(), 1, "{case}");
         let dir = if old_document {
-            as_an_old_document(first.path(), second.path());
+            write_old_document(first.path(), second.path(), &words);
             second.path()
         } else {
             first.path()
