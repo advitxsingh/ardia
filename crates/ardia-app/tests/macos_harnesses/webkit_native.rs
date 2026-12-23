@@ -972,18 +972,6 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             "Back right after an early Stop goes back",
             commits_after_early_stop("/strict", &|| page::go_back(&tab)),
         );
-        page::load(&tab, &format!("{base}/theme"));
-        let visited = wait(10, || settled_on("/theme"));
-        page::close(&tab);
-        page::flush_history();
-        let reopened = page::open(spec(&tab, format!("{base}/theme"), &seen)).is_some();
-        let restored = page::web_of(&tab).is_some_and(|web| unsafe { web.canGoBack() });
-        let loading = services::page_loading(&tab);
-        page::stop(&tab);
-        run.check(
-            "Stop before the start ends a restored tab's load",
-            visited && reopened && restored && loading && wait(5, || !services::page_loading(&tab)),
-        );
         page::close(&tab);
 
         let fresh = TabId::new("native-early-stop-new");

@@ -146,7 +146,6 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
 
 pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().own_navigations.borrow_mut().restoring();
-    delegate.ivars().early_stop.borrow_mut().restoring();
 }
 
 const PROGRESS_BEFORE_START: f64 = 0.1;

@@ -180,14 +180,8 @@ impl<T> OwnNavigations<T> {
 }
 
 #[derive(Debug)]
-enum Unstarted<T> {
-    Sent(T),
-    Restored,
-}
-
-#[derive(Debug)]
 pub struct EarlyStop<T> {
-    load: Option<Unstarted<T>>,
+    load: Option<T>,
     held: bool,
 }
 
@@ -202,15 +196,7 @@ impl<T> Default for EarlyStop<T> {
 
 impl<T> EarlyStop<T> {
     pub fn sent(&mut self, navigation: T) {
-        self.wait_for(Unstarted::Sent(navigation));
-    }
-
-    pub fn restoring(&mut self) {
-        self.wait_for(Unstarted::Restored);
-    }
-
-    fn wait_for(&mut self, load: Unstarted<T>) {
-        self.load = Some(load);
+        self.load = Some(navigation);
         self.held = false;
     }
 
@@ -223,11 +209,7 @@ impl<T> EarlyStop<T> {
     }
 
     pub fn started(&mut self, by_page: bool, ours: impl Fn(&T) -> bool) -> bool {
-        let awaited = match &self.load {
-            Some(Unstarted::Sent(navigation)) => ours(navigation),
-            Some(Unstarted::Restored) => true,
-            None => false,
-        };
+        let awaited = self.load.as_ref().is_some_and(ours);
         if !awaited && !by_page {
             return false;
         }

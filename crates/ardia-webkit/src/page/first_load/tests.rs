@@ -1188,11 +1188,6 @@ impl Loads {
         self.early.sent(id);
     }
 
-    fn restore(&mut self) {
-        self.own.restoring();
-        self.early.restoring();
-    }
-
     fn start(&mut self, id: usize) -> bool {
         let by_page = self.own.started_by_page(|sent| *sent == id);
         self.early.started(by_page, |sent| *sent == id)
@@ -1257,18 +1252,13 @@ fn a_stop_goes_out_at_once_when_the_load_ended_without_starting() {
 }
 
 #[test]
-fn a_restored_load_takes_the_held_stop_with_its_first_start() {
-    let mut loads = Loads::default();
-    loads.restore();
-    assert!(loads.early.hold(true));
-    assert!(loads.start(PAGE));
-    assert!(!loads.start(PAGE));
+fn a_stop_with_no_load_of_ours_waiting_goes_out_at_once() {
+    assert!(!Loads::default().early.hold(true));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Moment {
     Send,
-    Restore,
     OldestStarts,
     NewestStarts,
     PageStarts,
@@ -1282,7 +1272,6 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
     const LENGTH: u32 = 6;
     let moments = [
         Send,
-        Restore,
         OldestStarts,
         NewestStarts,
         PageStarts,
@@ -1300,7 +1289,7 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
             rest /= moments.len();
             let since_send = log
                 .iter()
-                .rposition(|past| matches!(past, Send | Restore))
+                .rposition(|past| *past == Send)
                 .map(|sent| &log[sent + 1..]);
             let waiting = since_send.is_some_and(|since| {
                 !since
@@ -1313,22 +1302,16 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
                     loads.send(id);
                     unstarted.push(id);
                 }
-                Restore if log.is_empty() => {
-                    loads.restore();
-                    unstarted.push(PAGE);
-                }
                 OldestStarts if unstarted.len() > 1 => {
                     assert!(!loads.start(unstarted.remove(0)), "{log:?} {moment:?}");
                 }
                 NewestStarts if !unstarted.is_empty() => {
-                    let newest = unstarted.pop().unwrap_or(PAGE);
+                    let newest = unstarted.pop().expect("an unstarted load");
                     let was_newest = since_send.is_some_and(|since| !since.contains(&NewestStarts));
                     let passed = loads.start(newest);
                     assert_eq!(passed, stopped && was_newest, "{log:?} {moment:?}");
                 }
-                PageStarts if !unstarted.contains(&PAGE) => {
-                    assert!(!loads.start(PAGE), "{log:?} {moment:?}");
-                }
+                PageStarts => assert!(!loads.start(PAGE), "{log:?} {moment:?}"),
                 Stop => assert_eq!(loads.early.hold(true), waiting, "{log:?} {moment:?}"),
                 StopAfterItEnded => assert!(!loads.early.hold(false), "{log:?} {moment:?}"),
                 _ => continue 'orders,
@@ -1337,5 +1320,5 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
         }
         explored += 1;
     }
-    assert!(explored > 10_000, "{explored}");
+    assert_eq!(explored, 8_420);
 }
