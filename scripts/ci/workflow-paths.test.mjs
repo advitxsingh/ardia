@@ -496,9 +496,24 @@ test("GPUI bundles can reuse native main artifacts and still save their own PR c
   assert.equal(xcode_prefix, "27A9275-");
   assert.equal(previous_base, "gpui-bundle-macos-v2-27A9275-rust-1.100.0");
   assert.equal(action.outputs.cache_suffix.value, "${{ steps.key.outputs.suffix }}");
-  assert.equal(macos.steps.some((item) => ["bundle-probe", "isolate-native", "bundle-cache", "warm-bundle"].includes(item.id)), false);
-  assert.equal(macos.steps.filter((item) => item.uses === save.uses).length, 1);
+  const bundleDay = macos.steps.find((item) => item.id === "bundle-day");
+  const bundleProbe = macos.steps.find((item) => item.id === "bundle-probe");
+  const isolateNative = macos.steps.find((item) => item.id === "isolate-native");
+  const bundleCache = macos.steps.find((item) => item.id === "bundle-cache");
+  const warmBundle = macos.steps.find((item) => item.id === "warm-bundle");
+  const warmSave = macos.steps.at(-1);
+  assert.ok(bundleDay && bundleProbe && isolateNative && bundleCache && warmBundle, "macos job defines daily bundle cache warming steps");
+  assert.equal(bundleProbe.with["lookup-only"], true);
+  assert.equal(bundleProbe.with.key, "gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-${{ steps.bundle-day.outputs.day }}");
+  assert.equal(bundleCache.with.key, bundleProbe.with.key);
+  assert.equal(macos.steps.filter((item) => item.uses === save.uses).length, 2);
+  assert.equal(warmSave.uses, save.uses);
+  assert.equal(warmSave.with.key_prefix, "gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}");
+  assert.equal(warmSave.with.main_scope, "main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-${{ steps.bundle-day.outputs.day }}");
+  assert.equal(warmSave.with.crates, "ardia-app");
   const prune = 'python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"';
+  assert.ok(warmBundle.run.includes("cargo build --locked -p ardia-app --bin ardia --features bin --message-format=json-render-diagnostics"), "warm-bundle builds the ardia binary with the bin feature");
+  assert.ok(warmBundle.run.includes(prune), "warm-bundle prunes the warmed bundle cache");
   const build = bundle.steps.find((step) => step.env?.GPUI_BUNDLE_MESSAGES);
   assert.equal(build.env.GPUI_BUNDLE_MESSAGES, "${{ steps.env.outputs.save == 'true' && format('{0}/bundle.jsonl', runner.temp) || '' }}");
   assert.match(build.run, /gpui-checks\.sh bundle/);
@@ -575,7 +590,7 @@ test("gpui.yml uploads a dmg of the selected macOS bundle and GPUI crates requir
   const bundle = text.match(/^  bundle:\n((?: {4}[^\n]*\n|\n)+)/m)?.[1];
   assert.ok(bundle, "gpui.yml has a bundle job");
   assert.match(bundle, /mv "\$RUNNER_TEMP\/gpui-app\/Ardia\.app" "\$stage\/"\n +readme="\$stage\/README.txt"/);
-  assert.match(bundle, /hdiutil create -quiet -volname "\$volume" -srcfolder "\$stage\/Ardia\.app" -srcfolder "\$readme" -ov -format ULFO "\$DMG" && break/);
+  assert.match(bundle, /hdiutil create -quiet -volname "\$volume" -srcfolder "\$stage\/Ardia\.app" -srcfolder "\$readme" -ov -format UDZO -imagekey zlib-level=1 "\$DMG" && break/);
   assert.match(bundle, /hdiutil attach -quiet -readonly -nobrowse -noverify -mountpoint "\$mount" "\$DMG"/);
   assert.match(bundle, /trap 'rc=\$\?; if \[ -n "\$mount" \]; then hdiutil detach -quiet "\$mount" 2>\/dev\/null \|\| true; fi; printf "%s\\n" "\$rc" > "\$status\.part" && mv "\$status\.part" "\$status"' EXIT/);
   assert.match(bundle, /cmp "\$readme" "\$mount\/README.txt"/);
@@ -3253,7 +3268,8 @@ test("rust-cache-save skips Windows-only target prune walk on macOS and overlaps
   assert.ok(existsSync(join(macDir, "target/debug/.fingerprint/pkg/invoked.timestamp")));
   assert.ok(existsSync(join(macDir, "target/debug/keep.pdb")));
   assert.match(prune.run, /-name deps -o -name \.fingerprint -o -name build/);
-  assert.match(prune.run, /find target\/debug\/build -maxdepth 4 /);
+  assert.doesNotMatch(prune.run, /find target\/debug\/build/);
+  assert.match(prune.run, /target\/debug\/build\/\*\/out\/\*\.dSYM target\/debug\/build\/\*\/\*\/out\/\*\.dSYM/);
   assert.equal(readFileSync(join(macDir, "target/gpui-metal-inputs.sha256"), "utf8"), "metal-ok");
   assert.equal(readFileSync(join(macDir, "target/gpui-source-times.json"), "utf8"), "times-ok");
 
@@ -5132,8 +5148,8 @@ test("ios-release exports the signed IPA on 6-vCPU Blacksmith, uploads on free m
 
   assert.equal(upload["runs-on"], "macos-26");
   assert.equal(upload.needs, "release");
-  const ownerGate = release.if.split(" && ").slice(0, 2).join(" && ");
-  assert.equal(upload.if, `${ownerGate} && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}`);
+  const releaserGate = release.if.split(" && ").slice(0, 2).join(" && ");
+  assert.equal(upload.if, `${releaserGate} && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}`);
   assert.equal(upload.env, undefined);
   const download = upload.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"));
   assert.equal(download.with.name, "ios-release-ipa");
@@ -5143,7 +5159,7 @@ test("ios-release exports the signed IPA on 6-vCPU Blacksmith, uploads on free m
   assert.match(send.run, /xcrun altool --upload-app/);
 
   assert.deepEqual(waitUpload.needs, ["release", "upload"]);
-  assert.equal(waitUpload.if, `${ownerGate} && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}`);
+  assert.equal(waitUpload.if, `${releaserGate} && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}`);
 
   const dir = mkdtempSync(join(tmpdir(), "ios-upload-step-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -6134,15 +6150,27 @@ test("a change to any workflow runs the GPUI planner tests", () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("every release workflow gates every entry, secret and write job to .github/OWNER.td", () => {
-  const owners = repoFile(".github/OWNER.td")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#"));
+test("every release workflow gates every entry, secret and write job to its allowlist file", () => {
+  const readLogins = (file) =>
+    repoFile(file)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+  const owners = readLogins(".github/OWNER.td");
+  const mobileReleasers = readLogins(".github/MOBILE_RELEASERS.td");
   assert.ok(owners.length > 0, ".github/OWNER.td must list at least one owner");
-  const gate = ["github.actor", "github.triggering_actor"].map((field) => `contains(fromJSON('${JSON.stringify(owners)}'), ${field})`).join(" && ");
+  assert.ok(mobileReleasers.length > 0, ".github/MOBILE_RELEASERS.td must list at least one releaser");
+  for (const owner of owners) {
+    assert.ok(mobileReleasers.includes(owner), `.github/MOBILE_RELEASERS.td must include owner ${owner}`);
+  }
+  const gates = [
+    ["release.yml", ".github/OWNER.td", owners],
+    ["ios-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
+    ["android-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
+    ["mobile-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
+  ];
   const secret = /secrets\s*(?:\.\s*(?!GITHUB_TOKEN\b)[\w*]|\[\s*(?!'GITHUB_TOKEN'\s*\])|\))/i;
-  const isGated = (condition) => {
+  const isGated = (condition, gate) => {
     const body = String(condition ?? "").replace(/^\$\{\{\s*([^]*?)\s*\}\}$/, "$1");
     if (/\$\{\{|\}\}/.test(body) || (body !== gate && !body.startsWith(`${gate} && `))) return false;
     let rest = body.replace(/'[^']*'/g, "''");
@@ -6151,7 +6179,8 @@ test("every release workflow gates every entry, secret and write job to .github/
   };
   const dependents = new Set();
   const ungated = [];
-  for (const name of ["release.yml", "ios-release.yml", "android-release.yml", "mobile-release.yml"]) {
+  for (const [name, listFile, expected] of gates) {
+    const gate = ["github.actor", "github.triggering_actor"].map((field) => `contains(fromJSON('${JSON.stringify(expected)}'), ${field})`).join(" && ");
     const doc = YAML.parse(workflow(name), { merge: true });
     const jobs = Object.entries(doc.jobs ?? {});
     assert.ok(jobs.length > 0, `${name} has no jobs`);
@@ -6160,9 +6189,9 @@ test("every release workflow gates every entry, secret and write job to .github/
       const writes = JSON.stringify(job.permissions ?? doc.permissions ?? "write-all").includes("write");
       if (!entry && !writes && !("secrets" in job) && !secret.test(JSON.stringify([doc.env, job]))) continue;
       if (!entry) dependents.add(`${name} ${jobId}`);
-      if (!isGated(job.if)) ungated.push(`${name} ${jobId}`);
+      if (!isGated(job.if, gate)) ungated.push(`${name} ${jobId} (${listFile})`);
     }
   }
-  assert.deepEqual(ungated, [], `these jobs must start their if with the .github/OWNER.td gate, with no top-level || after it: ${ungated.join(", ")}`);
+  assert.deepEqual(ungated, [], `these jobs must start their if with their allowlist's gate, with no top-level || after it: ${ungated.join(", ")}`);
   for (const id of ["release.yml sign-package", "release.yml arch", "release.yml iphone", "ios-release.yml upload"]) assert.ok(dependents.has(id), `${id} must count as a secret or write job`);
 });

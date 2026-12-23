@@ -44,6 +44,7 @@ pub mod retiring_page;
 pub(crate) mod root_wake;
 pub mod saved_frame;
 pub mod sidebar_peek;
+pub mod sidebar_press_away;
 pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
