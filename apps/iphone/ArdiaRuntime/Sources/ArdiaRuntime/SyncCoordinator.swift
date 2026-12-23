@@ -43,6 +43,8 @@ public final class SyncCoordinator {
   @ObservationIgnored let defaultDeviceName: String
   @ObservationIgnored var session: SyncClient?
   @ObservationIgnored private var folder: CoordinatedSyncFolder?
+  @ObservationIgnored private var folderUnavailable = false
+  @ObservationIgnored private var replacedSession: SyncClient?
   @ObservationIgnored private var pairingUnread = false
   @ObservationIgnored private var pendingEntropy: Data?
   @ObservationIgnored private var cycleTask: Task<Void, Never>?
@@ -323,6 +325,10 @@ public final class SyncCoordinator {
       health = .offline
       return
     }
+    if let replaced = replacedSession {
+      replacedSession = nil
+      try? await replaced.retire()
+    }
     let folder = CoordinatedSyncFolder(root: folderURL, subfolder: pairing.folderSubfolder)
     let store = ProtectedLocalStore(directory: paths.sync)
     do {
@@ -429,11 +435,36 @@ public final class SyncCoordinator {
     cycleTask = task
     await task.value
     cycleTask = nil
+    if folderUnavailable, deadline == nil { await reopenFolder() }
     return lastCycleSucceeded
+  }
+
+  private func canReopenFolder(of current: SyncClient) -> Bool {
+    session === current && cycleTask == nil && starting == nil && !isConnecting && !isStopping
+  }
+
+  private func reopenFolder() async {
+    guard let session, canReopenFolder(of: session), let folder, let pairing,
+      let secret = try? secrets.startSecret(deviceId: pairing.deviceId),
+      await Self.check(secret: secret, folder: folder) == .unavailable,
+      canReopenFolder(of: session)
+    else { return }
+    guard let url = resolveFolder(pairing) else {
+      health = .folderProblem
+      return
+    }
+    let reopened = CoordinatedSyncFolder(root: url, subfolder: pairing.folderSubfolder)
+    guard await Self.check(secret: secret, folder: reopened) == .matches, canReopenFolder(of: session) else { return }
+    Self.log.info("sync.folder.reopened")
+    replacedSession = session
+    self.session = nil
+    use(nil)
+    await start()
   }
 
   private func runCycle(deadline: Duration?) async {
     lastCycleSucceeded = false
+    folderUnavailable = false
     guard let session, let client = runtime.client else { return }
     isCycling = true
     defer { isCycling = false }
@@ -456,7 +487,9 @@ public final class SyncCoordinator {
         health = .ok(syncedAtMs: lastSyncedAtMs)
         lastCycleSucceeded = true
       case .missing: health = .chainMissing
-      case .unavailable: health = .offline
+      case .unavailable:
+        health = .offline
+        folderUnavailable = true
       }
       if legacySettled {
         let notices = await open(received: cycle.received, session: session, client: client)
@@ -801,7 +834,12 @@ public final class SyncCoordinator {
 
   @concurrent
   nonisolated static func check(secret: Data, folder url: URL) async -> FolderCheck {
-    syncCheckFolder(secret: secret, folder: CoordinatedSyncFolder(root: url))
+    await check(secret: secret, folder: CoordinatedSyncFolder(root: url))
+  }
+
+  @concurrent
+  nonisolated static func check(secret: Data, folder: CoordinatedSyncFolder) async -> FolderCheck {
+    syncCheckFolder(secret: secret, folder: folder)
   }
 
   private func reconnect(to url: URL, bookmark: Data, pairing: SyncPairing, secret: Data) async -> Bool {
@@ -878,7 +916,9 @@ public final class SyncCoordinator {
     cancelCycle()
     foregroundTimer?.cancel()
     var landed = false
-    if let session, let client = runtime.client {
+    let running = session ?? replacedSession
+    replacedSession = nil
+    if let session = running, let client = runtime.client {
       if await legacyInboxAllowsSync() {
         let local = await LocalBrowsingBuilder.build(client: client, deviceName: deviceName, fetchedDue: [])
         landed = (try? await session.stop(local)) == true

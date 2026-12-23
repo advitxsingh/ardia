@@ -425,6 +425,58 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  func syncing(_ scratch: Scratch) async throws -> (CoreRuntime, SyncCoordinator) {
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let chain = scratch.root.appending(path: "Ardia Sync/zseyjilvl6xq2alynk5nzp5suy", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: chain, withIntermediateDirectories: true)
+    try syncPrepareFresh(store: ProtectedLocalStore(directory: scratch.paths.sync), deviceId: device, ghosts: [])
+    try items.write(try derived(entropy), to: material)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    guard case .ok = sync.health else {
+      Issue.record("sync didn't start: \(sync.health)")
+      return (runtime, sync)
+    }
+    return (runtime, sync)
+  }
+
+  @Test("Sync follows its folder when it moves while Ardia is open", .timeLimit(.minutes(1)))
+  func folderMovesWhileSyncing() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync) = try await syncing(scratch)
+    let moved = scratch.root.appending(path: "Moved Sync", directoryHint: .isDirectory)
+    try FileManager.default.moveItem(at: scratch.root.appending(path: "Ardia Sync"), to: moved)
+    #expect(await sync.cycleNow())
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.session?.deviceId == device)
+    guard case .ok = sync.health else {
+      Issue.record("sync stayed at \(sync.health)")
+      return
+    }
+    #expect(await sync.stop())
+    #expect(items[material] == nil)
+    await runtime.close()
+  }
+
+  @Test("A sync folder that is gone is reported as missing, and sync resumes when it is back", .timeLimit(.minutes(1)))
+  func folderGoneWhileSyncing() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync) = try await syncing(scratch)
+    let folder = scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)
+    let copy = scratch.root.appending(path: "Copy", directoryHint: .isDirectory)
+    try FileManager.default.copyItem(at: folder, to: copy)
+    try FileManager.default.removeItem(at: folder)
+    #expect(await sync.cycleNow() == false)
+    #expect(sync.health == .folderProblem)
+    #expect(sync.session != nil)
+    try FileManager.default.moveItem(at: copy, to: folder)
+    #expect(await sync.cycleNow())
+    await runtime.close()
+  }
+
   @Test("Connecting with a new code replaces a start that already read the old key", .timeLimit(.minutes(1)))
   func newCodeDuringStart() async throws {
     let scratch = try Scratch()
