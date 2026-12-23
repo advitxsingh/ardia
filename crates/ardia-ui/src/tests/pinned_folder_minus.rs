@@ -121,7 +121,7 @@ fn the_minus_unloads_and_folds_a_folder_whose_tabs_are_off_screen(cx: &mut TestA
     f.press_minus(cx);
     assert_eq!(
         f.take_sleeps_from_menu(),
-        [f.members.clone()],
+        std::slice::from_ref(&f.members),
         "one press is one ask that tells which tabs stayed awake"
     );
     assert!(f.open_members().is_empty());

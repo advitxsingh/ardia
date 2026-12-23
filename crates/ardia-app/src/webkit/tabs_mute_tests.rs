@@ -198,7 +198,6 @@ fn closed_tabs_are_pruned_from_webkit_side_maps() {
 
 #[test]
 fn a_webkit_tab_kept_awake_shares_the_toast_of_the_press_that_asked() {
-    use ardia_ui::{HostCommand, UiHost};
     let world = World::new(2);
     for tab in &world.hidden {
         world.app.dispatch_quietly(Action::UpdatePage {
@@ -209,9 +208,13 @@ fn a_webkit_tab_kept_awake_shares_the_toast_of_the_press_that_asked() {
             },
         });
     }
-    world
-        .app
-        .send(HostCommand::SleepTabsFromMenu(world.hidden.clone()));
+    let now = ardia_state::store::now_ms();
+    let mut bridge = world.app.bridge.lock();
+    bridge.lifecycle.menu_sleeps.note(&world.hidden, now, None);
+    drop(bridge);
+    world.app.dispatch_quietly(Action::SleepTabs {
+        tabs: world.hidden.clone(),
+    });
     let state = world.app.store().snapshot();
     let webkit = state.tab(world.hidden[0].as_str()).expect("the tab");
     assert!(webkit.page.is_asleep(), "no pass has settled the press yet");
