@@ -244,6 +244,9 @@ pub enum Action {
         tab: TabId,
         engine: Option<PageEngine>,
     },
+    MarkOpenedByPage {
+        tab: TabId,
+    },
     RequestAgain {
         tab: TabId,
     },

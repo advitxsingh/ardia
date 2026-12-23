@@ -365,6 +365,7 @@ pub struct Bridge {
     pub reparenting_tabs: HashSet<EngineTabId>,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
     pub strays: HashMap<WindowId, EngineTabId>,
+    pub page_strays: HashSet<EngineTabId>,
     pub gpui: HashMap<WindowId, AnyWindowHandle>,
     pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,

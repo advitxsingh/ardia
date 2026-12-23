@@ -678,6 +678,7 @@ impl AppCoordinator {
                 self.forget_stray_rewrite(stray);
                 let mut bridge = self.bridge.lock();
                 bridge.strays.remove(&window);
+                bridge.page_strays.remove(&stray);
                 bridge.closing_tabs.insert(stray);
                 drop(bridge);
                 let _ = engine.close_now(stray);
@@ -691,13 +692,19 @@ impl AppCoordinator {
                 self.retry_busy_adoption();
                 continue;
             }
-            let placeholder = {
+            let (placeholder, by_page) = {
                 let mut bridge = self.bridge.lock();
                 bridge.strays.remove(&window);
-                bridge.placeholders.remove(&window)
+                (
+                    bridge.placeholders.remove(&window),
+                    bridge.page_strays.remove(&stray),
+                )
             };
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
+                    if by_page {
+                        self.mark_page_made_placeholder(&placeholder);
+                    }
                     self.bind_tab(&placeholder, stray, &window);
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }

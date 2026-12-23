@@ -1405,6 +1405,162 @@ fn a_blank_tab_a_page_opens_is_listed_as_the_pages_tab_not_a_new_tab() {
     }));
 }
 
+fn assert_waits_for_its_address(f: &Fixture, blank: EngineTabId, case: &str) {
+    let listed = f.app.state_tab(blank).expect("listed");
+    let state = f.app.store().snapshot();
+    let tab = state.tab(listed.as_str()).expect("the listed tab");
+    assert!(
+        tab.url.is_empty(),
+        "{case}: the page hasn't sent it anywhere"
+    );
+    assert!(
+        !tab.shows_new_tab(),
+        "{case}: a blank tab a page opened waits for its address instead of showing New Tab"
+    );
+    assert!(!state.is_empty_card_tab(tab), "{case}");
+    assert!(
+        f.app.opened_by_page(&listed),
+        "{case}: moving a site between Chromium and WebKit treats it as the page's tab"
+    );
+    let window = state.window(tab.window_id.as_str()).expect("its window");
+    assert!(
+        !window.chrome.command_bar.open,
+        "{case}: no blank command bar covers the page's tab"
+    );
+
+    f.engine
+        .set_page(blank, "https://script.example/home", false)
+        .expect("page");
+    f.engine.emit(EngineEvent::UrlChanged {
+        tab: blank,
+        url: "https://script.example/home".into(),
+    });
+    assert!(
+        f.until(|| f.url_of(&listed) == "https://script.example/home"),
+        "{case}: the tab takes the address the page sends it to"
+    );
+}
+
+#[test]
+fn a_blank_tab_a_page_opens_in_an_engine_made_window_waits_for_its_address() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let _webkit = crate::race_lab::offer_webkit();
+    let f = Fixture::new("blank-page-window");
+    let opener = page_opener(&f);
+    let engine_opener = f.app.engine_tab(&opener).expect("engine tab");
+    let profile = f.engine.tab_info(engine_opener).expect("tab info").profile;
+    for kind in [
+        ardia_engine::NewBrowserKind::Popup,
+        ardia_engine::NewBrowserKind::Normal,
+    ] {
+        let case = format!("{kind:?} window");
+        let made = f
+            .engine
+            .simulate_new_browser(profile, kind)
+            .expect("a window the engine made");
+        assert!(f.until(|| f.app.state_window(made).is_some()));
+        let window = f.app.state_window(made).expect("its window");
+        let card = f.active_in(&window);
+        if kind == ardia_engine::NewBrowserKind::Normal {
+            f.app
+                .dispatch_action(Action::SetCommandBar {
+                    window: window.clone(),
+                    state: ardia_state::windows::CommandBarState {
+                        open: true,
+                        new_tab: Some(ardia_state::windows::NewTabTarget::Into(card.clone())),
+                        ..Default::default()
+                    },
+                })
+                .expect("the bar the window opens over its empty card");
+        }
+        let blank = f
+            .engine
+            .simulate_link_tab(made, engine_opener, "foreground_tab")
+            .expect("a blank tab the page opened");
+        assert!(f.until(|| f.app.state_tab(blank).is_some()));
+        assert_eq!(f.app.state_tab(blank), Some(card), "{case}");
+        assert_waits_for_its_address(&f, blank, &case);
+    }
+}
+
+#[test]
+fn a_private_pages_blank_tab_moved_to_its_private_window_waits_for_its_address() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let _webkit = crate::race_lab::offer_webkit();
+    let f = Fixture::new("blank-private-page");
+    let regular = page_opener(&f);
+    let main = f.window_of(WindowKind::Main);
+    let main_engine = f.app.engine_window(&main).expect("main window attached");
+    f.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: Some("https://private.example/".into()),
+            frame: None,
+        })
+        .expect("a private window");
+    f.pump();
+    let private_window = f.window_of(WindowKind::Incognito);
+    let private_page = f.active_in(&private_window);
+    assert!(f.until(|| f.app.engine_tab(&private_page).is_some()));
+    let engine_page = f.app.engine_tab(&private_page).expect("engine tab");
+
+    let blank = f
+        .engine
+        .simulate_link_tab(main_engine, engine_page, "foreground_tab")
+        .expect("a blank tab the private page opened");
+    assert!(f.until(|| f.app.state_tab(blank).is_some()));
+    let listed = f.app.state_tab(blank).expect("listed");
+    let state = f.app.store().snapshot();
+    let tab = state.tab(listed.as_str()).expect("the sheltered tab");
+    assert!(tab.is_incognito() && tab.window_id != private_window);
+    assert_ne!(listed, regular);
+    assert_waits_for_its_address(&f, blank, "sheltered private tab");
+}
+
+#[test]
+fn a_private_pages_blank_tab_that_cant_move_leaves_a_usable_new_tab() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let f = Fixture::new("blank-private-refused");
+    page_opener(&f);
+    let main = f.window_of(WindowKind::Main);
+    let main_engine = f.app.engine_window(&main).expect("main window attached");
+    f.app
+        .dispatch_action(Action::OpenWindow {
+            kind: WindowKind::Incognito,
+            profile: None,
+            url: Some("https://private.example/".into()),
+            frame: None,
+        })
+        .expect("a private window");
+    f.pump();
+    let private_window = f.window_of(WindowKind::Incognito);
+    let private_page = f.active_in(&private_window);
+    assert!(f.until(|| f.app.engine_tab(&private_page).is_some()));
+    let engine_page = f.app.engine_tab(&private_page).expect("engine tab");
+
+    let blank = f
+        .engine
+        .simulate_link_tab(main_engine, engine_page, "foreground_tab")
+        .expect("a blank tab the private page opened");
+    f.engine
+        .force_adoption(blank, Some(ardia_engine::Adoption::Refused));
+    assert!(f.until(|| f.engine.tab_info(blank).is_err()));
+    let state = f.app.store().snapshot();
+    let card = state
+        .tabs
+        .values()
+        .find(|tab| tab.is_incognito() && tab.window_id != private_window)
+        .expect("the private window the tab would have moved to");
+    assert!(
+        card.shows_new_tab(),
+        "no page is left to send it anywhere, so it stays a New Tab the person can use"
+    );
+}
+
 #[test]
 fn a_chromium_new_tab_page_an_extension_inserts_is_ardias_new_tab_with_no_back_from_history() {
     for chromium_new_tab in ["chrome://newtab/", "chrome://new-tab-page/"] {

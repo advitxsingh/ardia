@@ -3072,6 +3072,15 @@ test("the hover overlay corner rule rejects the square scrim it targets", () => 
   assert.deepEqual(squareHoverOverlays("#[cfg(test)]\nmod tests {\n    fn t() { div().absolute().inset_0().hover(|s| s.bg(p.row)); }\n}"), []);
 });
 
+test("a page's tab that takes a window's placeholder is marked as page-made (#8288)", () => {
+  const binds = rust(app).flatMap((path) => rustFns(production(read(path)))
+    .filter(({ body }) => /\bplaceholders\s*\.\s*remove\(/.test(body) && /\.bind_(?:listed_)?tab\(/.test(body))
+    .map(({ name, body }) => ({ where: `${path}::${name}`, marks: /\.mark_page_made_placeholder\(/.test(body) })));
+  assert.ok(binds.length >= 2, "the functions that bind a tab to a window's placeholder were found");
+  assert.deepEqual(binds.filter(({ marks }) => !marks).map(({ where }) => where), [],
+    "a window's placeholder is the person's New Tab until marked: call mark_page_made_placeholder when a page opened the tab that takes it");
+});
+
 function functionBody(code, name) {
   const start = new RegExp(`\\bfn ${name}\\b`).exec(code);
   if (!start) return null;

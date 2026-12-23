@@ -37,6 +37,7 @@ mod group_ops;
 mod layout_restore;
 mod library;
 mod move_tabs;
+mod page_made;
 mod peek;
 mod pin_homes;
 mod pin_mirror;
@@ -699,9 +700,8 @@ impl<'a> Tx<'a> {
                     }
                 })
                 .map(|_| ()),
-            Action::MarkPageMade { tab, engine } => self
-                .edit_tab(&tab, Topics::TABS, false, |t| t.page.made_by = engine)
-                .map(|_| ()),
+            Action::MarkPageMade { tab, engine } => self.mark_page_made(&tab, engine),
+            Action::MarkOpenedByPage { tab } => self.mark_opened_by_page(&tab),
             Action::RequestAgain { tab } => self
                 .edit_tab(&tab, Topics::LIVE, true, |t| {
                     if t.page.has_page() {

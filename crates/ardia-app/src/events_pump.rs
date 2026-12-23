@@ -28,6 +28,7 @@ use ardia_ui::host_data::HostTopics;
 mod activation;
 mod downloads;
 mod new_tab_home;
+mod page_placeholder;
 mod recovery;
 mod resync_page;
 
@@ -1909,7 +1910,7 @@ impl AppCoordinator {
         }
     }
 
-    fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo) {
+    fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo, by_page: bool) {
         let Some((window, Some(placeholder))) =
             self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
         else {
@@ -1921,7 +1922,10 @@ impl AppCoordinator {
             return;
         };
         log::info!("{tab} is private, so it moves to its own private window");
-        self.bridge.lock().strays.insert(window, tab);
+        let mut bridge = self.bridge.lock();
+        bridge.strays.insert(window, tab);
+        bridge.page_strays.extend(by_page.then_some(tab));
+        drop(bridge);
         if !info.url.is_empty() {
             self.dispatch_quietly(Action::UpdatePage {
                 tab: placeholder,
@@ -2038,10 +2042,12 @@ impl AppCoordinator {
             )
         };
         let elsewhere = window_engine_profile.is_some_and(|mapped| Some(mapped) != info.profile);
+        let listed_opener = opener.and_then(|opener| self.state_tab(opener));
+        let by_page = listed_opener.is_some() && !is_chromium_new_tab_page(&info.url);
         if let Some(known) = known.as_ref().filter(|known| known.owner.is_private())
             && (!window_private || elsewhere)
         {
-            self.shelter_private_tab(tab, known, &info);
+            self.shelter_private_tab(tab, known, &info, by_page);
             return;
         }
         if disposition == "popup" && self.opens_popup_window(window, tab, opener) {
@@ -2056,13 +2062,15 @@ impl AppCoordinator {
         let placeholder = self.bridge.lock().placeholders.remove(&state_window);
         let state_tab = match placeholder {
             Some(placeholder) if self.store.snapshot().tab(placeholder.as_str()).is_some() => {
-                let opener = opener.and_then(|opener| self.state_tab(opener));
-                self.give_opener_container(&placeholder, opener.as_ref());
+                self.give_opener_container(&placeholder, listed_opener.as_ref());
+                if by_page {
+                    self.mark_page_made_placeholder(&placeholder);
+                }
                 placeholder
             }
             _ => {
                 let opener_engine = opener;
-                let opener = opener.and_then(|opener| self.state_tab(opener));
+                let opener = listed_opener;
                 let container = opener.as_ref().and_then(|opener| {
                     self.store
                         .snapshot()
@@ -2137,7 +2145,6 @@ impl AppCoordinator {
                 if routed {
                     return;
                 }
-                let by_page = opener.is_some() && !is_chromium_new_tab_page(&info.url);
                 match self.list_engine_tab(
                     &state_window,
                     LinkSpace { profile, container },
@@ -2435,21 +2442,6 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn give_opener_container(&self, tab: &TabId, opener: Option<&TabId>) {
-        let container = opener
-            .and_then(|opener| self.store.snapshot().tab(opener.as_str()).cloned())
-            .and_then(|opener| opener.container_id.clone());
-        if container.is_none() {
-            return;
-        }
-        if let Err(problem) = self.store.dispatch(Action::MoveTabToContainer {
-            tab: tab.clone(),
-            container,
-        }) {
-            log::warn!("{tab} opened from a container page but can't carry it: {problem}");
-        }
-    }
-
     pub(crate) fn list_engine_tab(
         &self,
         window: &WindowId,
@@ -2645,6 +2637,7 @@ impl AppCoordinator {
         }
         let sheltered = {
             let mut bridge = self.bridge.lock();
+            bridge.page_strays.remove(&tab);
             let window = bridge
                 .strays
                 .iter()
