@@ -5,11 +5,22 @@ import com.ardia.android.core.CoreStore
 import com.ardia.blocking.BlockingStore
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 internal class CoreBlockingStore(
     private val store: CoreStore,
     private val local: SharedPreferences,
+    private val saving: CoroutineScope,
+    private val persistWaiting: () -> Unit = store.settings::persistWaiting,
 ) : BlockingStore {
+    private val lock = Any()
+    private var latestSave = 0
+
+    init {
+        for ((key, mirrored) in coreTexts) held(key)?.let { setText(key, mirrored, it) }
+    }
+
     override fun boolean(key: String): Boolean? {
         val mirrored = coreFlags[key] ?: return if (local.contains(key)) local.getBoolean(key, false) else null
         return (current(mirrored) as? SettingValue.Bool)?.v1
@@ -27,8 +38,7 @@ internal class CoreBlockingStore(
 
     override fun string(key: String): String? {
         val mirrored = coreTexts[key] ?: return local.getString(key, null)
-        local.getString(heldLocally(key), null)?.let { return it }
-        return (current(mirrored) as? SettingValue.Text)?.v1
+        return held(key) ?: currentText(mirrored)
     }
 
     override fun setString(key: String, value: String) {
@@ -38,14 +48,33 @@ internal class CoreBlockingStore(
             return
         }
         if (string(key) == value) return
-        store.setText(mirrored, value)
-        val kept = (current(mirrored) as? SettingValue.Text)?.v1 == value
+        setText(key, mirrored, value)
+    }
+
+    private fun setText(key: String, mirrored: SettingKey, value: String) {
+        val save = synchronized(lock) {
+            store.setText(mirrored, value)
+            val accepted = currentText(mirrored) == value
+            if (accepted && held(key) == null) return
+            local.edit().putString(heldLocally(key), value).apply()
+            if (!accepted) return
+            ++latestSave
+        }
+        saving.launch { if (runCatching { persistWaiting() }.isSuccess) releaseSaved(save) }
+    }
+
+    private fun releaseSaved(save: Int) = synchronized(lock) {
+        if (save != latestSave) return
         val editor = local.edit()
-        if (kept) editor.remove(heldLocally(key)) else editor.putString(heldLocally(key), value)
+        for ((key, mirrored) in coreTexts) held(key)?.let { if (it == currentText(mirrored)) editor.remove(heldLocally(key)) }
         editor.apply()
     }
 
     private fun current(key: SettingKey): SettingValue? = runCatching { store.settings.get(key) }.getOrNull()
+
+    private fun currentText(key: SettingKey): String? = (current(key) as? SettingValue.Text)?.v1
+
+    private fun held(key: String): String? = local.getString(heldLocally(key), null)
 
     private fun heldLocally(key: String) = "$key.heldLocally"
 
