@@ -213,40 +213,46 @@ pub fn chromium_keeps_unhandled(command: &str) -> bool {
 }
 
 const CTRL: Modifiers = Modifiers::CONTROL;
-const CTRL_SHIFT: Modifiers = Modifiers::CONTROL.union(Modifiers::SHIFT);
+const ALT: Modifiers = Modifiers::OPTION;
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const BARE: Modifiers = Modifiers::NONE;
+const CTRL_SHIFT: Modifiers = CTRL.union(SHIFT);
+const ALT_SHIFT: Modifiers = ALT.union(SHIFT);
 
-const CHROMIUM_KEEPS_KEYS: &[(u16, Modifiers)] = &[
-    (0x43, CTRL),
-    (0x58, CTRL),
-    (0x56, CTRL),
-    (0x56, CTRL_SHIFT),
-    (0x41, CTRL),
-    (0x46, CTRL),
-    (0x47, CTRL),
-    (0x47, CTRL_SHIFT),
-    (0x72, BARE),
-    (0x72, SHIFT),
-    (0x50, CTRL),
-    (0x50, CTRL_SHIFT),
-    (0x53, CTRL),
-    (0x76, BARE),
-    (0x74, CTRL),
+const CHROMIUM_HIDDEN_WINDOW_KEYS: &[(&str, u16, Modifiers)] = &[
+    ("IDC_BOOKMARK_THIS_TAB", 0x44, CTRL),
+    ("IDC_SHOW_BOOKMARK_BAR", 0x42, CTRL_SHIFT),
+    ("IDC_SHOW_BOOKMARK_BAR", 0xAB, BARE),
+    ("IDC_FOCUS_BOOKMARKS", 0x42, ALT_SHIFT),
+    ("IDC_FOCUS_LOCATION", 0x4C, CTRL),
+    ("IDC_FOCUS_LOCATION", 0x44, ALT),
+    ("IDC_FOCUS_SEARCH", 0x45, CTRL),
+    ("IDC_FOCUS_SEARCH", 0x4B, CTRL),
+    ("IDC_FOCUS_SEARCH", 0xAA, BARE),
+    ("IDC_OPEN_FILE", 0x4F, CTRL),
+    ("IDC_FOCUS_NEXT_PANE", 0x75, BARE),
+    ("IDC_FOCUS_PREVIOUS_PANE", 0x75, SHIFT),
+    ("IDC_FOCUS_MENU_BAR", 0x79, BARE),
+    ("IDC_SHOW_APP_MENU", 0x45, ALT),
+    ("IDC_SHOW_APP_MENU", 0x46, ALT),
+    ("IDC_FOCUS_TOOLBAR", 0x54, ALT_SHIFT),
+    (
+        "IDC_FOCUS_INACTIVE_POPUP_FOR_ACCESSIBILITY",
+        0x41,
+        ALT_SHIFT,
+    ),
+    ("IDC_SHOW_AVATAR_MENU", 0x4D, CTRL_SHIFT),
+    ("IDC_TOGGLE_ZEN_MODE_TOP_CHROME_PIN", 0x4C, CTRL_SHIFT),
+    ("IDC_FULLSCREEN", 0x7A, BARE),
 ];
 
-pub fn chromium_keeps_key(event: &KeyEvent) -> bool {
-    CHROMIUM_KEEPS_KEYS.contains(&(event.key_code, event.modifiers.chord()))
-}
-
-pub fn claims_unbound_key(
-    platform: ardia_state::shortcuts::Platform,
-    reach: ardia_ui::keybindings::PageKeyReach,
-    event: &KeyEvent,
-) -> bool {
-    platform == ardia_state::shortcuts::Platform::Linux
-        && reach == ardia_ui::keybindings::PageKeyReach::Unhandled
-        && !chromium_keeps_key(event)
+pub fn opens_chromiums_hidden_window_ui(event: &KeyEvent) -> bool {
+    event.kind == KeyEventKind::Down
+        && CHROMIUM_HIDDEN_WINDOW_KEYS
+            .iter()
+            .any(|&(_, key_code, modifiers)| {
+                event.key_code == key_code && event.modifiers.chord() == modifiers
+            })
 }
 
 #[cfg(test)]

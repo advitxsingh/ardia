@@ -118,6 +118,8 @@ impl HostPolicy for AppPolicy {
             return coordinator.handle_unclaimed_escape(window);
         }
         coordinator.run_page_key(window, event, PageKeyReach::Unhandled)
+            || (coordinator.backend() == ardia_engine::EngineBackend::Linux
+                && crate::linux_page_keys::opens_chromiums_hidden_window_ui(event))
     }
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
@@ -429,7 +431,7 @@ impl AppCoordinator {
             little_ardia,
             reach,
         ) else {
-            return crate::linux_page_keys::claims_unbound_key(platform, reach, event);
+            return false;
         };
         if platform == Platform::Windows {
             if ardia_ui::keybindings::is_reserved_on(platform, &command) {
