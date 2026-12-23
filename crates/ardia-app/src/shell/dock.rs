@@ -42,7 +42,8 @@ impl AppCoordinator {
         let full_screen_page_in_view =
             crate::reconcile::shown_tabs(&state, state.window(window.as_str())?)
                 .iter()
-                .any(crate::webkit::page::is_in_fullscreen);
+                .any(crate::webkit::page::is_in_fullscreen)
+                && Shell::shown_windows().iter().any(shows_a_full_screen_page);
         if full_screen_page_in_view {
             return None;
         }
@@ -128,11 +129,18 @@ pub struct ShownWindow {
 pub const FLOATING_WINDOW_LEVEL: isize = 3;
 
 pub fn floats_over_the_app(window: &ShownWindow) -> bool {
+    shown_apart_from_ardias_windows(window) && window.level >= FLOATING_WINDOW_LEVEL
+}
+
+pub(super) fn shows_a_full_screen_page(window: &ShownWindow) -> bool {
+    shown_apart_from_ardias_windows(window) && window.level < FLOATING_WINDOW_LEVEL
+}
+
+fn shown_apart_from_ardias_windows(window: &ShownWindow) -> bool {
     window.visible
         && !window.miniaturized
         && window.on_active_space
         && !window.panel
         && !window.ours
         && !window.child
-        && window.level >= FLOATING_WINDOW_LEVEL
 }

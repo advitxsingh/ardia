@@ -18,6 +18,14 @@ pub(crate) fn spawn_in_app(
     cx.spawn(async move |cx| counting_in(consent, task(cx)).await)
 }
 
+pub(crate) fn defer_in_app(cx: &mut gpui::App, job: impl FnOnce(&mut gpui::App) + 'static) {
+    let carried = carried();
+    cx.defer(move |cx| {
+        let _counting = carried.enter();
+        job(cx);
+    });
+}
+
 pub(crate) fn prepare_in_background<T: Send + 'static>(
     executor: Option<&gpui::BackgroundExecutor>,
     name: &str,

@@ -564,7 +564,7 @@ fn run_menu_commands(
         coordinator.focus_platform_window();
         let coordinator = coordinator.clone();
         let action = action.clone();
-        cx.defer(move |cx| {
+        crate::counted::defer_in_app(cx, move |cx| {
             let arg = action.arg.as_deref();
             if let Err(problem) =
                 coordinator.run_menu_command_in_view(&action.command, arg, cx, shown)
