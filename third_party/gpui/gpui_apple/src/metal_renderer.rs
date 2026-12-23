@@ -1534,7 +1534,7 @@ impl MetalRenderer {
             if clear_layers && self.is_apple_gpu {
                 self.chrome_surfaces.drop_spares();
             } else if clear_layers {
-                self.chrome_surfaces.restore_queues();
+                self.release_chrome_surfaces();
             }
             self.set_purgeable_volatile();
         } else {
@@ -6303,6 +6303,7 @@ mod tests {
             draw_chrome(&mut renderer, &layer)?;
             renderer.set_chrome_transaction(false);
             assert!(renderer.uses_chrome_surfaces());
+            assert!(layer.presentsWithTransaction());
             renderer.is_apple_gpu = apple_gpu;
             renderer.set_drawable_size(tiny, hides);
             renderer.set_drawable_size(full, hides);
@@ -6310,6 +6311,11 @@ mod tests {
                 renderer.uses_chrome_surfaces(),
                 stays,
                 "Apple GPU {apple_gpu}, hidden {hides}"
+            );
+            assert_eq!(
+                layer.presentsWithTransaction(),
+                renderer.presents_in_transaction(),
+                "the layer presents the way the renderer does: Apple GPU {apple_gpu}, hidden {hides}"
             );
         }
         Ok(())
