@@ -100,3 +100,4 @@ Currently, the best way to learn about these APIs is to read the Zed source code
 ## Ardia Fork Notes
 
 - A touch pan's first scroll step leaves out `touch_slop` on purpose, so content trails the finger by the slop instead of jumping when a drag starts (zed-industries/gpui#753).
+- Without a graphics card, a window's first frame is drawn twice on purpose, first into a texture nobody sees: the software driver compiles its shaders during that draw, and nearly any other call to it would block the main thread meanwhile. Until it is done, the window only polls and gets no frame requests.

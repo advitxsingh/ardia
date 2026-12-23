@@ -1382,6 +1382,16 @@ impl WaylandWindowStatePtr {
         self.frame_loop.set(FrameLoop::Ticking);
         let mut state = self.state.borrow_mut();
         state.resize_throttle = false;
+        if state
+            .renderer
+            .as_mut()
+            .is_some_and(WgpuRenderer::first_frame_pending)
+        {
+            drop(state);
+            self.frame_loop.set(FrameLoop::RescheduleRequested);
+            self.complete_frame();
+            return;
+        }
         // GPUI may throttle this tick without calling draw, so leave the request
         // latched until a draw actually reaches the renderer.
         let force_render = state.redraw_requested;
@@ -2665,10 +2675,15 @@ impl PlatformWindow for WaylandWindow {
         native_views.set_scale(state.scale);
         native_views.set_window_area(window_area);
         native_views.set_synchronized(state.interactive_resize);
-        if !state.interactive_resize
-            && native_views
-                .hold_for_resize(scene, Instant::now())
-                .is_some()
+        renderer.set_native_view_holes(hosts_native_views.then(|| gpui_wgpu::NativeViewHoles {
+            scale: state.scale,
+            shown: native_views.shown(scene),
+        }));
+        if renderer.holds_first_frame(scene)
+            || (!state.interactive_resize
+                && native_views
+                    .hold_for_resize(scene, Instant::now())
+                    .is_some())
         {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::RescheduleRequested);
@@ -2681,7 +2696,6 @@ impl PlatformWindow for WaylandWindow {
             .borrow_mut()
             .pending
             .get_or_insert_with(|| state.surface.frame(&state.globals.qh, state.surface.id()));
-        let scale = state.scale;
         let surface = &state.surface;
         let globals = &state.globals;
         let staged_input = &mut state.staged_native_view_input;
@@ -2689,13 +2703,7 @@ impl PlatformWindow for WaylandWindow {
         let drew = present_frame(
             &mut *renderer,
             |renderer| renderer.acquire_frame(),
-            |renderer, frame| {
-                let shown = native_views.shown(scene);
-                renderer.set_native_view_holes(
-                    hosts_native_views.then_some(gpui_wgpu::NativeViewHoles { scale, shown }),
-                );
-                renderer.render_acquired(frame, scene)
-            },
+            |renderer, frame| renderer.render_acquired(frame, scene),
             |_| {
                 native_views.place(scene);
                 if let Some(steps) = staged_input.take() {

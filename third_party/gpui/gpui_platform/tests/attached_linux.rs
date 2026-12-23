@@ -424,6 +424,9 @@ mod linux_host {
             &host, &platform, &engine, required,
         );
         a_window_builds_no_pipelines_until_it_draws(&host, &platform, &engine);
+        a_software_window_asks_for_no_frames_while_its_first_one_is_held(
+            &host, &platform, &engine, required,
+        );
         a_page_waits_for_its_window_while_another_app_has_the_keys(&host, &platform, &engine);
         a_window_manager_can_give_a_dialog_the_keys_after_ardia_moved_them(&host, &platform);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
@@ -821,7 +824,7 @@ mod linux_host {
             "a window that doesn't exist is refused"
         );
 
-        window.draw(&scene_with_page(page_id, scale));
+        present(host, &*window, &scene_with_page(page_id, scale));
         host.pump_until(|| is_viewable(engine, page), "the page to show");
         let focus = engine.get_input_focus().unwrap().reply().unwrap().focus;
         assert_ne!(
@@ -1632,7 +1635,11 @@ mod linux_host {
         let view = NonNull::new(page as usize as *mut c_void).unwrap();
         let attachment = unsafe { window.attach_native_view(page_id, view) }
             .expect("a page attaches again after detaching");
-        window.draw(&scene_with_page(page_id, window.scale_factor()));
+        present(
+            host,
+            &*window,
+            &scene_with_page(page_id, window.scale_factor()),
+        );
         drop(window);
         host.pump_for(Duration::from_millis(50));
         engine.sync().unwrap();
@@ -1742,7 +1749,7 @@ mod linux_host {
         let [left, top, width, height] = device(PAGE, scale);
         let center = ((left + width / 2) as i16, (top + height / 2) as i16);
 
-        window.draw(&scene_with_page(outgoing_id, scale));
+        present(host, &*window, &scene_with_page(outgoing_id, scale));
         host.pump_until(
             || is_viewable(engine, outgoing),
             "the outgoing page to show",
@@ -1866,6 +1873,79 @@ mod linux_host {
         host.pump_for(Duration::from_millis(50));
     }
 
+    fn present(host: &PollLoop, window: &dyn PlatformWindow, scene: &Scene) {
+        host.pump_until(|| window.draw(scene), "the window to present");
+    }
+
+    fn solid_scene(color: u32, scale: f32) -> Scene {
+        let canvas = scaled([0., 0., 800., 600.], scale);
+        let mut scene = Scene::default();
+        scene.insert_primitive(Quad {
+            bounds: canvas,
+            content_mask: ContentMask { bounds: canvas },
+            background: Hsla::from(rgba(color)).into(),
+            ..Default::default()
+        });
+        scene.finish();
+        scene
+    }
+
+    fn shows_color(engine: &RustConnection, xid: xproto::Window, color: u32) -> bool {
+        let image = engine
+            .get_image(xproto::ImageFormat::Z_PIXMAP, xid, 40, 40, 1, 1, !0)
+            .unwrap()
+            .reply()
+            .expect("the window's pixels");
+        image.data[..3] == color.to_le_bytes()[1..]
+    }
+
+    fn a_software_window_asks_for_no_frames_while_its_first_one_is_held(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        required: bool,
+    ) {
+        const COLOR: u32 = 0x40A060FF;
+        let (window, xid) = open_window(platform, 44);
+        if !window
+            .gpu_specs()
+            .is_some_and(|specs| specs.is_software_emulated)
+        {
+            assert!(!required, "the first-frame check needs a software driver");
+            eprintln!("attached_linux: first-frame check skipped, a graphics card draws here");
+            return;
+        }
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let window = Rc::new(window);
+        let held = Rc::new(Cell::new(false));
+        let presented = Rc::new(Cell::new(false));
+        window.on_request_frame(Box::new({
+            let (window, held, presented) =
+                (Rc::downgrade(&window), held.clone(), presented.clone());
+            move |_| {
+                let Some(window) = window.upgrade() else {
+                    return;
+                };
+                assert!(
+                    !window.awaits_presentation(),
+                    "a held first frame leaves GPUI alone"
+                );
+                presented.set(window.draw(&solid_scene(COLOR, window.scale_factor())));
+                held.set(held.get() || window.awaits_presentation());
+                if !presented.get() {
+                    window.schedule_frame();
+                }
+            }
+        }));
+        window.schedule_frame();
+        host.pump_until(|| presented.get(), "the held window to present");
+        assert!(held.get(), "the first frame is held");
+        host.pump_until(|| shows_color(engine, xid, COLOR), "its first frame");
+
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
+    }
+
     fn a_window_builds_no_pipelines_until_it_draws(
         host: &PollLoop,
         platform: &Rc<dyn Platform>,
@@ -1878,23 +1958,9 @@ mod linux_host {
         assert_eq!(built(), 0, "opening a window builds no pipelines");
         host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
 
-        let canvas = scaled([0., 0., 800., 600.], window.scale_factor());
         let shows = |color: u32| {
-            let mut scene = Scene::default();
-            scene.insert_primitive(Quad {
-                bounds: canvas,
-                content_mask: ContentMask { bounds: canvas },
-                background: Hsla::from(rgba(color)).into(),
-                ..Default::default()
-            });
-            scene.finish();
-            window.draw(&scene);
-            let image = engine
-                .get_image(xproto::ImageFormat::Z_PIXMAP, xid, 40, 40, 1, 1, !0)
-                .unwrap()
-                .reply()
-                .expect("the window's pixels");
-            image.data[..3] == color.to_le_bytes()[1..]
+            window.draw(&solid_scene(color, window.scale_factor()));
+            shows_color(engine, xid, color)
         };
         host.pump_until(|| shows(0x2060C0FF), "a transparent window's first frame");
         assert!(built() <= 2, "the first frame builds only what it draws");
@@ -1920,7 +1986,7 @@ mod linux_host {
         let id = NativeViewId::for_test(40);
         let view = NonNull::new(page as usize as *mut c_void).unwrap();
         let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
-        window.draw(&scene_with_page(id, window.scale_factor()));
+        present(host, &*window, &scene_with_page(id, window.scale_factor()));
         host.pump_until(|| is_viewable(engine, page), "the page to show");
         let other_app = create_page(engine);
         engine.map_window(other_app).unwrap();
@@ -1971,7 +2037,7 @@ mod linux_host {
         let id = NativeViewId::for_test(43);
         let view = NonNull::new(page as usize as *mut c_void).unwrap();
         let attachment = unsafe { window.attach_native_view(id, view) }.expect("a page attaches");
-        window.draw(&scene_with_page(id, window.scale_factor()));
+        present(host, &*window, &scene_with_page(id, window.scale_factor()));
         host.pump_until(|| is_viewable(&manager, page), "the page to show");
         let dialog = create_page(&manager);
         manager.map_window(dialog).unwrap();
