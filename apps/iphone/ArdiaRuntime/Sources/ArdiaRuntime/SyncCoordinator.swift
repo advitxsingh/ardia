@@ -721,7 +721,8 @@ public final class SyncCoordinator {
     do {
       let deviceId = try syncNewDeviceId()
       try await secrets.save(entropy: entropy, deviceId: deviceId)
-      let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
+      let stopping = SyncStopping.read(directory: paths.sync)
+      let stopped = stopping.list?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let ghosts = SyncStopping.unique(replaced + LegacySyncPairing.retiring(directory: paths.sync), excluding: deviceId)
       try syncPrepareFresh(store: ProtectedLocalStore(directory: paths.sync), deviceId: deviceId, ghosts: ghosts)
@@ -730,7 +731,7 @@ public final class SyncCoordinator {
         folderIdentity: SyncPairing.identity(of: url), ghosts: ghosts, expoSeen: LegacySyncPairing.expoStamp(directory: paths.sync))
       try pairingStore.save(pairing)
       for id in stopped where id != deviceId { secrets.remove(deviceId: id) }
-      SyncStopping.clear(directory: paths.sync)
+      stopping.clear()
       LegacySyncPairing.clearRetiring(directory: paths.sync)
       self.pairing = pairing
       clearPendingEntropy()

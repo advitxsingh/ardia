@@ -3,6 +3,7 @@ import Foundation
 nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
   public static let currentVersion = 1
   public static let file = "stopping.json"
+  static let files = [file, "stopping-2.json"]
   public static let mostGhosts = 16
 
   public var version: Int
@@ -23,42 +24,71 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
     return Array(kept.suffix(mostGhosts))
   }
 
-  static func url(_ directory: URL) -> URL { directory.appending(path: file) }
+  struct Slots {
+    var list: SyncStopping?
+    var writable: [URL] = []
+    var problem: (any Error)?
 
-  public static func load(directory: URL) -> SyncStopping? {
-    guard let handle = try? FileHandle(forReadingFrom: url(directory)) else { return nil }
-    defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest,
+    func save(_ next: SyncStopping) throws {
+      guard next.pending != nil || !next.ghosts.isEmpty else { return clear() }
+      if let problem, writable.isEmpty { throw problem }
+      try FileManager.default.createDirectory(at: writable[0].deletingLastPathComponent(), withIntermediateDirectories: true)
+      try JSONEncoder().encode(next).write(to: writable[0], options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      for spare in writable.dropFirst() { try? FileManager.default.removeItem(at: spare) }
+    }
+
+    func clear() {
+      for file in writable { try? FileManager.default.removeItem(at: file) }
+    }
+  }
+
+  static func read(directory: URL) -> Slots {
+    var slots = Slots()
+    for file in files.map({ directory.appending(path: $0) }) {
+      do {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let stored = decode(try handle.read(upToCount: SyncPairing.largest + 1))
+        slots.list = stored.map { $0.merged(over: slots.list) } ?? slots.list
+        slots.writable.append(file)
+      } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+        slots.writable.append(file)
+      } catch {
+        slots.problem = error
+      }
+    }
+    return slots
+  }
+
+  private static func decode(_ data: Data?) -> SyncStopping? {
+    guard let data, data.count <= SyncPairing.largest,
       let stored = try? JSONDecoder().decode(SyncStopping.self, from: data), stored.version == currentVersion
     else { return nil }
     let pending = stored.pending.flatMap { LegacySyncPairing.isDeviceId($0.deviceId) ? $0 : nil }
     return SyncStopping(pending: pending, ghosts: stored.ghosts)
   }
 
+  private func merged(over older: SyncStopping?) -> SyncStopping {
+    guard let older else { return self }
+    return SyncStopping(pending: pending ?? older.pending, ghosts: older.deviceIds + ghosts)
+  }
+
+  public static func load(directory: URL) -> SyncStopping? { read(directory: directory).list }
+
   public static func record(_ pairing: SyncPairing, directory: URL) throws {
-    let previous = load(directory: directory)
-    try SyncStopping(pending: pairing, ghosts: (previous?.deviceIds ?? []) + pairing.ghosts).save(directory: directory)
+    let slots = read(directory: directory)
+    try slots.save(SyncStopping(pending: pairing, ghosts: (slots.list?.deviceIds ?? []) + pairing.ghosts))
   }
 
   public static func ghost(_ ids: [String], directory: URL) throws {
     guard !ids.isEmpty else { return }
-    let previous = load(directory: directory)
-    try SyncStopping(pending: previous?.pending, ghosts: (previous?.ghosts ?? []) + ids).save(directory: directory)
+    let slots = read(directory: directory)
+    try slots.save(SyncStopping(pending: slots.list?.pending, ghosts: (slots.list?.ghosts ?? []) + ids))
   }
 
   public static func landed(_ deviceId: String, directory: URL) throws {
-    guard let previous = load(directory: directory), previous.pending?.deviceId == deviceId else { return }
-    guard !previous.ghosts.isEmpty else { return clear(directory: directory) }
-    try SyncStopping(pending: nil, ghosts: previous.ghosts).save(directory: directory)
-  }
-
-  public static func clear(directory: URL) {
-    try? FileManager.default.removeItem(at: url(directory))
-  }
-
-  func save(directory: URL) throws {
-    guard pending != nil || !ghosts.isEmpty else { return Self.clear(directory: directory) }
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try JSONEncoder().encode(self).write(to: Self.url(directory), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    let slots = read(directory: directory)
+    guard let list = slots.list, list.pending?.deviceId == deviceId else { return }
+    try slots.save(SyncStopping(pending: nil, ghosts: list.ghosts))
   }
 }

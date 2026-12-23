@@ -127,6 +127,8 @@ Storage
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
   keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
   again too, with Connect still on screen in case it never can be.
+- While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
+  unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
