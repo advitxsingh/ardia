@@ -100,6 +100,19 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_settles_a_restore_without_another_configure() {
+        let mut placement = Placement::new(frame(0));
+        placement.mode_change(frame(0), false, true);
+        placement.configure(frame(1));
+        placement.mode_change(frame(1), true, true);
+        placement.configure(frame(2));
+        placement.mode_change(frame(2), true, false);
+        assert_eq!(placement.report(frame(2), false), frame(0));
+        placement.confirm(frame(2), false);
+        assert_eq!(placement.report(frame(2), false), frame(2));
+    }
+
+    #[test]
     fn every_six_event_sequence_preserves_normal_and_managed_placement() {
         fn walk(p: Placement, live: Frame, managed: bool, hidden: bool, depth: u8) {
             if depth == 0 {
