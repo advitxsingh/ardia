@@ -690,10 +690,11 @@ public final class SyncCoordinator {
       folderProblem = String(localized: "Ardia can’t keep access to this folder. Choose another.")
       return false
     }
-    if let pairing, let session {
+    let startsOver = health == .needsReset
+    if !startsOver, let pairing, let session {
       return await changeFolder(to: url, bookmark: bookmark, pairing: pairing, session: session)
     }
-    if let pairing, let secret = try? secrets.startSecret(deviceId: pairing.deviceId) {
+    if !startsOver, let pairing, let secret = try? secrets.startSecret(deviceId: pairing.deviceId) {
       return await reconnect(to: url, bookmark: bookmark, pairing: pairing, secret: secret)
     }
     guard let entropy = pendingEntropy else {
@@ -721,6 +722,7 @@ public final class SyncCoordinator {
     do {
       let deviceId = try syncNewDeviceId()
       try await secrets.save(entropy: entropy, deviceId: deviceId)
+      await setAsideDamagedSession()
       let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let ghosts = SyncStopping.unique(replaced + LegacySyncPairing.retiring(directory: paths.sync), excluding: deviceId)
@@ -729,7 +731,7 @@ public final class SyncCoordinator {
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,
         folderIdentity: SyncPairing.identity(of: url), ghosts: ghosts, expoSeen: LegacySyncPairing.expoStamp(directory: paths.sync))
       try pairingStore.save(pairing)
-      for id in stopped where id != deviceId { secrets.remove(deviceId: id) }
+      for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
       SyncStopping.clear(directory: paths.sync)
       LegacySyncPairing.clearRetiring(directory: paths.sync)
       self.pairing = pairing
@@ -738,11 +740,21 @@ public final class SyncCoordinator {
       folderProblem = nil
       health = .connecting
       await begin(pairing: pairing, secret: (try? secrets.startSecret(deviceId: deviceId)) ?? entropy, folderURL: url)
+      if session == nil { starting = nil }
       return true
     } catch {
       folderProblem = String(localized: "Ardia couldn’t finish connecting. Try again.")
       return false
     }
+  }
+
+  private func setAsideDamagedSession() async {
+    guard let damaged = session else { return }
+    session = nil
+    use(nil)
+    try? await damaged.session.setAside(reason: "reset")
+    await cycleTask?.value
+    health = .needsReset
   }
 
   @concurrent
@@ -769,7 +781,10 @@ public final class SyncCoordinator {
   }
 
   private func changeFolder(to url: URL, bookmark: Data, pairing: SyncPairing, session: SyncClient) async -> Bool {
-    guard let secret = try? secrets.startSecret(deviceId: pairing.deviceId) else { return false }
+    guard let secret = try? secrets.startSecret(deviceId: pairing.deviceId) else {
+      folderProblem = String(localized: "Ardia couldn’t finish connecting. Try again.")
+      return false
+    }
     guard await Self.check(secret: secret, folder: url) == .matches else {
       folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
       health = .folderProblem
@@ -780,7 +795,8 @@ public final class SyncCoordinator {
     do {
       try await session.session.changeFolder(folder: folder, folderIdentity: identity)
     } catch {
-      health = .folderProblem
+      folderProblem = String(localized: "Ardia couldn’t finish connecting. Try again.")
+      if case .sync(.damaged) = CoreMapping.error(folding: error) { health = .needsReset } else { health = .folderProblem }
       return false
     }
     var updated = pairing
