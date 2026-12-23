@@ -24,7 +24,7 @@ export function browserProcess({ pids, browser, procRoot = "/proc" }) {
     }
     return !/(^|\0)--type=/.test(read(join(folder, "cmdline")));
   });
-  if (found.length !== 1) throw new Error(`logout: ${found.length} main processes run ${wanted}, not 1`);
+  if (found.length !== 1) throw new Error(`${found.length} main processes run ${wanted}, not 1`);
   return found[0];
 }
 
