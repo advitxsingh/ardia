@@ -231,12 +231,14 @@ fn save(noted: Noted) -> bool {
         let Some(next) = with_recent_apps(&recent, &sources) else {
             continue;
         };
-        if let Err(problem) = save_recent_apps(&dir, &next) {
-            log::warn!("[airTraffic] couldn't save link-sources.json: {problem}");
-            saved = false;
-            continue;
+        match save_recent_apps(&dir, &next) {
+            Ok(true) => drop(RECENT.with(|recent| recent.known.insert(root, next))),
+            Ok(false) => {}
+            Err(problem) => {
+                log::warn!("[airTraffic] couldn't save link-sources.json: {problem}");
+                saved = false;
+            }
         }
-        RECENT.with(|recent| recent.known.insert(root, next));
     }
     saved
 }
@@ -285,6 +287,29 @@ mod tests {
         save_recent_apps(&dir, &[]).unwrap();
         assert_eq!(ask(), [app("chat"), app("mail")]);
         assert!(told.try_recv().is_err(), "it was read again");
+    }
+
+    #[test]
+    fn an_app_that_a_newer_file_refuses_is_not_listed() {
+        let _scope = ControlScope::isolated();
+        let folder = tempfile::tempdir().unwrap();
+        DataDir::new(folder.path().to_path_buf())
+            .write_atomic("link-sources.json", br#"{"version": 99, "apps": []}"#)
+            .unwrap();
+        note(folder.path(), &source(Some("com.chat"), Some("chat")));
+        assert_eq!(
+            saved_by(Instant::now() + std::time::Duration::from_secs(20)),
+            Settled::DONE
+        );
+        let (tell, told) = std::sync::mpsc::channel();
+        let ask = || {
+            let tell = tell.clone();
+            recent(folder.path(), move || tell.send(()).unwrap())
+        };
+        assert!(ask().is_empty());
+        told.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap();
+        assert!(ask().is_empty());
     }
 
     #[test]
