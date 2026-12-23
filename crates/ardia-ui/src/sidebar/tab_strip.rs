@@ -89,18 +89,23 @@ pub(crate) fn measured_widths() -> usize {
 fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
     let keys = texts.iter().map(|(t, s)| width_key(t, *s)).collect();
     MEASURED.with(|m| m.borrow_mut().show(window, keys));
-    let missing: Vec<(String, f32)> = texts
-        .into_iter()
-        .filter(|(t, s)| measured(t, *s).is_none())
-        .collect();
-    if missing.is_empty() {
+    if texts.is_empty() {
         return div().into_any_element();
     }
     canvas(
         move |_, window, _| {
             let mut font = window.text_style().font();
             font.weight = FontWeight::SEMIBOLD;
-            for (text, size) in &missing {
+            let font_id = window.text_system().resolve_font(&font);
+            MEASURED.with(|m| m.borrow_mut().measure_in(font_id));
+            let mut missing = texts
+                .iter()
+                .filter(|(t, s)| measured(t, *s).is_none())
+                .peekable();
+            if missing.peek().is_none() {
+                return;
+            }
+            for (text, size) in missing {
                 let run = TextRun {
                     len: text.len(),
                     font: font.clone(),
@@ -4427,6 +4432,8 @@ mod tests {
         assert!(measured_widths() <= STALE_STRIP_WIDTHS_KEPT);
         let last = format!("Group {}", 10 * STALE_STRIP_WIDTHS_KEPT - 1);
         assert_eq!(measured(&last, 12.0), Some(40.0));
+        MEASURED.with(|m| m.borrow_mut().measure_in(gpui::FontId(1)));
+        assert_eq!((measured(&last, 12.0), measured_widths()), (None, 0));
     }
 
     fn many_labels(count: usize) -> Vec<WidthKey> {
