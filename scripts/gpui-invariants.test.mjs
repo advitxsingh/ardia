@@ -1526,6 +1526,22 @@ test("a pending WebKit navigation waits for the request before sampling the docu
     "wait for the held request because isLoading can be true before it reaches the server");
 });
 
+test("a WebKit load that hasn't started is stopped when it starts, never before", () => {
+  const folder = "crates/ardia-webkit/src/page/macos";
+  const sources = Object.fromEntries(readdirSync(join(root, folder))
+    .filter((name) => name.endsWith(".rs") && name !== "tests.rs")
+    .map((name) => [name, maskLiterals(withoutComments(read(`${folder}/${name}`)))]));
+  const stops = Object.entries(sources).flatMap(([name, source]) => [...source.matchAll(/\bstopLoading\b/g)].map(() => name));
+  assert.deepEqual(stops.sort(), ["commands.rs", "gate.rs", "lifecycle.rs"],
+    "WebKit never ends a load it is told to stop before it reported the start: stop pages through commands::stop");
+  assert.match(functionBody(sources["commands.rs"], "stop"), /if\s*!hold_stop_until_start\([^)]*\)\s*\{\s*unsafe\s*\{\s*page\.web\.stopLoading\(\)/,
+    "ask hold_stop_until_start before stopLoading");
+  assert.doesNotMatch(functionBody(sources["gate.rs"], "pass_on_held_stop"), /\bfirst_load\b/,
+    "a held Stop must not drop a newer address still waiting for the content rules");
+  assert.match(functionBody(sources["gate.rs"], "note_sent"), /\bearly_stop\b[^;]*\.sent\(/,
+    "every load Ardia sends replaces the one a held Stop was meant for");
+});
+
 test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
   const source = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/lifecycle.rs")));
   const open = functionBody(source, "open");

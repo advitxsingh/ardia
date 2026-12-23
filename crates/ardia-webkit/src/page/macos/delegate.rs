@@ -26,9 +26,10 @@ define_class!(
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
             unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
-                drop_waiting_for_page_navigation(self, navigation);
+                let by_page = drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
                 self.queue_navigation();
+                pass_on_held_stop(self, web, navigation, by_page);
             }
 
             #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]

@@ -179,6 +179,63 @@ impl<T> OwnNavigations<T> {
     }
 }
 
+#[derive(Debug)]
+enum Unstarted<T> {
+    Sent(T),
+    Restored,
+}
+
+#[derive(Debug)]
+pub struct EarlyStop<T> {
+    load: Option<Unstarted<T>>,
+    held: bool,
+}
+
+impl<T> Default for EarlyStop<T> {
+    fn default() -> Self {
+        Self {
+            load: None,
+            held: false,
+        }
+    }
+}
+
+impl<T> EarlyStop<T> {
+    pub fn sent(&mut self, navigation: T) {
+        self.wait_for(Unstarted::Sent(navigation));
+    }
+
+    pub fn restoring(&mut self) {
+        self.wait_for(Unstarted::Restored);
+    }
+
+    fn wait_for(&mut self, load: Unstarted<T>) {
+        self.load = Some(load);
+        self.held = false;
+    }
+
+    pub fn hold(&mut self, start_pending: bool) -> bool {
+        if !start_pending {
+            self.load = None;
+        }
+        self.held = self.load.is_some();
+        self.held
+    }
+
+    pub fn started(&mut self, by_page: bool, ours: impl Fn(&T) -> bool) -> bool {
+        let awaited = match &self.load {
+            Some(Unstarted::Sent(navigation)) => ours(navigation),
+            Some(Unstarted::Restored) => true,
+            None => false,
+        };
+        if !awaited && !by_page {
+            return false;
+        }
+        self.load = None;
+        awaited && self.held
+    }
+}
+
 pub fn proceed_still_warning(showing: bool, error_url: Option<&str>, warning_url: &str) -> bool {
     showing && error_url == Some(warning_url)
 }
@@ -517,6 +574,40 @@ mod proofs {
         let again = finish_step(&model, 1, step);
         if model.owned {
             assert_eq!(again, FirstLoadOutcome::Superseded);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn an_early_stop_reaches_only_the_newest_unstarted_load_and_only_once() {
+        let mut early = EarlyStop::<u8>::default();
+        let mut waiting: Option<u8> = None;
+        let mut stopped = false;
+        for id in 0..5u8 {
+            match kani::any::<u8>() % 3 {
+                0 => {
+                    early.sent(id);
+                    waiting = Some(id);
+                    stopped = false;
+                }
+                1 => {
+                    let start_pending: bool = kani::any();
+                    waiting = waiting.filter(|_| start_pending);
+                    stopped = waiting.is_some();
+                    assert_eq!(early.hold(start_pending), stopped);
+                }
+                _ => {
+                    let started: u8 = kani::any();
+                    let by_page: bool = kani::any();
+                    let passed = early.started(by_page, |sent| *sent == started);
+                    let awaited = waiting == Some(started);
+                    assert_eq!(passed, awaited && stopped);
+                    if awaited || by_page {
+                        waiting = None;
+                        stopped = false;
+                    }
+                }
+            }
         }
     }
 }
