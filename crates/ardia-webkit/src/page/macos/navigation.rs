@@ -400,9 +400,19 @@ pub fn still_loading(web: &WKWebView) -> bool {
     !load_dropped(web) && unsafe { web.isLoading() }
 }
 
+fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if load_dropped(web) && responds(web, sel!(_committedURL)) {
+        let showing: Option<Retained<NSURL>> = unsafe { msg_send![web, _committedURL] };
+        if showing.is_some() {
+            return showing;
+        }
+    }
+    unsafe { web.backForwardList().currentItem().map(|item| item.URL()) }
+}
+
 pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     if load_dropped(web) {
-        return unsafe { web.backForwardList().currentItem().map(|item| item.URL()) };
+        return committed_address(web);
     }
     unsafe { web.URL() }
 }
@@ -432,13 +442,10 @@ fn theme_hex(web: &WKWebView) -> Option<String> {
 }
 
 pub(super) fn committed_url(web: &WKWebView) -> String {
-    unsafe {
-        web.backForwardList()
-            .currentItem()
-            .and_then(|item| item.URL().absoluteString())
-            .map(|url| url.to_string())
-            .unwrap_or_default()
-    }
+    committed_address(web)
+        .and_then(|url| url.absoluteString())
+        .map(|url| url.to_string())
+        .unwrap_or_default()
 }
 
 pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {

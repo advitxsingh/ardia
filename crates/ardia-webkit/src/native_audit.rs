@@ -111,6 +111,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"WKNavigationResponse", "response", () -> MaybeGot);
     inst!(a, c"NSObject", "performSelectorOnMainThread:withObject:waitUntilDone:", (Sel, Maybe, Bool) -> ());
     inst!(a, ?c"WKWebView", "_isPlayingAudio", () -> Bool);
+    inst!(a, ?c"WKWebView", "_committedURL", () -> MaybeGot);
     inst!(a, ?c"WKWebView", "_doAfterNextPresentationUpdate:", (Block) -> ());
     inst!(a, c"WKWebView", "viewDidHide", () -> ());
     inst!(a, c"WKWebView", "viewDidUnhide", () -> ());
