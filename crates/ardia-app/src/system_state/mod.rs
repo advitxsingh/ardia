@@ -87,7 +87,7 @@ pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
         .is_some_and(|value| crate::control_peer::truthy(&value))
 }
 
-const UNNOTIFIED_READ_EVERY: Duration = Duration::from_secs(5);
+const POWER_ASKED_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
 type PowerReader = Box<dyn Fn() -> SystemState + Send + Sync>;
@@ -102,9 +102,18 @@ pub(crate) struct WatchHub {
     power_reader: OnceLock<PowerReader>,
     power_asked: AtomicBool,
     power_being_read: AtomicBool,
+    repeat_waits: AtomicBool,
 }
 
 static WATCH_HUB: OnceLock<WatchHub> = OnceLock::new();
+
+fn ask_later(ask: impl FnOnce() + Send + 'static) {
+    #[cfg(test)]
+    if crate::held_clock_tests::holds() {
+        return crate::held_clock_tests::hold(POWER_ASKED_AGAIN_AFTER, ask);
+    }
+    crate::counted::schedule_under("ardia-power-read", POWER_ASKED_AGAIN_AFTER, ask);
+}
 
 impl WatchHub {
     pub(crate) fn existing() -> Option<&'static Self> {
@@ -126,6 +135,7 @@ impl WatchHub {
             power_reader: OnceLock::new(),
             power_asked: AtomicBool::new(false),
             power_being_read: AtomicBool::new(false),
+            repeat_waits: AtomicBool::new(false),
         }
     }
 
@@ -142,8 +152,10 @@ impl WatchHub {
     ) {
         self.started.call_once(|| {
             let _ = self.power_reader.set(Box::new(reader));
+            self.repeat_waits.store(true, Ordering::SeqCst);
             let notified = register();
             self.active.store(true, Ordering::Release);
+            self.repeat_waits.store(!notified, Ordering::SeqCst);
             self.ask_for_power();
             if !notified {
                 self.keep_asking_for_power();
@@ -152,7 +164,7 @@ impl WatchHub {
     }
 
     fn keep_asking_for_power(&'static self) {
-        crate::counted::schedule_under("ardia-power-read", UNNOTIFIED_READ_EVERY, move || {
+        ask_later(move || {
             self.ask_for_power();
             self.keep_asking_for_power();
         });
@@ -164,13 +176,25 @@ impl WatchHub {
             return;
         }
         let counting = crate::counted::token();
-        let spawned = crate::counted::thread_under("ardia-power-read", counting, move || {
-            ardia_platform::scheduling::ThreadRole::Utility.apply();
-            self.read_power_while_asked();
-        });
-        if let Err(problem) = spawned {
+        let start = || {
+            crate::counted::thread_under("ardia-power-read", counting, move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
+                self.read_power_while_asked();
+            })
+        };
+        #[cfg(test)]
+        let start = || tests::fail_if_told_to().and_then(|()| start());
+        if let Err(problem) = start() {
             self.power_being_read.store(false, Ordering::SeqCst);
             log::warn!("the battery state isn't read: {problem}");
+            if !self.repeat_waits.swap(true, Ordering::SeqCst) {
+                ask_later(move || {
+                    self.repeat_waits.store(false, Ordering::SeqCst);
+                    if self.power_asked.load(Ordering::SeqCst) {
+                        self.ask_for_power();
+                    }
+                });
+            }
         }
     }
 
@@ -305,6 +329,8 @@ pub(crate) fn current_for_hub(hub: Option<&WatchHub>, force_low_power: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::held_clock_tests::HeldClock;
+    use std::cell::Cell;
 
     #[test]
     fn pressure_levels_follow_the_kernel_numbers() {
@@ -583,6 +609,83 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(readings.try_recv().is_err(), "more than one more reading");
+    }
+
+    thread_local! {
+        static STARTS_THAT_FAIL: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn fail_if_told_to() -> std::io::Result<()> {
+        let left = STARTS_THAT_FAIL.get();
+        STARTS_THAT_FAIL.set(left.saturating_sub(1));
+        match left {
+            0 => Ok(()),
+            _ => Err(std::io::Error::other("no more threads")),
+        }
+    }
+
+    const READ_LATE: SystemState = SystemState {
+        on_battery: false,
+        battery_level: Some(1.0),
+        low_power_mode: false,
+        memory_pressure: MemoryPressure::Normal,
+        physical_memory: 16 << 30,
+        power_unread: false,
+    };
+
+    fn hub_whose_workers_fail(
+        times: usize,
+        notified: bool,
+    ) -> (&'static WatchHub, std::sync::mpsc::Receiver<SystemState>) {
+        let hub = leaked(SystemState {
+            battery_level: None,
+            power_unread: true,
+            ..READ_LATE
+        });
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        STARTS_THAT_FAIL.set(1 + times);
+        let register = || {
+            hub.ask_for_power();
+            notified
+        };
+        hub.start_with(register, || READ_LATE);
+        (hub, notices)
+    }
+
+    #[test]
+    fn a_worker_that_cannot_start_is_tried_again_by_one_timer_until_it_can() {
+        for notified in [true, false] {
+            let clock = HeldClock::start();
+            let (hub, notices) = hub_whose_workers_fail(3, notified);
+            assert_eq!(clock.waiting(), 1, "nobody asks again, or two repeats wait");
+            hub.ask_for_power();
+            assert_eq!(clock.waiting(), 1, "a second repeat waits");
+            clock.advance(POWER_ASKED_AGAIN_AFTER - Duration::from_millis(1));
+            assert_eq!(STARTS_THAT_FAIL.get(), 1, "asked again too early");
+            clock.advance(Duration::from_millis(1));
+            assert_eq!(STARTS_THAT_FAIL.get(), 0);
+            assert_eq!(clock.waiting(), 1, "it gave up, or two repeats wait");
+            assert!(hub.snapshot().power_unread && notices.try_recv().is_err());
+            clock.advance(POWER_ASKED_AGAIN_AFTER);
+            assert_eq!(notices.recv_timeout(GIVE_UP), Ok(READ_LATE));
+            assert_eq!(clock.waiting(), usize::from(!notified));
+        }
+    }
+
+    #[test]
+    fn a_waiting_repeat_asks_nothing_once_a_worker_took_the_request() {
+        let clock = HeldClock::start();
+        let (hub, notices) = hub_whose_workers_fail(1, true);
+        hub.ask_for_power();
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(READ_LATE));
+        assert_eq!(clock.waiting(), 1);
+        STARTS_THAT_FAIL.set(1);
+        clock.advance(POWER_ASKED_AGAIN_AFTER);
+        assert_eq!(STARTS_THAT_FAIL.get(), 1, "it asked once more");
+        assert_eq!(clock.waiting(), 0);
     }
 
     #[test]

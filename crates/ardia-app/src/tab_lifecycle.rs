@@ -602,6 +602,7 @@ impl std::fmt::Debug for LifecycleWatch {
 pub struct LifecycleBook {
     booted_at: Option<Instant>,
     after_launch: after_launch::AfterLaunch,
+    reload_waits_for_power: Option<Millis>,
     cold_new_tabs: HashSet<TabId>,
     new_tabs_seen: HashMap<TabId, Instant>,
     new_tabs_this_pass: HashSet<TabId>,
@@ -912,6 +913,10 @@ fn delay_then(
     wait: Duration,
     job: impl FnOnce(&AppCoordinator) + Send + 'static,
 ) {
+    #[cfg(test)]
+    if crate::held_clock_tests::holds() {
+        return crate::held_clock_tests::hold_for(me, wait, job);
+    }
     if let Some(me) = me.upgrade() {
         me.later_under(
             "ardia-tab-lifecycle",
@@ -1124,7 +1129,7 @@ impl AppCoordinator {
         self.after_first_windows(AppCoordinator::load_profiles_eagerly);
         let launched_at = ardia_state::store::now_ms();
         delay_then(self.weak(), RECENT_TABS_AFTER, move |app| {
-            app.reload_recent_tabs(launched_at)
+            app.reload_once_power_is_known(launched_at)
         });
         let me = self.weak();
         let spawned = std::thread::Builder::new()
@@ -2028,6 +2033,7 @@ impl AppCoordinator {
 pub(crate) mod tests {
     use super::memory_pressure::TrimPendingGuard;
     use super::*;
+    use crate::held_clock_tests::HeldClock;
     use crate::system_state::{WatchHub, current_for_hub};
     use ardia_state::model::TabPage;
     use ardia_state::{ProfileId, WindowId};
@@ -4217,6 +4223,58 @@ pub(crate) mod tests {
                 .kind
                 .clone();
             assert_eq!(kind == PageKind::Loaded, reloads, "loaded after {read:?}");
+        }
+    }
+
+    #[test]
+    fn a_late_first_reading_reloads_recent_tabs_once_and_never_on_battery() {
+        for (tick_comes_first, read, reloads) in [
+            (false, CHARGED, true),
+            (true, CHARGED, true),
+            (false, SAVING, false),
+            (true, SAVING, false),
+        ] {
+            let case = format!("a tick comes first: {tick_comes_first}, {read:?}");
+            let clock = HeldClock::start();
+            let world = World::new(2);
+            let app = &world.app;
+            let launched = ardia_state::store::now_ms();
+            let unload = || {
+                let mut state = (*app.store().snapshot()).clone();
+                let opened = [launched - MINUTE_MS, launched + MINUTE_MS];
+                for (tab, opened) in world.hidden.iter().zip(opened) {
+                    let tabs = Arc::make_mut(&mut state.tabs);
+                    let listed = Arc::make_mut(tabs.get_mut(tab).unwrap());
+                    listed.page = TabPage::IDLE;
+                    listed.created_at = opened;
+                    listed.last_active_at = launched;
+                }
+                Arc::make_mut(&mut state.settings).restore_session = true;
+                app.store().replace(state);
+            };
+            let loaded = || {
+                let state = app.store().snapshot();
+                let kind = |tab: &TabId| state.tab(tab.as_str()).unwrap().page.kind.clone();
+                [0, 1].map(|at| kind(&world.hidden[at]) == PageKind::Loaded)
+            };
+            unload();
+            let hub = world.follow(UNREAD);
+            clock.advance(RECENT_TABS_AFTER + Duration::from_secs(60));
+            assert_eq!(loaded(), [false, false], "still unread, {case}");
+            hub.refresh_with(|| read);
+            if tick_comes_first {
+                app.lifecycle_tick_at(read, None, launched);
+            }
+            world.pump();
+            clock.advance(RECENT_TABS_STEP);
+            assert_eq!(loaded(), [reloads, false], "{case}");
+            unload();
+            for later in [SAVING, CHARGED] {
+                hub.refresh_with(|| later);
+                world.pump();
+                clock.advance(Duration::from_secs(60));
+            }
+            assert_eq!(loaded(), [false, false], "a second time, {case}");
         }
     }
 
