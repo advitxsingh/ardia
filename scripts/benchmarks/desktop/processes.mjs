@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-const PS_TIMEOUT_MS = 5000;
 const ROW = /^\s*(\d+)\s+(\d+)\s+\w{3}\s+(\w{3})\s+(\d+)\s+(\d\d):(\d\d):(\d\d)\s+(\d{4})\s+(.*)$/;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -12,14 +11,14 @@ export function parseTable(text) {
   }));
 }
 
-export function readProcessTable({ timeoutMs = PS_TIMEOUT_MS } = {}) {
-  const r = spawnSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,lstart=,command="], {
-    encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, maxBuffer: 64 << 20, timeout: timeoutMs, killSignal: "SIGKILL",
-  });
-  return r.error || r.status !== 0 ? null : parseTable(r.stdout);
-}
+const readTable = (limits) => spawnSync("ps", ["-A", "-ww", "-o", "pid=,ppid=,lstart=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, ...limits });
 
-export const processTable = (options) => readProcessTable(options) ?? [];
+export const processTable = () => parseTable(readTable().stdout ?? "");
+
+export function boundedProcessTable(timeout) {
+  const r = readTable({ timeout, killSignal: "SIGKILL", maxBuffer: 64 << 20 });
+  return r.error || r.status !== 0 ? [] : parseTable(r.stdout);
+}
 
 export function descendants(root, table = processTable()) {
   const children = new Map();
@@ -70,8 +69,8 @@ export async function stopTree(tree, app, { graceMs = 10_000, pollMs = 100 } = {
   return left.map((p) => p.pid);
 }
 
-export function processRows({ timeoutMs = PS_TIMEOUT_MS } = {}) {
-  return execFileSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20, timeout: timeoutMs, killSignal: "SIGKILL" })
+export function processRows({ timeout } = {}) {
+  return execFileSync("ps", ["-axww", "-o", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 64 << 20, timeout, killSignal: "SIGKILL" })
     .split("\n").map((l) => l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/)).filter(Boolean)
     .map(([, pid, ppid, command]) => ({ pid: +pid, ppid: +ppid, command }));
 }
