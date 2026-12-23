@@ -1,3 +1,4 @@
+import ArdiaLibrary
 import ArdiaShell
 import Foundation
 import Testing
@@ -21,8 +22,7 @@ struct PageTitleCommitTests {
     view.loadSimulatedRequest(URLRequest(url: try #require(URL(string: address))), responseHTML: html)
   }
 
-  @Test("An untitled page never takes the last page's name, and a moved address keeps its own")
-  func titlesStayWithTheirPages() async throws {
+  static func browse(title: String, _ steps: (CoreRuntime, WebTab, WKWebView, () -> [String]) async throws -> Void) async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
@@ -31,25 +31,44 @@ struct PageTitleCommitTests {
     session.attach(model)
     let opened = try runtime.apply(.open(url: "https://start.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1)
     let id = try #require(opened.selectedId)
-    let tab = WebTab(id: id, isPrivate: false, url: nil, title: "", session: session)
+    let tab = WebTab(id: id, isPrivate: false, url: nil, title: title, session: session)
     tab.makeLive()
     defer { withExtendedLifetime((model, session)) { tab.discard() } }
     let view = try #require(tab.webView)
-    func stored() -> [String] { runtime.tabsSnapshot().tabs.filter { $0.id == id }.flatMap { [$0.url, $0.title] } }
-
-    try Self.show("https://a.example/", "<title>Article</title><p>First", in: view)
-    try await Self.waitUntil("the titled page") { stored() == ["https://a.example/", "Article"] }
-    _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
-    try await Self.waitUntil("the moved address") { stored() == ["https://a.example/moved", "Article"] }
-
-    try Self.show("https://b.example/", "<p>Second", in: view)
-    try await Self.waitUntil("the untitled page") { stored().first == "https://b.example/" && !view.isLoading }
-    try await Task.sleep(for: .milliseconds(300))
-    #expect(stored() == ["https://b.example/", ""])
-
-    let library = LiveLibrarySource(runtime: runtime, downloadsDirectory: nil, actions: .none)
-    let visits = try await library.history(query: "")
-    #expect(visits.first { $0.url == "https://b.example/" }?.title.contains("Article") == false)
+    try await steps(runtime, tab, view) { runtime.tabsSnapshot().tabs.filter { $0.id == id }.flatMap { [$0.url, $0.title] } }
     await runtime.close()
+  }
+
+  @Test("An untitled page never takes the last page's name, and a moved address keeps its own")
+  func titlesStayWithTheirPages() async throws {
+    try await Self.browse(title: "") { runtime, tab, view, stored in
+      try Self.show("https://b.example/", "<p>Untitled", in: view)
+      try await Self.waitUntil("the first untitled page") { stored() == ["https://b.example/", ""] }
+      try Self.show("https://a.example/", "<title>Article</title><p>Titled", in: view)
+      try await Self.waitUntil("the titled page") { stored() == ["https://a.example/", "Article"] }
+      _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+      try await Self.waitUntil("the moved address") { stored() == ["https://a.example/moved", "Article"] }
+
+      _ = try await view.evaluateJavaScript("history.go(-2); 1")
+      try await Self.waitUntil("the page's own Back") { tab.state.failure != nil || stored() == ["https://b.example/", ""] }
+      try Self.show("https://c.example/", "<p>Untitled", in: view)
+      try await Self.waitUntil("the next untitled page") { stored().first == "https://c.example/" && !view.isLoading }
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(stored() == ["https://c.example/", ""])
+
+      let visits = try await LiveLibrarySource(runtime: runtime, downloadsDirectory: nil, actions: .none).history(query: "")
+      #expect(visits.contains { $0.url == "https://c.example/" })
+      #expect(Set(visits.filter { $0.title.contains("Article") }.map(\.url)) == ["https://a.example/", "https://a.example/moved"])
+    }
+  }
+
+  @Test("A reopened tab drops its saved name when the site answers with another, untitled page")
+  func savedTitleGoesWithItsPage() async throws {
+    try await Self.browse(title: "Article") { _, tab, view, stored in
+      try Self.show("https://signin.example/", "<p>Untitled", in: view)
+      try await Self.waitUntil("the untitled page") { stored().first == "https://signin.example/" && !view.isLoading }
+      #expect(stored() == ["https://signin.example/", ""])
+      #expect(tab.state.title.isEmpty)
+    }
   }
 }
