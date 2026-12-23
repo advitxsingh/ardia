@@ -55,7 +55,7 @@ test("a phone can't share a command whose core action it only matches on and nev
   for (const android of [
     "store.apply(\n    TabAction.RunAutoArchive(interval, tabsInUse()),\n)",
     "apply(if (privately) TabAction.CloseAll else TabAction.RunAutoArchive)",
-    "apply(wrap(first(day()), TabAction.RunAutoArchive(day)))",
+    "apply(if (isPrivate(tab(id()))) TabAction.CloseAll else wrap(TabAction.RunAutoArchive(day)))",
   ]) {
     assert.deepEqual(uncalledActionErrors(commands, { ...called, android }), [], android);
   }
