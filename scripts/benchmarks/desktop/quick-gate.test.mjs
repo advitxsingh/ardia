@@ -525,6 +525,7 @@ test("every gate takes its cancel handling from gate-cancel.sh, defines none of 
     const source = readFileSync(join(here, gate), "utf8");
     if (!/^source "\$here\/gate-cancel\.sh" \|\| exit 1$/m.test(source)) problems.push(`${gate} doesn't source gate-cancel.sh`);
     if (!/^install_gate_traps$/m.test(source)) problems.push(`${gate} never installs the shared cancel traps`);
+    if (!/^require_sweepable_out$/m.test(source)) problems.push(`${gate} accepts an --out bench-sweep.mjs refuses, so a cancel there can't stop its app instances`);
     if (/^\s*(stop_on|on_signal|in_own_group)\(\)/m.test(source)) problems.push(`${gate} defines its own copy of the cancel handling`);
     if (/^\s*trap\b.*\b(INT|TERM|HUP)\b/m.test(source)) problems.push(`${gate} sets its own INT, TERM or HUP trap`);
     const locks = source.split("\n").filter((line) => /^\s*exec .*scripts\/agent\/locked/.test(line));

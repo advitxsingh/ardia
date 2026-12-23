@@ -84,10 +84,7 @@ out="${out%/}"
 deepest_socket="$out/round2/candidate/data/launch-9/ArdiaControl.sock"
 [ "$(printf %s "$deepest_socket" | LC_ALL=C wc -c)" -le 103 ] ||
   code=64 die "--out $out is too deep: $deepest_socket would pass macOS's 103-byte Unix socket path limit, so the bench could never reach the app; pass a shorter --out"
-sweep_refusal="$(node --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const { markerProblem } = await import(pathToFileURL(process.argv[2])); process.stdout.write(markerProblem(process.argv[1]) ?? "")' "$out" "$here/bench-sweep.mjs")" ||
-  code=64 die "couldn't check --out $out against bench-sweep.mjs"
-[ -z "$sweep_refusal" ] ||
-  code=64 die "--out: $sweep_refusal, so bench-sweep.mjs would refuse to stop a cancelled gate's app instances there; pass a folder of the gate's own"
+require_sweepable_out
 cand_app="$(unpack "$candidate" "$out/candidate")" || exit 10
 version="$(info "$cand_app" CFBundleShortVersionString)"
 if [ -n "$control" ]; then

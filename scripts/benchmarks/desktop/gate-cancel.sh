@@ -3,6 +3,14 @@
 gate_signal_defaults=(python3 -I -c 'import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.signal(signal.SIGPIPE, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])')
 child="" launching="" pending_signal="" pending_code=""
 # shellcheck disable=SC2329
+require_sweepable_out() {
+  local refusal
+  refusal="$(node --input-type=module -e 'const { pathToFileURL } = await import("node:url"); const { markerProblem } = await import(pathToFileURL(process.argv[2])); process.stdout.write(markerProblem(process.argv[1]) ?? "")' "$out" "$here/bench-sweep.mjs")" ||
+    code=64 die "couldn't check --out $out against bench-sweep.mjs"
+  [ -z "$refusal" ] ||
+    code=64 die "--out: $refusal, so bench-sweep.mjs would refuse to stop a cancelled gate's app instances there; pass a folder of the gate's own"
+}
+# shellcheck disable=SC2329
 stop_on() {
   local gate_name="${0##*/}"
   local signal="$1" exit_code="$2" forward="$1"

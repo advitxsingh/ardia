@@ -16,6 +16,7 @@ case "$*" in
   *"/quiet-mac.mjs wait"*) echo "waited 60 s until fileproviderd was still"; exit 0 ;;
   *"/quiet-mac.mjs round"*) [ -z "$SG_DISTURBED" ] || echo "$SG_DISTURBED"; exit 0 ;;
 esac
+[ "$1" != --input-type=module ] || exec "$SG_NODE" "$@"
 printf '%s\\n' "$*" >> "$SG_CALLS"
 case "$1" in
   */gate-verdict.mjs) printf '%s' "$SG_VERDICT"; exit "\${SG_VERDICT_STATUS:-0}" ;;
@@ -59,6 +60,9 @@ function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], a
     mkdirSync(dirname(script), { recursive: true });
     for (const file of readdirSync(here).filter((name) => name.endsWith(".sh"))) copyFileSync(join(here, file), join(dirname(script), file));
     copyFileSync(join(here, "stable-gate-previous.mjs"), join(dirname(script), "stable-gate-previous.mjs"));
+    copyFileSync(join(here, "bench-sweep.mjs"), join(dirname(script), "bench-sweep.mjs"));
+    mkdirSync(join(repo, "scripts/lib"), { recursive: true });
+    copyFileSync(join(here, "../../lib/pid.mjs"), join(repo, "scripts/lib/pid.mjs"));
     executable(join(repo, "scripts/agent/unregister-builds"), "#!/bin/sh\nexit 0\n");
     executable(join(repo, "scripts/agent/locked"), `#!/bin/sh\nprintf '%s\\n' "$*" > "${join(scratch, "locked.args")}"\nexit 75\n`);
     execFileSync("git", ["init", "-q", repo]);
@@ -77,7 +81,7 @@ function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], a
     const gate = (given) => spawnSync("bash", [script, ...given], {
       encoding: "utf8",
       timeout: 60_000,
-      env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, SG_CALLS: calls, ...(locked ? { STABLE_GATE_LOCKED: "1" } : {}), ...env },
+      env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, SG_CALLS: calls, SG_NODE: process.execPath, ...(locked ? { STABLE_GATE_LOCKED: "1" } : {}), ...env },
     });
     const earlier = first ? gate(first(ctx)) : null;
     if (first) rmSync(calls, { force: true });
@@ -135,6 +139,17 @@ test("a nightly candidate, a React Native candidate and a nightly control are re
     assert.equal(run.status, 64, log);
     assert.match(run.stderr, /a nightly is never a stable's control/);
   });
+});
+
+test("an --out bench-sweep.mjs refuses to sweep (home, a shared temporary folder) is refused before anything is prepared", macOnly, () => {
+  for (const [out, why] of [[({ scratch }) => scratch, /holds the home folder/], [() => "/var/tmp", /is a shared temporary folder/]]) {
+    withGate({ args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle, "--out", out(c)] }, ({ run, calls, log }) => {
+      assert.equal(run.status, 64, log);
+      assert.match(run.stderr, why);
+      assert.match(run.stderr, /stable-gate: --out: .*bench-sweep\.mjs would refuse to stop a cancelled gate's app instances there/);
+      assert.deepEqual(calls, []);
+    });
+  }
 });
 
 test("a React Native control needs its own bench bundle; a GPUI control takes none", macOnly, () => {
