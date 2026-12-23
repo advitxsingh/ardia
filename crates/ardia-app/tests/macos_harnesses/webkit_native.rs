@@ -1108,14 +1108,24 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
         page::load(tab, &start);
         wait(10, || settled_on(&start));
-        page::load(tab, &pending);
-        pump(Duration::from_millis(15));
-        page::stop(tab);
+        let still_loading: Vec<u64> = (0..8)
+            .map(|step| 5 + step * 15)
+            .filter(|later| {
+                page::load(tab, &pending);
+                pump(Duration::from_millis(*later));
+                page::stop(tab);
+                let ended = wait(5, || settled_on(&start));
+                drop(server.pending.lock().expect("pending request").take());
+                !ended
+            })
+            .collect();
+        if !still_loading.is_empty() {
+            eprintln!("still loading after a Stop this many ms later: {still_loading:?}");
+        }
         run.check(
-            "a Stop a moment later still ends the load",
-            wait(5, || settled_on(&start)),
+            "a Stop up to a tenth of a second later still ends the load",
+            still_loading.is_empty(),
         );
-        drop(server.pending.lock().expect("pending request").take());
     }
 
     struct Backdrop {
