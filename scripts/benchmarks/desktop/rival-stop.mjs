@@ -8,19 +8,27 @@ const sleeper = new Int32Array(new SharedArrayBuffer(4));
 const nap = (ms) => Atomics.wait(sleeper, 0, 0, Math.max(0, ms));
 const pending = new Set();
 
-export function runCancellable(command, args, options = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { ...options, stdio: "ignore", detached: true });
-    pending.add(child);
-    child.once("error", (error) => {
-      pending.delete(child);
-      reject(error);
-    });
-    child.once("close", (status, signal) => {
-      pending.delete(child);
-      resolve({ status, signal });
-    });
+function spawnApart(command, args, options) {
+  const child = spawn(command, args, { ...options, detached: true });
+  const done = new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (status, signal) => resolve({ status, signal }));
   });
+  return { child, done };
+}
+
+export function runCancellable(command, args, options = {}) {
+  const { child, done } = spawnApart(command, args, { ...options, stdio: "ignore" });
+  pending.add(child);
+  return done.finally(() => pending.delete(child));
+}
+
+export async function openApp(args) {
+  const { child, done } = spawnApart("open", args, { stdio: ["ignore", "ignore", "pipe"] });
+  let said = "";
+  child.stderr?.on("data", (data) => (said += data));
+  const { status, signal } = await done;
+  if (status !== 0) throw new Error(`open ${args.join(" ")} failed (${signal ?? `exit ${status}`}): ${said.trim()}`);
 }
 
 function endPending() {
@@ -31,9 +39,10 @@ function endPending() {
   for (const end = performance.now() + 2000; groups.some((group) => groupAlive(group)) && performance.now() < end; ) nap(10);
 }
 
-export function stopApps(apps, { termMs = 15_000, killMs = 5_000, pollMs = 200, launchMs = 5_000, table = readProcessTable } = {}) {
+export function stopApps(apps, { termMs = 15_000, killMs = 5_000, pollMs = 200, table = readProcessTable } = {}) {
   const tracked = new Map();
   const burned = new Set();
+  const unverified = new Set();
   const pids = () => {
     const listed = [...apps].map((app) => {
       try {
@@ -47,6 +56,7 @@ export function stopApps(apps, { termMs = 15_000, killMs = 5_000, pollMs = 200, 
       rows = table();
     } catch {}
     const started = new Map((rows ?? []).map((row) => [row.pid, row.started]));
+    unverified.clear();
     return [...apps].flatMap((app, i) => {
       const seen = tracked.get(app) ?? new Map();
       tracked.set(app, seen);
@@ -58,18 +68,23 @@ export function stopApps(apps, { termMs = 15_000, killMs = 5_000, pollMs = 200, 
           seen.delete(pid);
           burned.add(pid);
         } else if (first === null && now !== undefined) seen.set(pid, now);
+        else if (!rows && first !== null) unverified.add(pid);
       }
       return [...seen.keys()];
     });
   };
+  const cancelled = performance.now();
   let remaining = pids();
-  for (const end = performance.now() + launchMs; !remaining.length && [...apps].some((app) => app.launching) && performance.now() < end; remaining = pids())
-    nap(Math.min(pollMs, end - performance.now()));
+  const stillAppearing = (app) => performance.now() - cancelled < app.launchMs && !tracked.get(app).size;
+  while ([...apps].some(stillAppearing)) {
+    nap(pollMs);
+    remaining = pids();
+  }
   for (const [signal, ms] of [["SIGTERM", termMs], ["SIGKILL", killMs]]) {
     const signalled = new Set();
     const deadline = performance.now() + ms;
     for (;;) {
-      for (const pid of remaining) if (!signalled.has(pid)) {
+      for (const pid of remaining) if (!signalled.has(pid) && !unverified.has(pid)) {
         signalled.add(pid);
         try {
           process.kill(pid, signal);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,7 +92,7 @@ test("a bench registers its browser before open and never blocks on the perflab 
   for (const bench of ["energy.mjs", "xbench.mjs"]) {
     const source = readFileSync(new URL(bench, import.meta.url), "utf8");
     const registered = source.indexOf("live.add(this)");
-    assert.ok(registered !== -1 && registered < source.indexOf('execFileSync("open"'), `${bench} registers after open`);
+    assert.ok(registered !== -1 && registered < source.indexOf("await openApp("), `${bench} registers after open`);
     assert.doesNotMatch(source, /spawnSync\([^;]*"--take"/, `${bench} takes perflab with a blocking spawnSync`);
   }
 });
@@ -109,10 +109,10 @@ const launching = `
   import { onCancel, stopApps } from "${STOP_MODULE}";
 
   spawn("sh", ["-c", '(sleep 1; exec "$0" -e "$1") &', process.execPath, ${JSON.stringify(lateBrowser)}], { stdio: "ignore" });
-  const app = { launching: true, ownPids: () => (existsSync("pid") ? [{ pid: Number(readFileSync("pid")) }] : []) };
+  const app = { launchMs: 4000, ownPids: () => (existsSync("pid") ? [{ pid: Number(readFileSync("pid")) }] : []) };
   onCancel(() => {
     try {
-      stopApps([app], { termMs: 2000, killMs: 1000, pollMs: 20, launchMs: 4000 });
+      stopApps([app], { termMs: 2000, killMs: 1000, pollMs: 20 });
     } finally {
       writeFileSync("released", existsSync("pid") ? String(isAlive(Number(readFileSync("pid")))) : "never appeared");
     }
@@ -127,7 +127,7 @@ function scratch(t, prefix) {
   const cwd = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => {
     reapers.get(cwd)?.kill("SIGKILL");
-    for (const file of ["pid", "grandchild"]) {
+    for (const file of ["pid", "grandchild", "starter", "browser", "helper", "open"]) {
       const path = join(cwd, file);
       if (existsSync(path) && isAlive(Number(readFileSync(path)))) process.kill(Number(readFileSync(path)), "SIGKILL");
     }
@@ -289,3 +289,153 @@ test("a cancel with a hung ps still stops the browser and finishes", { timeout: 
   assert.ok(Date.now() - sent < 10_000, `the cancel took ${Date.now() - sent} ms`);
   assert.equal(readFileSync(join(cwd, "released"), "utf8"), "false");
 });
+
+test("a pid seen with a start time is not signalled while the process table can't be read", { timeout: 15_000 }, async (t) => {
+  const cwd = scratch(t, "rival-blind-");
+  const stranger = spawn(process.execPath, ["-e", `
+    process.on("SIGTERM", () => require("node:fs").appendFileSync("signals", "TERM\\n"));
+    console.log("ready");
+    setInterval(() => {}, 1000);
+  `], { cwd, stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => stranger.kill("SIGKILL"));
+  await once(stranger.stdout, "data", { signal: t.signal });
+  let reads = 0;
+  const table = () => (++reads > 1 ? null : [{ pid: stranger.pid, ppid: 1, started: 1_700_000_000_000, command: "browser" }]);
+  const left = stopApps([{ ownPids: () => [{ pid: stranger.pid }] }], { termMs: 300, killMs: 300, pollMs: 20, table });
+  assert.deepEqual(left, [stranger.pid]);
+  const died = await once(stranger, "exit", { signal: AbortSignal.timeout(500) }).then(() => true, () => false);
+  assert.equal(died, false);
+});
+
+const XBENCH = fileURLToPath(new URL("./xbench.mjs", import.meta.url));
+
+const tools = {
+  plutil: `#!/bin/sh
+case "$2" in
+  CFBundleExecutable) echo Dia ;;
+  CFBundleIdentifier) echo company.dia ;;
+  *) echo 1 ;;
+esac
+`,
+  defaults: `#!/bin/sh
+echo "$1" >> "$HOME/defaults.log"
+if [ "$1" = export ]; then : > "$3"; fi
+`,
+  cp: `#!/bin/sh
+exec /bin/cp -R "$2" "$3"
+`,
+  swiftc: `#!/bin/sh
+printf '#!/bin/sh\\necho "{}"\\n' > "$4"
+chmod +x "$4"
+`,
+  launchctl: `#!/bin/sh
+`,
+};
+
+async function fakeBench(t, prefix, { open, ps }) {
+  const cwd = realpathSync(scratch(t, prefix));
+  const app = join(cwd, "Dia.app");
+  for (const dir of [join(app, "Contents"), join(cwd, "bin"), join(cwd, "lock"), join(cwd, "Library/Preferences")]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(cwd, "Library/Preferences/company.dia.plist"), "");
+  const stubbed = {
+    ...tools,
+    ...(ps ? { ps } : {}),
+    open: `#!${process.execPath}
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const cwd = ${JSON.stringify(cwd)};
+const app = ${JSON.stringify(app)};
+const hold = (name, ms) => \`require("node:fs").writeFileSync("\${name}", String(process.pid)); setTimeout(() => {}, \${ms});\`;
+const run = (code, argv0) => spawn(process.execPath, ["-e", code], { argv0, cwd, detached: true, stdio: "ignore" }).unref();
+${open}
+`,
+  };
+  for (const [name, script] of Object.entries(stubbed)) {
+    writeFileSync(join(cwd, "bin", name), script);
+    chmodSync(join(cwd, "bin", name), 0o755);
+  }
+  const env = { ...process.env, HOME: cwd, AC_LOCK_ROOT: join(cwd, "lock"), PATH: `${join(cwd, "bin")}:${process.env.PATH}` };
+  const ports = ["--port", String(await freePort()), "--page-port", String(await freePort())];
+  const start = (bench, args) => {
+    const child = spawn(process.execPath, [bench, ...args, "--out", join(cwd, "out"), ...ports], { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    t.after(() => child.kill("SIGKILL"));
+    const output = { stdout: "", stderr: "" };
+    for (const name of ["stdout", "stderr"]) child[name].on("data", (data) => (output[name] += data));
+    return { child, output, exited: once(child, "close", { signal: t.signal }) };
+  };
+  const energy = () => start(ENERGY, ["run", "--browsers", "dia", "--app", `dia=${app}`, "--rounds", "1", "--launches", "hidden", "--max-load", "1000"]);
+  return { cwd, app, start, energy };
+}
+
+for (const made of [false, true]) {
+  test(`a launch that fails ${made ? "in a run" : "while making the template"} gives the browser's preferences back once`, { timeout: 40_000 }, async (t) => {
+    const bench = await fakeBench(t, "rival-failed-", { open: "process.exit(1);" });
+    if (made) {
+      mkdirSync(join(bench.cwd, "out/templates/dia/home"), { recursive: true });
+      writeFileSync(join(bench.cwd, "out/templates/dia/template.json"), "{}");
+    }
+    const { output, exited } = bench.energy();
+    assert.equal((await exited)[0], 75, output.stderr);
+    assert.equal(readFileSync(join(bench.cwd, "defaults.log"), "utf8"), "export\ndelete\nimport\n");
+  });
+}
+
+const lateOpen = `
+run(\`setTimeout(() => {
+  const browser = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { argv0: \${JSON.stringify(app + "/Contents/MacOS/Dia")}, detached: true, stdio: "ignore" });
+  require("node:fs").writeFileSync("browser", String(browser.pid));
+  browser.unref();
+}, 7000); \${hold("starter", 8000)}\`);
+`;
+
+for (const [name, launch] of [
+  ["energy", (bench) => bench.energy()],
+  ["xbench", (bench) => bench.start(XBENCH, ["signin", "--browsers", "helium", "--app", `helium=${bench.app}`, "--base", `helium=${join(bench.cwd, "signin")}`])],
+]) {
+  for (const [cancel, open, code, send] of [
+    ["a cancel", lateOpen, 143, (child) => child.kill("SIGTERM")],
+    ["a ^C while open runs", `${lateOpen}fs.writeFileSync("open", String(process.pid)); setTimeout(() => {}, 15000);\n`, 130, (child) => process.kill(-child.pid, "SIGINT")],
+  ]) {
+    test(`${cancel} waits for ${name}'s browser for as long as its launch would`, { timeout: 40_000 }, async (t) => {
+      const bench = await fakeBench(t, "rival-slow-", { open });
+      const { child, output, exited } = launch(bench);
+      for (let i = 0; i < 400 && !existsSync(join(bench.cwd, "starter")) && child.exitCode === null; i++) await delay(25);
+      assert.ok(existsSync(join(bench.cwd, "starter")), output.stderr);
+      send(child);
+      assert.equal((await exited)[0], code, output.stderr);
+      if (code === 130) assert.equal(running(Number(readFileSync(join(bench.cwd, "open")))), true, "open did not outlive the cancel");
+      const starter = Number(readFileSync(join(bench.cwd, "starter")));
+      for (let i = 0; i < 800 && running(starter); i++) await delay(25);
+      assert.equal(running(starter), false, "the late browser's starter is still running");
+      assert.equal(running(Number(readFileSync(join(bench.cwd, "browser")))), false, "the bench left a browser that showed up late running");
+    });
+  }
+}
+
+const dyingOpen = `
+run(hold("helper", 30000), app + "/Contents/Frameworks/Helper");
+run(hold("browser", 1500), app + "/Contents/MacOS/Dia");
+`;
+const brokenPs = `#!/bin/sh
+[ "$1" = -axww ] && exit 1
+exec /bin/ps "$@"
+`;
+
+for (const [name, quitError] of [
+  ["energy", async (bench) => {
+    const { output, exited } = bench.energy();
+    assert.equal((await exited)[0], 75, output.stderr);
+    return JSON.parse(readFileSync(join(bench.cwd, "out/samples.jsonl"), "utf8")).failed;
+  }],
+  ["xbench", async (bench) => {
+    const { output, exited } = bench.start(XBENCH, ["check", "--browsers", "helium", "--app", `helium=${bench.app}`, "--gate", "off"]);
+    assert.equal((await exited)[0], 0, output.stderr);
+    return JSON.parse(output.stdout).quitError;
+  }],
+]) {
+  test(`${name} doesn't call a browser stopped when it can't list its processes`, { timeout: 40_000 }, async (t) => {
+    const bench = await fakeBench(t, "rival-unlisted-", { open: dyingOpen, ps: brokenPs });
+    assert.match(String(await quitError(bench)), /Command failed: ps /);
+    assert.equal(running(Number(readFileSync(join(bench.cwd, "helper")))), true);
+  });
+}

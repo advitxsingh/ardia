@@ -89,7 +89,7 @@ import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
 import { isGpuiApp } from "./gpui-driver.mjs";
 import { chromiumSwitches, gpuiSwitchArgs } from "./scroll-frames-arm.mjs";
-import { onCancel, runCancellable, stopApps } from "./rival-stop.mjs";
+import { onCancel, openApp, runCancellable, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -139,6 +139,7 @@ const out = resolve(opt.out);
 const port = +opt.port;
 const WIN = { x: +opt.window.split(",")[0], y: +opt.window.split(",")[1], w: 1280, h: 800 };
 const SETTLE_TEMPLATE_MS = 90_000;
+const LAUNCH_MS = 20_000;
 const HARNESS = 1;
 
 const BROWSERS = {
@@ -540,25 +541,27 @@ class Instance {
     this.t0 = Date.now();
     const main = `^${this.info.exe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`;
     live.add(this);
-    this.launching = true;
+    this.launchMs = LAUNCH_MS;
     try {
-      execFileSync("open", argv);
-      for (let i = 0; i < 1000 && !this.pid; i++) {
+      await openApp(argv);
+      for (const end = performance.now() + LAUNCH_MS; !this.pid && performance.now() < end; ) {
         const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
         if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
         else await sleep(5);
       }
-    } finally {
-      this.launching = false;
+      this.launchMs = 0;
+      if (!this.pid) throw new Error(`${this.name} didn't start`);
+      this.window = new Promise((done) => {
+        const p = spawn(acperfBin(), ["waitwindow", String(this.pid), "60"], { stdio: ["ignore", "pipe", "ignore"] });
+        let said = "";
+        p.stdout.on("data", (d) => (said += d));
+        p.on("close", (code) => done(code === 0 ? +said.trim() : NaN));
+      });
+      return this;
+    } catch (error) {
+      await this.quit();
+      throw error;
     }
-    if (!this.pid) throw new Error(`${this.name} didn't start`);
-    this.window = new Promise((done) => {
-      const p = spawn(acperfBin(), ["waitwindow", String(this.pid), "60"], { stdio: ["ignore", "pipe", "ignore"] });
-      let said = "";
-      p.stdout.on("data", (d) => (said += d));
-      p.on("close", (code) => done(code === 0 ? +said.trim() : NaN));
-    });
-    return this;
   }
   async ready(timeout = 60_000) {
     for (const end = Date.now() + timeout; Date.now() < end; await sleep(50)) {
@@ -583,13 +586,7 @@ class Instance {
     return now !== this.front && this.ownPids().some((p) => p.pid === now) ? now : 0;
   }
   async quit() {
-    const pids = () => {
-      try {
-        return this.ownPids().map((p) => p.pid);
-      } catch {
-        return this.pid && this.alive() ? [this.pid] : [];
-      }
-    };
+    const pids = () => this.ownPids().map((p) => p.pid);
     let left = pids();
     if (left.length) {
       await this.cdp.call("Browser.close").catch(() => null);
@@ -605,6 +602,7 @@ class Instance {
     this.cdp.close();
     for (const end = Date.now() + 10_000; Date.now() < end && (await this.cdp.get("/json/version")); ) await sleep(200);
     this.prefs?.restore();
+    this.prefs = null;
     live.delete(this);
     if (info(this.app).version !== this.info.version) throw new Fatal(`${this.name}'s copy changed version (${this.info.version} → ${info(this.app).version}): it updated itself`);
   }

@@ -44,7 +44,7 @@ import { parseArgs } from "node:util";
 import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../lib/instance.mjs";
 import { median } from "./median.mjs";
 import { kindOf, processRows } from "./processes.mjs";
-import { onCancel, runCancellable, stopApps } from "./rival-stop.mjs";
+import { onCancel, openApp, runCancellable, stopApps } from "./rival-stop.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "../../..");
@@ -87,6 +87,7 @@ const log = (...a) => console.error(`[energy ${new Date().toISOString().slice(11
 const out = resolve(opt.out);
 const port = +opt.port;
 const WIN = { x: 40, y: 80, w: 1280, h: 800 };
+const LAUNCH_MS = 20_000;
 
 const SITES = [
   { id: "canvas", url: "https://www.instructure.com/canvas" },
@@ -449,35 +450,31 @@ class Instance {
     const argv = ["-g", "-n", ...Object.entries(this.env()).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "-a", this.app, "--args", ...this.args()];
     this.t0 = Date.now();
     live.add(this);
-    this.launching = true;
+    this.launchMs = LAUNCH_MS;
     try {
-      execFileSync("open", argv);
-      for (let i = 0; i < 400 && !this.pid; i++) {
+      await openApp(argv);
+      for (const end = performance.now() + LAUNCH_MS; !this.pid && performance.now() < end; ) {
         const r = spawnSync("pgrep", ["-f", exeRe(this.info.exe)], { encoding: "utf8" });
         if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
         else await sleep(25);
       }
-    } finally {
-      this.launching = false;
+      this.launchMs = 0;
+      if (!this.pid) throw new Error(`${this.name} didn't start`);
+      for (const end = Date.now() + 60_000; Date.now() < end; await sleep(100)) {
+        if (!this.alive()) throw new Error(`${this.name} died at launch`);
+        if (await this.cdp.browser().catch(() => null)) return this;
+      }
+      throw new Error(`${this.name}: no CDP endpoint on ${port}`);
+    } catch (error) {
+      await this.quit();
+      throw error;
     }
-    if (!this.pid) throw new Error(`${this.name} didn't start`);
-    for (const end = Date.now() + 60_000; Date.now() < end; await sleep(100)) {
-      if (!this.alive()) throw new Error(`${this.name} died at launch`);
-      if (await this.cdp.browser().catch(() => null)) return this;
-    }
-    throw new Error(`${this.name}: no CDP endpoint on ${port}`);
   }
   async hold(ms) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(Math.min(2000, Math.max(0, end - Date.now())))) this.watched();
   }
   async quit() {
-    const pids = () => {
-      try {
-        return this.ownPids().map((p) => p.pid);
-      } catch {
-        return this.pid && this.alive() ? [this.pid] : [];
-      }
-    };
+    const pids = () => this.ownPids().map((p) => p.pid);
     let left = pids();
     if (left.length) {
       await this.cdp.call("Browser.close").catch(() => null);
@@ -493,6 +490,7 @@ class Instance {
     this.cdp.close();
     for (const end = Date.now() + 10_000; Date.now() < end && (await this.cdp.get("/json/version")); ) await sleep(200);
     this.prefs?.restore();
+    this.prefs = null;
     live.delete(this);
   }
 }
