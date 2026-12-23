@@ -5132,7 +5132,8 @@ test("ios-release exports the signed IPA on 6-vCPU Blacksmith, uploads on free m
 
   assert.equal(upload["runs-on"], "macos-26");
   assert.equal(upload.needs, "release");
-  assert.equal(upload.if, "${{ !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}");
+  const ownerGate = release.if.split(" && ").slice(0, 2).join(" && ");
+  assert.equal(upload.if, `${ownerGate} && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}`);
   assert.equal(upload.env, undefined);
   const download = upload.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"));
   assert.equal(download.with.name, "ios-release-ipa");
@@ -5142,7 +5143,7 @@ test("ios-release exports the signed IPA on 6-vCPU Blacksmith, uploads on free m
   assert.match(send.run, /xcrun altool --upload-app/);
 
   assert.deepEqual(waitUpload.needs, ["release", "upload"]);
-  assert.equal(waitUpload.if, "${{ !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}");
+  assert.equal(waitUpload.if, `${ownerGate} && !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}`);
 
   const dir = mkdtempSync(join(tmpdir(), "ios-upload-step-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
