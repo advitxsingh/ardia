@@ -119,6 +119,8 @@ Storage
   Coming back stops a clear that is still running, so it never deletes what the new visit opens, and the next exit
   finishes it. A video in Picture in Picture holds the clear off until the next exit or launch. A new store of tab or
   history data must be added to `LiveServices.forgetStoredBrowsing`.
+- Talk to Me's old `UserDefaults` copy stays until a later launch finds the Rust value saved, and follows changes until
+  then, because store writes are queued and one can be lost (#14812).
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
