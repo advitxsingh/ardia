@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { QUICK_COUNTS, QUICK_GATE_ROWS, gateVerdict, quickRoundProblems } from "./gate-verdict.mjs";
+import { readFileSync } from "node:fs";
+import { GATE_ROWS, QUICK_COUNTS, QUICK_GATE_ROWS, gateVerdict, notMeasured, quickRoundProblems, unmeasuredPower, verdictTable } from "./gate-verdict.mjs";
 import { QUICK_ROW_NAMES, summary } from "./native-summary.mjs";
 import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
@@ -85,6 +86,46 @@ test("energy rows are judged only from runs on an awake, unlocked screen, and a 
   assert.equal(locked.rows.find((r) => r.label === "idle power, visible window").missing, true);
   const awake = gateVerdict([round(withEnergy(100), withEnergy(400)), round(withEnergy(110), withEnergy(420))], { rows: QUICK_GATE_ROWS });
   assert.ok(awake.fails.includes("idle power, visible window"));
+});
+
+test("a power row that wasn't measured says why, never shows a number and is named beside the pass", () => {
+  const watts = (milliwatts) => ({ total: { cpu: 1, wakeups: 10, milliwatts }, kinds: {}, framesPerSec: 0 });
+  const awake = { asleep: false, locked: false };
+  const full = { display: awake, videoPlaying: true, idle: watts(100), video: watts(900) };
+  const judge = (energy, rows = QUICK_GATE_ROWS) => {
+    const side = { ...results(), energy };
+    const raw = [{ control: side, candidate: side }, { control: side, candidate: side }];
+    const v = gateVerdict(raw.map((r) => ({ control: summary(r.control), candidate: summary(r.candidate) })), { rows, unmeasured: unmeasuredPower(raw) });
+    return { v, table: verdictTable(v, ["control", "candidate"], "limit"), said: notMeasured(v) };
+  };
+  assert.doesNotMatch(judge([full]).table, /power.*NOT MEASURED/);
+  for (const [run, row, why] of [
+    [{ ...full, video: null, videoPlaying: false }, "video power", /no video was opened/],
+    [{ ...full, videoPlaying: false }, "video power", /the video didn't play/],
+    [{ ...full, idle: watts(NaN) }, "idle power, visible window", /macOS gave no energy count/],
+    [{ ...full, display: { asleep: false, locked: true } }, "video power", /the screen was locked/],
+    [{ ...full, display: { asleep: true, locked: false } }, "idle power, visible window", /the screen was asleep/],
+    [undefined, "video power", /the energy phase didn't run/],
+  ]) {
+    const { v, table, said } = judge(run ? [run] : []);
+    const line = table.split("\n").find((l) => l.startsWith(`| ${row} |`));
+    assert.match(line, /NOT MEASURED/);
+    assert.match(line, why);
+    assert.doesNotMatch(line, /pass|[0-9]/);
+    assert.match(said, new RegExp(`NOT MEASURED: .*${row}`));
+    assert.deepEqual(v.problems, []);
+    const stable = judge(run ? [run] : [], GATE_ROWS.filter(([label]) => label === row)).v;
+    assert.match(stable.problems.join(), why, "a stable's gate is invalid without its power rows");
+  }
+});
+
+test("the energy count is the process's own, which Apple silicon fills in, and a zero count is no measurement", () => {
+  const probe = readFileSync(new URL("./acperf.swift", import.meta.url), "utf8");
+  assert.match(probe, /"energyNj": info\.ri_energy_nj/);
+  assert.doesNotMatch(probe, /ri_billed_energy/);
+  const bench = readFileSync(new URL("./native-bench.mjs", import.meta.url), "utf8");
+  assert.match(bench, /const countsEnergy = b\.some\(\(u\) => u\.energyNj > 0\)/);
+  assert.match(bench, /opt\["video-file"\] \?\?= ownVideo\(\)/);
 });
 
 test("a quick verdict with fewer than two rounds is invalid", () => {
