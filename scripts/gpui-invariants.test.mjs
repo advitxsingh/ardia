@@ -303,6 +303,34 @@ test("the gesture mode scanner reads only what a wait polls, and lets a wait for
   ]) assert.deepEqual(gestureModePolls(allowed), [], allowed);
 });
 
+const groupFns = (code) => rustFns(maskLiterals(code))
+  .filter(({ body }) => /\b(?:push_group|sliding_fade)\s*\(/.test(body));
+const timedGroupAsserts = (code) => groupFns(code)
+  .filter(({ body }) => /\brun_main_queue\s*\([^)]*\)\s*;\s*assert/.test(body))
+  .map(({ name }) => name);
+const unwaitedGroupDraws = (code) => groupFns(code)
+  .filter(({ body }) => body.split(/\.\s*draw\s*\(/).slice(0, -1).some((before) => !/\bwait_for_group_drawables\s*\(/.test(before)))
+  .map(({ name }) => name);
+
+test("the group drawable scanner wants a wait before every raw draw, closures included", () => {
+  const wait = "gpui_macos::wait_for_group_drawables(&*window, &scene).unwrap();";
+  const build = "let scene = || { scene.push_group(alpha); };";
+  for (const body of [
+    `${build} let draw = || window.draw(&scene);`,
+    `${build} drawn(&*window, &scene); let fade = || { window.draw(&scene) };`,
+    `${build} ${wait} window.draw(&scene); window.draw(&scene);`,
+    `${build} window.draw(&scene); ${wait}`,
+    "let next = move || unsafe { (*window_ptr).draw(&sliding_fade(step, scale)) };",
+  ]) assert.deepEqual(unwaitedGroupDraws(`fn fades() {\n${body}\n}`), ["fades"], body);
+  for (const allowed of [
+    `${build} let draw = || drawn(&*window, &scene);`,
+    `${build} let fade = || { ${wait} window.draw(&scene) };`,
+    "window.draw(&scene);",
+  ]) assert.deepEqual(unwaitedGroupDraws(`fn fades() {\n${allowed}\n}`), [], allowed);
+  assert.deepEqual(timedGroupAsserts(`fn fades() {\n${build} run_main_queue(0.15);\nassert!(shows_layer());\n}`), ["fades"]);
+  assert.deepEqual(timedGroupAsserts(`fn fades() {\n${build} assert!(run_main_queue_until(|| presented())); assert!(shows_layer());\n}`), []);
+});
+
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
@@ -318,6 +346,16 @@ test("macOS attached tests wait for a drawable before asserting a draw, and wait
       gestureModePolls(withoutComments(read(path))),
       [],
       `${path}: wait for gesture_entries; an idle window can enter and leave gesture mode within one turn of the run loop, so a poll for it can miss both`,
+    );
+    assert.deepEqual(
+      unwaitedGroupDraws(withoutComments(read(path))),
+      [],
+      `${path}: draw a group through drawn(), or call wait_for_group_drawables before each raw draw; a group whose drawable misses the frame budget is left out of that frame, and a fade doesn't ask for another`,
+    );
+    assert.deepEqual(
+      timedGroupAsserts(withoutComments(read(path))),
+      [],
+      `${path}: wait for deferred_presents_pending to reach 0 before asserting on a group's layer; the layer shows when its frame presents, which can take longer than a fixed wait`,
     );
   }
   const text = withoutComments(read(attached));

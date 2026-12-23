@@ -4462,6 +4462,8 @@ mod macos {
                         Look::PerElement(alpha)
                     });
                     gpui_macos::wait_for_drawable(&*window).expect("a drawable to draw into");
+                    gpui_macos::wait_for_group_drawables(&*window, &scene)
+                        .expect("a drawable for the fade");
                     let started = std::time::Instant::now();
                     assert!(
                         window.draw(&scene),
@@ -5218,7 +5220,12 @@ mod macos {
                 scene.pop_group();
             }
             scene.finish();
-            window.draw(&scene)
+            drawn(&*window, &scene)
+        };
+        let presented = || {
+            run_main_queue_until(|| {
+                window.debug_state()["renderer"]["deferred_presents_pending"] == 0
+            })
         };
         let shows_layer = || {
             shown_classes(content_view)
@@ -5226,7 +5233,7 @@ mod macos {
                 .any(|class| class == "GPUICompositedGroupView")
         };
         assert!(draw(Some(0.4)));
-        run_main_queue(0.15);
+        assert!(presented(), "{}", window.debug_state());
         assert!(shows_layer(), "the fading frame shows its layer");
         let stall = gpui_macos::stall_gpu_queue(&*window).expect("a stalled GPU queue");
         assert!(draw(None), "the frame without the fade is submitted");
@@ -5236,7 +5243,7 @@ mod macos {
         );
         assert!(draw(Some(0.6)), "the next fade is submitted behind it");
         stall.release();
-        run_main_queue(0.3);
+        assert!(presented(), "{}", window.debug_state());
         assert!(
             shows_layer(),
             "the newest fade shows its layer once the frames behind the stall present"
@@ -5300,8 +5307,11 @@ mod macos {
                     return;
                 }
                 next.set(step + 1);
+                let scene = sliding_fade(step, scale);
+                gpui_macos::wait_for_group_drawables(unsafe { &*window_ptr }, &scene)
+                    .expect("a drawable for the fade");
                 let before = composited_frames();
-                unsafe { (*window_ptr).draw(&sliding_fade(step, scale)) };
+                unsafe { (*window_ptr).draw(&scene) };
                 let on_link =
                     unsafe { (*window_ptr).debug_state()["frame_source"]["attached"] == true };
                 if composited_frames() > before {
