@@ -48,6 +48,7 @@ public final class SyncCoordinator {
   @ObservationIgnored private var cycleTask: Task<Void, Never>?
   @ObservationIgnored private var cycleAgain = false
   @ObservationIgnored private var lastCycleSucceeded = false
+  @ObservationIgnored private var stopGeneration = 0
   @ObservationIgnored private var connecting: Task<Bool, Never>?
   @ObservationIgnored private var starting: Task<Void, Never>?
   @ObservationIgnored private var foregroundTimer: Task<Void, Never>?
@@ -87,7 +88,8 @@ public final class SyncCoordinator {
 
   public func start() async {
     if events == nil { listenForEvents() }
-    while session == nil {
+    let generation = stopGeneration
+    while session == nil, !Task.isCancelled, generation == stopGeneration {
       if let connecting {
         _ = await connecting.value
         continue
@@ -440,6 +442,7 @@ public final class SyncCoordinator {
     let local = await LocalBrowsingBuilder.build(client: client, deviceName: deviceName, fetchedDue: due)
     do {
       let cycle = try await session.cycle(local, deadline: deadline)
+      guard !isStopping, self.session === session else { return }
       fetchedDue = cycle.visitsDue
       pending = cycle.pending
       if cycle.chainSeen, var pairing, !pairing.chainSeen {
@@ -462,6 +465,7 @@ public final class SyncCoordinator {
         if !notices.isEmpty { onReceivedTabs?(notices) }
       }
     } catch {
+      guard !isStopping, self.session === session else { return }
       switch CoreMapping.error(error) {
       case .sync(.damaged): health = .needsReset
       case .sync(.folderUnreadable): health = .folderProblem
@@ -583,6 +587,7 @@ public final class SyncCoordinator {
 
   func legacyInboxAllowsSync() async -> Bool {
     let allowed = await replayLegacyInbox()
+    guard !Task.isCancelled else { return false }
     isHeldByLegacyInbox = !allowed
     guard !allowed else { return true }
     Self.log.info("sync.legacy-inbox.held")
@@ -708,7 +713,9 @@ public final class SyncCoordinator {
   }
 
   public func useFolder(_ url: URL) async -> Bool {
+    let generation = stopGeneration
     while let connecting { _ = await connecting.value }
+    guard generation == stopGeneration, !isStopping else { return false }
     isConnecting = true
     let interrupted = session == nil ? starting : nil
     interrupted?.cancel()
@@ -718,6 +725,7 @@ public final class SyncCoordinator {
         self.isConnecting = false
       }
       await interrupted?.value
+      guard !Task.isCancelled else { return false }
       return await self.connect(to: url)
     }
     connecting = task
@@ -742,6 +750,7 @@ public final class SyncCoordinator {
       return false
     }
     let check = await Self.check(secret: entropy, folder: url)
+    guard !Task.isCancelled else { return false }
     switch check {
     case .matches, .noSyncData:
       break
@@ -753,13 +762,19 @@ public final class SyncCoordinator {
       return false
     }
     await retirePending()
-    guard await legacyInboxAllowsSync() else {
+    guard !Task.isCancelled else { return false }
+    let allowed = await legacyInboxAllowsSync()
+    guard !Task.isCancelled else { return false }
+    guard allowed else {
       folderProblem = String(localized: "Ardia is still applying history changes from before the update. Try again in a moment.")
       return false
     }
     do {
       let deviceId = try syncNewDeviceId()
+      var installed = false
+      defer { if Task.isCancelled, !installed { secrets.remove(deviceId: deviceId) } }
       try await secrets.save(entropy: entropy, deviceId: deviceId)
+      guard !Task.isCancelled else { return false }
       let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let ghosts = SyncStopping.unique(replaced + LegacySyncPairing.retiring(directory: paths.sync), excluding: deviceId)
@@ -772,13 +787,15 @@ public final class SyncCoordinator {
       SyncStopping.clear(directory: paths.sync)
       LegacySyncPairing.clearRetiring(directory: paths.sync)
       self.pairing = pairing
+      installed = true
       clearPendingEntropy()
       phraseAdded = false
       folderProblem = nil
       health = .connecting
       await begin(pairing: pairing, secret: (try? secrets.startSecret(deviceId: deviceId)) ?? entropy, folderURL: url)
-      return true
+      return !Task.isCancelled
     } catch {
+      guard !Task.isCancelled else { return false }
       folderProblem = String(localized: "Ardia couldn’t finish connecting. Try again.")
       return false
     }
@@ -790,7 +807,9 @@ public final class SyncCoordinator {
   }
 
   private func reconnect(to url: URL, bookmark: Data, pairing: SyncPairing, secret: Data) async -> Bool {
-    guard await Self.check(secret: secret, folder: url) == .matches else {
+    let check = await Self.check(secret: secret, folder: url)
+    guard !Task.isCancelled else { return false }
+    guard check == .matches else {
       folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
       return false
     }
@@ -804,12 +823,14 @@ public final class SyncCoordinator {
     folderProblem = nil
     health = .connecting
     await begin(pairing: updated, secret: secret, folderURL: url)
-    return true
+    return !Task.isCancelled
   }
 
   private func changeFolder(to url: URL, bookmark: Data, pairing: SyncPairing, session: SyncClient) async -> Bool {
     guard let secret = try? secrets.startSecret(deviceId: pairing.deviceId) else { return false }
-    guard await Self.check(secret: secret, folder: url) == .matches else {
+    let check = await Self.check(secret: secret, folder: url)
+    guard !Task.isCancelled else { return false }
+    guard check == .matches else {
       folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
       health = .folderProblem
       return false
@@ -819,9 +840,11 @@ public final class SyncCoordinator {
     do {
       try await session.session.changeFolder(folder: folder, folderIdentity: identity)
     } catch {
+      guard !Task.isCancelled else { return false }
       health = .folderProblem
       return false
     }
+    guard !Task.isCancelled else { return false }
     var updated = pairing
     updated.folderBookmark = bookmark
     updated.folderName = url.lastPathComponent
@@ -832,7 +855,7 @@ public final class SyncCoordinator {
     use(folder)
     folderProblem = nil
     await cycleNow()
-    return true
+    return !Task.isCancelled
   }
 
   public func setDeviceName(_ name: String) {
@@ -845,9 +868,13 @@ public final class SyncCoordinator {
   }
 
   public func stop() async -> Bool {
-    guard let pairing else { return true }
     guard !isStopping else { return false }
-    do { try SyncStopping.record(pairing, directory: paths.sync) } catch { return false }
+    if let pairing {
+      do { try SyncStopping.record(pairing, directory: paths.sync) } catch { return false }
+    }
+    stopGeneration += 1
+    connecting?.cancel()
+    guard let pairing else { return true }
     isStopping = true
     defer { isStopping = false }
     cancelCycle()

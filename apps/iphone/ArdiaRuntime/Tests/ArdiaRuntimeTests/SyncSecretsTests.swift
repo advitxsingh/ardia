@@ -61,7 +61,9 @@ struct SyncSecretsTests {
     var passcodeSet = true
     var answer: VaultKeyProblem?
     var sealProblem: VaultKeyProblem?
+    var beforeSeal: (@Sendable () async -> Void)?
 
+    func onNextSeal(_ action: @escaping @Sendable () async -> Void) { beforeSeal = action }
     func set(passcodeSet: Bool) { self.passcodeSet = passcodeSet }
     func set(answer: VaultKeyProblem?) { self.answer = answer }
     func set(sealProblem: VaultKeyProblem?) { self.sealProblem = sealProblem }
@@ -71,7 +73,10 @@ struct SyncSecretsTests {
       guard passcodeSet else { throw .passcodeRequired }
     }
 
-    func seal(_ secret: Data) throws(VaultKeyProblem) -> Data {
+    func seal(_ secret: Data) async throws(VaultKeyProblem) -> Data {
+      let action = beforeSeal
+      beforeSeal = nil
+      await action?()
       try prepare()
       if let sealProblem { throw sealProblem }
       guard let sealed = try? ChaChaPoly.seal(secret, using: key).combined else { throw .failed }
@@ -407,9 +412,10 @@ struct SyncSecretsTests {
     let old = scratch.root.appending(path: "Ardia Sync/\(chain)", directoryHint: .isDirectory)
     let new = scratch.root.appending(path: "Moved Sync/\(chain)", directoryHint: .isDirectory)
     for folder in [old, new] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-    let connecting = Task { await sync.useFolder(new.deletingLastPathComponent()) }
-    _ = await runtime.open(paths: scratch.paths)
-    #expect(await connecting.value)
+    let opening = Task { await runtime.open(paths: scratch.paths) }
+    #expect(sync.session == nil)
+    #expect(await sync.useFolder(new.deletingLastPathComponent()))
+    _ = await opening.value
     await starting.value
     await sync.cycleNow()
     #expect(sync.pairing?.folderName == "Moved Sync")
@@ -451,6 +457,31 @@ struct SyncSecretsTests {
     #expect(sync.pairing == nil)
     #expect(sync.session == nil)
     #expect(sync.health == .off)
+    await runtime.close()
+  }
+
+  @Test("Stopping while a new code is being saved leaves sync off and removes the new key", .timeLimit(.minutes(1)))
+  func stopDuringConnection() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    await keys.onNextSeal { #expect(await sync.stop()) }
+    #expect(await sync.useFolder(folder) == false)
+    #expect(sync.pairing == nil)
+    #expect(sync.session == nil)
+    #expect(sync.health == .off)
+    #expect(sync.folderProblem == nil)
+    #expect(sync.phraseAdded)
+    let empty = items.state.withLock { $0.items.isEmpty }
+    #expect(empty)
+    #expect(!FileManager.default.fileExists(atPath: sync.pairingStore.file.path(percentEncoded: false)))
     await runtime.close()
   }
 
