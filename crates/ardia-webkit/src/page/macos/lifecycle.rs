@@ -92,7 +92,7 @@ pub(super) fn handle_of(web: &WKWebView) -> NativeViewHandle {
 }
 
 pub(super) fn still_idle(web: &WKWebView) -> bool {
-    unsafe { web.URL().is_none() && !web.isLoading() }
+    shown_address(web).is_none() && !still_loading(web)
 }
 
 pub(super) fn start_loading(web: &WKWebView, url: &str) -> Option<Retained<WKNavigation>> {
