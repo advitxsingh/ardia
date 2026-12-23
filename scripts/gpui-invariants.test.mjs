@@ -2662,8 +2662,9 @@ test("the corner plate rule rejects the raw page-top anchors it targets", () => 
 });
 
 const silentCaretQueries = (source) => {
-  const body = functionBody(maskLiterals(production(source)), "bounds_for_range");
-  return body && /\?|\bNone\b/.test(body) ? ["bounds_for_range"] : [];
+  const text = maskLiterals(production(source));
+  const bodies = [...text.matchAll(/\bfn bounds_for_range\b/g)].map(({ index }) => functionBody(text.slice(index), "bounds_for_range") ?? "");
+  return bodies.filter((body) => /\?|\bNone\b/.test(body)).map(() => "bounds_for_range");
 };
 
 test("an input field always tells the input method where its caret is, even before it has painted text", () => {
@@ -2675,6 +2676,7 @@ test("the caret query rule rejects a field that gives up before it has laid out 
   assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    let line = self.viewport.layout()?;\n    Some(line.bounds())\n}"), ["bounds_for_range"]);
   assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    if empty { return None; }\n    Some(bounds)\n}"), ["bounds_for_range"]);
   assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    let Some(line) = self.viewport.layout() else {\n        return Some(edge);\n    };\n    Some(line.bounds())\n}"), []);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    Some(edge)\n}\n\nfn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    None\n}"), ["bounds_for_range"]);
   assert.deepEqual(silentCaretQueries("fn other(&mut self) -> Option<u8> {\n    self.layout()?\n}"), []);
   assert.deepEqual(silentCaretQueries("#[cfg(test)]\nmod tests {\n    fn bounds_for_range() -> Option<u8> { None }\n}"), []);
 });
