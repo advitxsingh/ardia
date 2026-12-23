@@ -1262,14 +1262,16 @@ static void TestDeterministicLifecycleSweep() {
   bool shown = true, attached = true, has_fresh_click = false;
   int click_flags = 0; std::string peek_mode = "shift";
   uint32_t rng = 0x5eed1234u;
-  auto next = [&]() { rng = rng * 1664525u + 1013904223u; return rng; };
-  for (int step = 0; step < 300; ++step) {
+  auto next = [&]() { rng = rng * 1664525u + 1013904223u; return rng >> 16; };
+  int key_changes = 0, peeks = 0, splits = 0;
+  for (int step = 0; step < 5000; ++step) {
     const uint32_t op = next() % 8;
     if (op == 0) {
       shown = !shown; host.hosted_[&browser].shown = shown ? "sweep" : "";
     } else if (op == 1) {
       const char* modes[] = {"shift", "alt", "off"}; peek_mode = modes[next() % 3];
       ConfigureLinuxPageLinks(base::DictValue().Set("peek", peek_mode).Set("split", "altShift"));
+      ++key_changes;
     } else if (op == 2) {
       const int choices[] = {kLinuxLinkShift, kLinuxLinkAlt, kLinuxLinkAlt | kLinuxLinkShift};
       click_flags = choices[next() % 3]; ClickRelease(*current, click_flags); has_fresh_click = true;
@@ -1286,6 +1288,7 @@ static void TestDeterministicLifecycleSweep() {
       } else if (should_peek || should_split) {
         assert(host.sent_events.size() == before_e + 1 && host.sent_events.back().key == "sweep");
         assert(*host.sent_events.back().data.FindString("disposition") == (should_peek ? "peek" : "split"));
+        ++(should_peek ? peeks : splits);
         has_fresh_click = false;
       } else if (has_fresh_click && click_flags == kLinuxLinkShift) {
         assert(host.sent_events.size() == before_e + 1 && *host.sent_events.back().data.FindString("disposition") == "window");
@@ -1316,6 +1319,7 @@ static void TestDeterministicLifecycleSweep() {
       host.AttachPageChannel(current.get()); attached = true;
     }
   }
+  assert(key_changes > 0 && peeks > 0 && splits > 0);
   LinuxPageChannel::Instances().clear();
   AppTabObserver::All().clear();
 }
