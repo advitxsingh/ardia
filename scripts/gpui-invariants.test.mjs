@@ -711,6 +711,39 @@ test("every macOS glass view is built with adaptive appearance off", () => {
   assert.match(read("scripts/lint-patterns.sh"), /^gpui_rules='[^'\n]*\bglass-view-outside-constructor\b/m);
 });
 
+test("an open popover and a drawn frame reuse what macOS said about the screens until it says they changed (#15267)", () => {
+  const gpui = "third_party/gpui";
+  const popovers = "crates/ardia-app/swift/popovers/Popovers.swift";
+  const code = (path) => path.endsWith(".rs") ? maskLiterals(production(read(path))) : withoutComments(read(path));
+  const sources = ["crates", gpui].flatMap((dir) => files(dir, (path) => /\.(?:rs|swift|mm|m)$/.test(path) && !/(?:^|\/)[^/]*tests?\.rs$/.test(path)));
+  assert.deepEqual(sources.filter((path) => /\bvisibleFrame\b/.test(code(path))), [
+    "crates/ardia-app/src/acted_full_screen/macos.rs",
+    "crates/ardia-app/src/host_window/macos.rs",
+    "crates/ardia-app/src/window_frames/macos/placement.rs",
+    "crates/ardia-app/src/window_frames/macos/utility.rs",
+    popovers,
+    "crates/ardia-engine/src/macos/bridge.mm",
+    "crates/ardia-engine/src/macos/pip/ArdiaPiPController+Swipe.mm",
+    "crates/ardia-engine/src/macos/pip/ArdiaPiPController.mm",
+    "crates/ardia-engine/src/macos/pip/ArdiaPiPZoom.mm",
+    "crates/ardia-webkit/src/dropdown/macos.rs",
+    `${gpui}/gpui_macos/src/display.rs`,
+    `${gpui}/gpui_macos/src/fast/anchored_popup.rs`,
+    `${gpui}/gpui_macos/src/window.rs`,
+  ], "visibleFrame can wait on macOS for seconds: keep the answer until the screens change, then list the file here");
+  const host = code(popovers);
+  assert.equal(host.match(/\.visibleFrame\b/g).length, 1);
+  assert.match(block(host, /private func freeArea\(of screen: NSScreen\) -> NSRect \{([\s\S]*?)\n  \}/, "the free area keeper"), /keptFreeArea\.screen == frame \{ return keptFreeArea\.area \}\s*let area = screen\.visibleFrame\s*keptFreeArea = \(frame, area\)/);
+  assert.match(block(host, /\n  func finish\(\) \{([\s\S]*?)\n  \}/, "finish"), /keptFreeArea = nil/);
+  assert.match(host, /didChangeScreenParametersNotification, object: nil, queue: \.main\s*\) \{ \[weak self\] _ in\s*self\?\.keptFreeArea = nil\s*self\?\.reposition\(\)/);
+  const fn = (path, name) => rustFns(code(`${gpui}/${path}`)).find((fn) => fn.name === name)?.body ?? "";
+  assert.match(fn("gpui/src/window.rs", "display"), /cx\.platform\.known_display\(self\.display_id\?\)/);
+  assert.match(fn("gpui_macos/src/platform.rs", "known_display"), /MacDisplay::known\(id\)/);
+  assert.match(fn("gpui_macos/src/display.rs", "known"), /let generation = crate::window::display_generation\(\);[\s\S]*\*listed_at == generation \{\s*search\(listed\)[\s\S]*kept\.or_else\(\|\| \{[\s\S]*Self::all\(\)[\s\S]*LISTED_DISPLAYS\.set\(\(generation, listed\)\);/);
+  assert.match(fn("gpui/src/app.rs", "find_display"), /\{\s*self\.displays\(\)\s*\.iter\(\)/, "placing a window asks macOS");
+  assert.match(fn("gpui_macos/src/display.rs", "find_by_id"), /\{\s*Self::all\(\)\.find\(/, "placing a window asks macOS");
+});
+
 function rawEngineGlass(code) {
   let rest = code;
   for (const helper of code.matchAll(/\bNewGlassView\s*\([^)]*\)\s*\{/g)) {
@@ -3575,6 +3608,56 @@ test("Rust files stay within 600 production lines and structs within three bool 
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
 });
 
+function viewsByAppearance(sources) {
+  const builtLook = /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/g;
+  const codes = sources.map((text) => blankLiterals(production(text)));
+  const inherent = new Map();
+  for (const code of codes) {
+    for (const match of code.matchAll(/\bimpl(?:<[^{}]*?>)?\s+(\w+)(?:<(?:(?!\sfor\s)[^{}])*>)?\s*(?:where\b[^{}]*)?\{/g)) {
+      const body = code.slice(match.index, closingBrace(code, match.index) + 1);
+      inherent.set(match[1], (inherent.get(match[1]) ?? "") + body);
+    }
+  }
+  const keepsLook = (code, match) => {
+    const open = structBodyStart(code, match.index + match[0].length);
+    return open >= 0 && /[\s{]\w+\s*:\s*(?:crate::look::)?Look\s*[,}]/.test(code.slice(open, closingBrace(code, open) + 1));
+  };
+  const views = codes.flatMap((code) => [...code.matchAll(/\bstruct (\w+)/g)].filter((match) => keepsLook(code, match)).map(([, name]) => name))
+    .filter((name) => (inherent.get(name) ?? "").search(builtLook) >= 0);
+  const follows = (name) => {
+    const code = inherent.get(name);
+    const reaches = (body, found, seen = new Set()) => found(body) || matches(body, new RegExp(`\\b(?:this|view|self|Self|${name})\\s*(?:\\.|::)\\s*(\\w+)`, "g")).some((callee) => {
+      if (seen.has(callee)) return false;
+      seen.add(callee);
+      return reaches(functionBody(code, callee) ?? "", found, seen);
+    });
+    const refreshes = (body) => /\blook\s*\.\s*refresh\(/.test(body);
+    const observes = (body) => [...body.matchAll(/\bobserve_window_appearance\(/g)]
+      .some((match) => reaches(body.slice(match.index, closingParen(body, match.index + match[0].length - 1)), refreshes));
+    const constructors = [...code.matchAll(builtLook)].map((match) => code.slice(code.lastIndexOf("fn ", match.index)))
+      .filter((from) => !/\bself\b/.test(from.slice(0, from.indexOf("{"))));
+    return constructors.length > 0 && constructors.every((from) => reaches(from.slice(0, closingBrace(from, 0) + 1), observes));
+  };
+  return { views, stale: views.filter((name) => !follows(name)) };
+}
+
+test("every view that keeps a Look refreshes it when the system switches between light and dark (#14783)", () => {
+  const view = (handler) => [
+    "struct Card { look: Look }\nimpl Card { fn new() { let look = Look::new(&state, \"\", window.appearance()); Self::follow(window, cx); } fn sync(&mut self) { self.look.refresh(&state); } }",
+    `impl Card { fn follow() { cx.observe_window_appearance(window, |view, window, cx| ${handler}).detach(); } }`,
+  ];
+  assert.deepEqual(viewsByAppearance(view("view.sync(window, cx)")), { views: ["Card"], stale: [] });
+  assert.deepEqual(viewsByAppearance(view("cx.notify()")).stale, ["Card"]);
+  const uncalled = view("view.sync(window, cx)").map((text) => text.replace("Self::follow(window, cx);", ""));
+  assert.deepEqual(viewsByAppearance(uncalled).stale, ["Card"]);
+  const borrowed = (handler) => view(handler).map((text, at) => text.replace("struct Card", "struct Card<'a>").replace("impl Card", at ? "impl Card<'_>" : "impl<'a> Card<'a>"));
+  assert.deepEqual(viewsByAppearance(borrowed("view.sync(window, cx)")), { views: ["Card"], stale: [] });
+  assert.deepEqual(viewsByAppearance(borrowed("cx.notify()")).stale, ["Card"]);
+  const { views, stale } = viewsByAppearance(rust(ui).map(read));
+  assert.ok(views.length > 5, `found only ${views}`);
+  assert.deepEqual(stale, [], "observe_window_appearance must reach look.refresh, or the open window keeps its old colours");
+});
+
 test("the Rust ratchet catches new and growing files and structs at their exact boundaries", () => {
   const path = "crates/demo/src/lib.rs";
   const clean = { productionLines: {}, structBools: {} };
@@ -4362,7 +4445,65 @@ function occludingHoverCardBodies(source) {
   return [...code.matchAll(/\b(?:glass_panel|popover|(?:popover|command|control|sheet|solid)_panel)\s*\(|\.\s*occlude\s*\(/g)].map((m) => m[0].replace(/\s+/g, ""));
 }
 
-test("hover card bodies never occlude the hover_card shell that dismisses them on leave", () => {
+function resolvedHoverPalette(body, at, palette) {
+  const local = /^&?\s*(\w+)\s*\.\s*p$/.exec(palette);
+  let look;
+  if (local) {
+    const binding = [...body.slice(0, at).matchAll(letHeads)]
+      .findLast((head) => head[1] === local[1] && enclosingBlock(body, head.index)[1] > at);
+    if (!binding || /^let\s+mut\b/.test(binding[0])) return false;
+    look = valueAt(body, binding.index + binding[0].length);
+  } else {
+    look = /^&\s*([\s\S]+?)\s*\.\s*p$/.exec(palette)?.[1];
+  }
+  const call = /^(?:\w+::)*hover_card_look\s*\(/.exec(look);
+  return !!call && closingParen(look, call[0].length - 1) === look.length - 1;
+}
+
+function hoverCardPalettes(name, body) {
+  const palettes = [];
+  for (const match of body.matchAll(/\b(TabHoverCard::(?:new|of_page)|action_face)\s*\(/g)) {
+    const action = match[1] === "action_face";
+    if (action && name !== "chrome_action_face") continue;
+    const args = topLevelArgs(expressionAt(body, match.index + match[0].length - 1));
+    const palette = args[action ? 1 : 4];
+    palettes.push({ action, palette, resolved: resolvedHoverPalette(body, match.index, palette) });
+  }
+  return palettes;
+}
+
+test("hover card palettes reject unrelated resolver calls and shadowed looks", () => {
+  const resolved = (body) => hoverCardPalettes("chrome_action_face", body).map((call) => call.resolved);
+  const bind = "let look = peek_backdrop::hover_card_look(c.look);";
+  assert.deepEqual(resolved(bind + "TabHoverCard::new(tab, icon, size, full, c.p)"), [false]);
+  assert.deepEqual(resolved(bind + "TabHoverCard::of_page(CardPage { url, title }, icon, size, full, &c.look.p)"), [false]);
+  assert.deepEqual(resolved(bind + "action_face(key, &c.look.p, label)"), [false]);
+  assert.deepEqual(resolved(bind + "action_face(key, &look.p, label); let look = c.look; action_face(key, &look.p, label)"), [true, false]);
+});
+
+test("hover card bodies match their backdrop and never occlude the shell that dismisses them on leave", () => {
+  let tabCards = 0;
+  let actionFaces = 0;
+  let liveCards = 0;
+  for (const path of rust(ui)) {
+    const source = production(read(path));
+    if (!source.includes("TabHoverCard") && !source.includes("CardContext") && !source.includes("chrome_action_face")) continue;
+    for (const { name, body } of fnBodies(maskLiterals(source))) {
+      for (const { action, palette, resolved } of hoverCardPalettes(name, body)) {
+        if (action) actionFaces++;
+        else tabCards++;
+        assert.ok(resolved, `${path}#${name} must pass the hover_card_look palette, got ${palette} (#11576)`);
+      }
+      if (!/\battach_(?:card|panel)\s*\(/.test(body)) continue;
+      for (const [context] of body.matchAll(/\bCardContext\s*\{[^{}]*\}/g)) {
+        liveCards++;
+        assert.match(context, /\bp\s*:\s*&(?:\w+::)*hover_card_look\s*\([^)]*\)\.p\b/, `${path}#${name} must resolve live item text against the card backdrop (#11576)`);
+      }
+    }
+  }
+  assert.ok(tabCards > 0, "expected a TabHoverCard constructor");
+  assert.ok(actionFaces > 0, "expected chrome_action_face to call action_face");
+  assert.ok(liveCards > 0, "expected a live hover card context");
   const groupPanel = read(`${ui}/sidebar/group_list/panel.rs`);
   assert.deepEqual(
     occludingHoverCardBodies(groupPanel),

@@ -12,6 +12,7 @@ mod bar_key_loss;
 mod bars_motion;
 pub(crate) mod blank_pin_home;
 mod bookmarks_bar;
+mod bookmarks_menu_page_focus;
 mod bookmarks_page;
 mod browser;
 mod capture;
