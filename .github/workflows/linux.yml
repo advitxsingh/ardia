@@ -269,7 +269,7 @@ jobs:
   gpui-x64:
     name: Linux GPUI (x64)
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404' || needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
@@ -285,10 +285,11 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
     steps: &gpui_build_steps
-      - name: Skip the package build when no Linux package input changed
+      - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
         run: |
-          echo "::notice::Linux GPUI skips the build, packaging and smoke test: this change touches no Linux packaging, platform, engine or dependency file."
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
       - name: Parallel checkout
         if: env.PACKAGE_BUILD == 'true'
         run: &parallel_checkout |
@@ -867,7 +868,7 @@ jobs:
             wayland_pid=$!
           fi
           if [ "$CPU" = x64 ] && [ "$LANE" = deb ]; then
-            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu --logout &
             smoke_deb_pid=$!
             timed deb deb timeout -k 1m 15m scripts/linux/deb-install-test.sh "$deb_pkg" &
             deb_pid=$!
@@ -1500,7 +1501,7 @@ jobs:
               touch "$logs/wayland.skipped"
               run_smoke=false
             else
-              smoke_args+=(--wayland --record --out "$RUNNER_TEMP/smoke-gpui-wayland")
+              smoke_args+=(--wayland --record --logout --out "$RUNNER_TEMP/smoke-gpui-wayland")
               if [ "$ENGINE_EXACT" != true ]; then
                 smoke_args+=(--allow-chrome-input-gap --no-leave-page)
               fi

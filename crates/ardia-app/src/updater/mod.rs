@@ -270,8 +270,8 @@ pub fn held_update_dropped() {
     platform::held_update_dropped();
 }
 
-pub fn remember_install_failure(build: u64) {
-    platform::remember_install_failure(build);
+pub fn note_update_at_quit(build: u64) {
+    platform::note_update_at_quit(build);
 }
 
 pub fn flush_settings(wait_at_most: Duration) -> bool {
@@ -337,7 +337,7 @@ impl Updater {
     pub(crate) fn feed_override() -> Option<String> {
         std::env::var("ARDIA_UPDATE_FEED")
             .ok()
-            .filter(|feed| runs_as_test_copy() && is_safe_feed(feed))
+            .and_then(|feed| accepted_test_feed(&feed, runs_as_test_copy()))
     }
 
     fn configured_by_bundle(&self) -> bool {
