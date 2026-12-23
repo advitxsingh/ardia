@@ -162,6 +162,21 @@ pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().own_navigations.borrow_mut().restoring();
 }
 
+pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
+    still_loading(web) && delegate.ivars().own_navigations.borrow_mut().hold_stop()
+}
+
+pub(super) fn pass_on_held_stop(delegate: &PageDelegate, web: &WKWebView) {
+    let stopped = delegate
+        .ivars()
+        .own_navigations
+        .borrow_mut()
+        .take_held_stop();
+    if stopped {
+        stop_load(delegate, web);
+    }
+}
+
 pub(super) fn drop_waiting_for_page_navigation(
     delegate: &PageDelegate,
     navigation: Option<&WKNavigation>,

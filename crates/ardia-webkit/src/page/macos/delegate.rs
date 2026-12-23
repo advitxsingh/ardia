@@ -30,6 +30,7 @@ define_class!(
                 drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
                 self.queue_navigation();
+                pass_on_held_stop(self, web);
             }
 
             #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
