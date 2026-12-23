@@ -86,12 +86,12 @@ import com.ardia.mobile.SettingValue
 import com.ardia.mobile.Tab
 
 @Composable
-fun AppRoot(app: ArdiaRustApp, chooseFiles: (PageRequest) -> Unit) {
+fun AppRoot(app: ArdiaRustApp, chooseFiles: (PageRequest) -> Unit, onDrawn: () -> Unit) {
     val launch by app.launch.collectAsState()
     when (val state = launch) {
         Launch.Opening -> ArdiaRustTheme(ThemeChoice(null, null, "system")) { Opening() }
         is Launch.Failed -> ArdiaRustTheme(ThemeChoice(null, null, "system")) { OpenFailed(state.reason, app::open) }
-        is Launch.Ready -> BrowserRoot(state.browser, chooseFiles)
+        is Launch.Ready -> BrowserRoot(state.browser, chooseFiles, onDrawn)
     }
 }
 
@@ -128,7 +128,7 @@ private fun syncedLook(browser: Browser): SyncedLook? {
 }
 
 @Composable
-private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
+private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit, onDrawn: () -> Unit) {
     val choice = themeChoice(browser)
     val synced = syncedLook(browser)
     val surface by browser.surface.collectAsState()
@@ -194,6 +194,7 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
     LaunchedEffect(browser) {
         withFrameNanos {}
         NativeTelemetry.reportFirstFrame()
+        onDrawn()
     }
     LaunchedEffect(browser) { browser.notices.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(browser) { browser.downloads.finished.collect { snackbar.showSnackbar("Downloaded $it") } }
