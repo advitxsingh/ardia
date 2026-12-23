@@ -44,7 +44,7 @@ use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
 use crate::primitives::text_input::{Edit, InputEvent, InputStyle, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
-use crate::sidebar::model::{Sections, clearable, sections};
+use crate::sidebar::model::{Sections, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
 use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
@@ -1779,6 +1779,10 @@ impl BrowserWindowView {
                 }
             }
             Msg::PeekHover(hovered) => self.sidebar_peek_hover(hovered, window, cx),
+            Msg::PeekPressAway(press) => self.sidebar_peek_press_away(press, window),
+            Msg::PeekPressAwayEnded(release) => {
+                self.sidebar_peek_press_away_ended(release, window, cx)
+            }
             Msg::SidebarWidth(width) => {
                 if self.ui.sidebar_drag.is_none() && self.peek.target() > 0.5 {
                     ardia_telemetry::counts::count("sidebar_peek_resizes");
@@ -2043,7 +2047,7 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn clear_unpinned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = clearable(&self.state, self.window_id.as_str()).len();
+        let count = ardia_state::tab_use::tabs_to_clear(&self.state, self.window_id.as_str()).len();
         if count == 0 {
             return;
         }
@@ -3686,6 +3690,7 @@ impl BrowserWindowView {
                 if let Some(host) = host {
                     ardia_telemetry::counts::count("page_focus_restored_after_commit");
                     host.focus_page(tab);
+                    window.tell_window_manager_focus_moved();
                 }
             });
             window.request_redraw();
@@ -6255,7 +6260,8 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("linux_wayland_page_resize_waits_gave_up");
         }
         let control_platform = crate::window::caption_buttons::platform();
-        let maximized = window.is_maximized();
+        let maximized =
+            crate::window::caption_buttons::maximized_for_buttons(control_platform, window);
         let frame = layout.window_frame.with_full_screen(window.is_fullscreen());
         let peek_controls = layout
             .peek
