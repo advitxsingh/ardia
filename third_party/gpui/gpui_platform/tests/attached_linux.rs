@@ -2474,6 +2474,33 @@ mod linux_host {
             resize([0, 0, 1050, 800]);
             change(false, true);
             assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
+            if order == 0 {
+                engine
+                    .change_property32(
+                        xproto::PropMode::APPEND,
+                        xid,
+                        wm_state,
+                        xproto::AtomEnum::ATOM,
+                        &fullscreen,
+                    )
+                    .unwrap();
+                engine.sync().unwrap();
+                host.pump_until(|| window.is_fullscreen(), "fullscreen while maximized");
+                resize([0, 0, 1200, 900]);
+                window.confirm_window_bounds();
+                resize([85, 90, 910, 660]);
+                let next = window.bounds();
+                change(false, true);
+                host.pump_until(
+                    || !window.is_fullscreen(),
+                    "fullscreen to clear before maximization",
+                );
+                change(false, false);
+                assert_eq!(window.window_bounds(), WindowBounds::Windowed(next));
+                resize([0, 0, 1050, 800]);
+                change(false, true);
+                assert_eq!(window.window_bounds(), WindowBounds::Maximized(next));
+            }
         }
         let mut id = 120;
         for (atoms, wrap) in [

@@ -22,6 +22,7 @@ impl Mode {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq, Eq, Hash))]
 enum Phase {
     Normal,
     Entering(Frame),
@@ -32,6 +33,7 @@ enum Phase {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq, Eq, Hash))]
 pub(super) struct Placement {
     normal: Frame,
     phase: Phase,
@@ -156,19 +158,22 @@ mod tests {
         placement.mode_change(restored, Mode::Fullscreen, Mode::Constrained);
         placement.mode_change(restored, Mode::Constrained, Mode::Normal);
         assert_eq!(placement.report(restored, false), restored);
-        placement.configure(fullscreen);
-        placement.mode_change(fullscreen, Mode::Normal, Mode::Constrained);
-        assert_eq!(placement.report(fullscreen, true), restored);
+        let maximized = frame(3);
+        placement.configure(maximized);
+        placement.mode_change(maximized, Mode::Normal, Mode::Constrained);
+        assert_eq!(placement.report(maximized, true), restored);
     }
 
     #[test]
-    fn every_six_event_sequence_preserves_normal_and_managed_placement() {
+    fn every_reachable_placement_preserves_normal_and_managed_bounds() {
         fn mode(flags: u8) -> Mode {
             Mode::from_flags(flags & 4 != 0, flags & 2 != 0, flags & 1 != 0)
         }
-        fn walk(p: Placement, live: Frame, flags: u8, hidden: bool, depth: u8) {
-            if depth == 0 {
-                return;
+        let mut seen = std::collections::HashSet::new();
+        let mut todo = vec![(Placement::new(frame(0)), frame(0), 0u8, false)];
+        while let Some((p, live, flags, hidden)) = todo.pop() {
+            if !seen.insert((p, live, flags, hidden)) {
+                continue;
             }
             let managed = flags != 0;
             for action in 0..10 {
@@ -193,15 +198,29 @@ mod tests {
                         next.mode_change(live, mode(flags), mode(inputs));
                         if inputs != 0 {
                             assert_eq!(next.normal, p.normal);
-                        } else if let Phase::Managed(previous) = p.phase {
-                            assert_eq!(
-                                next.report(live, false),
-                                if previous == live { p.normal } else { live }
-                            );
+                        } else {
+                            let expected = match p.phase {
+                                Phase::Entering(previous)
+                                | Phase::Switching(previous)
+                                | Phase::Managed(previous)
+                                    if previous == live =>
+                                {
+                                    p.normal
+                                }
+                                _ => live,
+                            };
+                            assert_eq!(next.report(live, false), expected);
+                            let mut repeated = next;
+                            repeated.configure(live);
+                            assert_eq!(repeated.report(live, false), expected);
                         }
                     }
                     6 => {
-                        bounds.origin.x += px(10.);
+                        bounds.origin.x = if live.origin.x == px(20.) {
+                            px(0.)
+                        } else {
+                            live.origin.x + px(10.)
+                        };
                         if !managed && !hidden {
                             next.pointer_moved(bounds);
                         }
@@ -222,9 +241,8 @@ mod tests {
                 if inputs != 0 || invisible {
                     assert_eq!(next.report(bounds, true), next.normal);
                 }
-                walk(next, bounds, inputs, invisible, depth - 1);
+                todo.push((next, bounds, inputs, invisible));
             }
         }
-        walk(Placement::new(frame(0)), frame(0), 0, false, 6);
     }
 }
