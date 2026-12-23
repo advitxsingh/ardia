@@ -23,6 +23,7 @@ public final class AppModel {
   public var miniPlayerDock = MiniPlayerDock.resting
   public var miniPlayerEverySpace = false
   public var spaceScope = SpaceScope.unsplit
+  public var swipesByUse = false
   public var syncedLook: SpaceLook = .defaultLook
   public var chosenLook: SpaceLook?
   public var macLook: SpaceLook?
@@ -49,6 +50,7 @@ public final class AppModel {
   @ObservationIgnored private var restoredSurface: Surface?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
+  @ObservationIgnored public var refreshSpaceScope: () -> Void = {}
   @ObservationIgnored public var isSyncEnabled: () -> Bool = { false }
   @ObservationIgnored public var makeSettingsSearch: () -> (any SettingsSearching)? = { nil }
   @ObservationIgnored public var canSearchByVoice: () -> Bool = { true }
@@ -252,6 +254,10 @@ public final class AppModel {
       send(.closeSearch)
       send(.present(.library(.downloads)))
     case .inbox:
+      guard received.origin.actsForThePerson else {
+        lastRefusal = .badParameter
+        return
+      }
       let epoch = linkEpoch
       let received = now()
       ingestOutbox { [weak self] report in
@@ -313,6 +319,10 @@ public final class AppModel {
       selectTab(id: id)
       return
     }
+    guard origin.actsForThePerson else {
+      lastRefusal = .badParameter
+      return
+    }
     guard restoreArchivedTab(id) else { return }
     isIncognito = false
     send(.dismissAll)
@@ -360,6 +370,14 @@ public final class AppModel {
     core.trimMemory()
   }
 
+  public func forgetSession() {
+    tabs = core.tabsSnapshot()
+    isIncognito = false
+    restoredSurface = nil
+    send(.dismissAll)
+    send(.showSelectedTab(hasPage: false))
+  }
+
   public func refreshTabs() {
     guard hydrationPending || core.tabsRevision != tabs.revision else { return }
     reloadTabs()
@@ -382,6 +400,9 @@ public final class AppModel {
     switch event {
     case .resync:
       hydrate()
+      refreshSpaceScope()
+    case .spacesChanged:
+      refreshSpaceScope()
     case .tabsChanged(let revision):
       if hydrationPending || revision > tabs.revision { refreshTabs() }
     case .storageProblem(let code):
@@ -389,7 +410,7 @@ public final class AppModel {
       toasts.show(.storageProblem(code))
     case .outboxWaiting(let count):
       outboxWaiting = count
-    case .historyChanged, .bookmarksChanged, .downloadsChanged, .settingsChanged, .outboxIngested, .outboxDropped:
+    case .historyChanged, .iconsUnlisted, .bookmarksChanged, .downloadsChanged, .settingsChanged, .outboxIngested, .outboxDropped:
       break
     }
   }

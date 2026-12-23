@@ -20,19 +20,15 @@ import {
   shellInlineScripts,
   shellMkdirLocks,
   shellSleeps,
+  shellUncheckedFolders,
   swiftSkipMarkers,
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
-const GENERATED = new Set([
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js",
-  ".github/pdd-kit/trust-gate.mjs",
-]);
+const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
-const FROZEN_SPECS = new Set(["packages/core/src/suggest.reference.ts"]);
 const LAUNCH_CONFIG = [/^packages\/ardiacore\/ios\/ArdiaLaunchConfig\.\w+$/];
 const MIGRATION_FILE = /(?:^|\/)(?:LegacyMigration\.swift|legacy\.ts|\w*[Mm]igrations?\.(?:ts|swift|mm|m))$/;
 const ENGINE_ENV_READS = {
@@ -460,9 +456,9 @@ function skipMarkers(path, src, lang, parts) {
   return markers.map((marker) => resolveMarker(src, marker));
 }
 
-function mkdirLocksIn(part, depth = 0) {
-  let found = shellMkdirLocks(part.code);
-  if (depth < 4) for (const script of shellInlineScripts(part)) found += mkdirLocksIn(scanFile(script, "shell", { embedded: true }).parts[0], depth + 1);
+function countInShell(part, count, depth = 0) {
+  let found = count(part.code);
+  if (depth < 4) for (const script of shellInlineScripts(part)) found += countInShell(scanFile(script, "shell", { embedded: true }).parts[0], count, depth + 1);
   return found;
 }
 
@@ -477,10 +473,17 @@ function houseRules(path, src, lang, parts, add, markers) {
     }
     add("bare-sleep", path, sleeps);
   }
+  if (/^scripts\/release\/[^/]+\.test\.mjs$/.test(path)) {
+    for (const part of parts) if (part.lang === "js" && part.src === src) add("test-folder", path, [...part.code.matchAll(/\bmkdtemp(?:Sync)?\s*\(/g)].length);
+  }
   if (TEST_FILE.test(path)) {
     for (const part of parts) if (part.lang === "js") add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
   }
-  for (const part of parts) if (part.lang === "shell") add("mkdir-lock", path, mkdirLocksIn(part));
+  for (const part of parts) {
+    if (part.lang !== "shell") continue;
+    add("mkdir-lock", path, countInShell(part, shellMkdirLocks));
+    add("mktemp-cd", path, countInShell(part, shellUncheckedFolders));
+  }
   const found = skipMarkers(path, src, lang, parts);
   add("expiring-skip", path, found.filter((marker) => !marker.date).length);
   markers?.push(...found.filter((marker) => marker.date || marker.never || marker.invalid).map((marker) => ({ ...marker, path })));
@@ -531,7 +534,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   }
 
   const lines = lineCount(src);
-  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path)) && !FROZEN_SPECS.has(path);
+  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path));
   const isNative = /\.(?:swift|h|m|mm|cc|mojom|js)$/.test(path) && !ONE_INJECTED_SCRIPT.has(path);
   if ((isJs && lines > SIZE_CAP.js) || (isNative && lines > SIZE_CAP.native)) add("size", path, 1);
   if (isJs) add("native-loops", path, count(code, JS_RESTARTED_LOOP));
@@ -833,7 +836,6 @@ if (ARGS.includes("--expired")) {
 
   for (const path of [
     "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift",
-    "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift",
   ]) {
     test(`ResearchProxy listener binds IPv4 loopback without acceptLocalOnly in ${path}`, () => {
       const { code } = scanFile(repoFile(path), "swift");
@@ -893,6 +895,26 @@ if (ARGS.includes("--expired")) {
     assert.equal(locks('if ! mkdir -p "$out"; then exit 1; fi\n'), 0);
     assert.equal(locks('mkdir "$dir"\nmkdir -p "$out" || exit 1\n'), 0);
     assert.equal(locks('lockf -s -k -t 60 "$out/.swap.lockf" mv "$a" "$b"\n'), 0);
+  });
+  test("a release test that makes its own temporary folder counts, since testFolder deletes it at the end (#14622)", () => {
+    const own = (src, path = "scripts/release/hello.test.mjs") => violationsOf(path, src)["test-folder"] ?? 0;
+    assert.equal(own('const dir = mkdtempSync(join(tmpdir(), "hello-"));\n'), 1);
+    assert.equal(own('const dir = await mkdtemp(join(tmpdir(), "hello-"));\nconst more = fs.mkdtempSync(dir);\n'), 2);
+    assert.equal(own('import { mkdtempSync } from "node:fs";\nconst dir = testFolder("hello-");\nconst text = "mkdtempSync(";\n'), 0);
+    assert.equal(own('const dir = mkdtempSync("a");\n', "scripts/lib/hello.test.mjs"), 0);
+    assert.equal(own('const dir = mkdtempSync("a");\n', "scripts/release/hello.mjs"), 0);
+  });
+  test("a cd straight into mktemp's output counts, since a failed mktemp leaves the script in the checkout (#14590)", () => {
+    const folders = (src, path = "scripts/hello.sh") => violationsOf(path, `#!/bin/bash\n${src}`)["mktemp-cd"] ?? 0;
+    assert.equal(folders('work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-x.XXXXXX")" && pwd -P)"\n'), 1);
+    assert.equal(folders("work=$(cd $(mktemp -d) && pwd)\n"), 1);
+    assert.equal(folders('cd -P -- "$(umask 077 && mktemp -d)"\n'), 1);
+    assert.equal(folders("cd `mktemp -d`\n"), 1);
+    assert.equal(folders(`bash -c 'pushd "$(mktemp -d)"'\n`), 1);
+    assert.equal(folders("jobs:\n  a:\n    steps:\n      - run: |\n          cd \"$(mktemp -d)\"\n", ".github/workflows/hello.yml"), 1);
+    assert.equal(folders('made="$(mktemp -d "$TMPDIR/ac-x.XXXXXX")" || exit 1\nwork="$(cd "${made:?}" && pwd -P)" || exit 1\n'), 0);
+    assert.equal(folders('cd "$(dirname "$0")"\nwork="$(mktemp -d)"\n'), 0);
+    assert.equal(folders('cd "$root" && work=$(mktemp -d)\n'), 0);
   });
   test("a bare mkdir lock counts inside a bash -c or sh -c script and as a silenced mkdir that branches (#12208)", () => {
     const locks = (src, path = "scripts/hello.sh") => violationsOf(path, `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
@@ -1245,7 +1267,7 @@ if (ARGS.includes("--expired")) {
     put(repo, BASELINE_PATH, `${JSON.stringify({ comments: { "apps/browser/src/state/hello/hello.ts": 1 } })}\n`);
     put(repo, "apps/browser/src/state/hello/hello.ts", "export const a = 1;\n// a known note\n");
     const gitIn = (dir, ...args) => {
-      const result = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", ...args], { encoding: "utf8" });
+      const result = spawnSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "maintenance.auto=false", "-c", "tag.gpgSign=false", ...args], { encoding: "utf8" });
       assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
     };
     gitIn(repo, "init", "-q");
@@ -1299,7 +1321,7 @@ if (ARGS.includes("--expired")) {
     try {
       const tabbed = "apps/browser/src/state/hello/a\tb.ts";
       writeFileSync(posix.join(repo, tabbed), "export const a = 1;\n// a stray note\n");
-      const gitIn = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      const gitIn = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" });
       assert.equal(gitIn("add", "-A").status, 0);
       assert.equal(gitIn("commit", "-q", "-m", "tabbed").status, 0);
       const result = run("--report", "--commit", "HEAD", "--repo", repo, "--only", tabbed);
@@ -1371,7 +1393,7 @@ if (ARGS.includes("--expired")) {
     ]);
     const sparse = mkdtempSync(posix.join(tmpdir(), "conventions-sparse-"));
     try {
-      const gitIn = (...args) => spawnSync("git", ["-C", sparse, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      const gitIn = (...args) => spawnSync("git", ["-C", sparse, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" });
       assert.equal(gitIn("init", "-q").status, 0);
       mkdirSync(posix.join(sparse, "apps/site/public/release-videos"), { recursive: true });
       writeFileSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"), "x");
@@ -1399,6 +1421,29 @@ if (ARGS.includes("--expired")) {
     assert.ok(arm, "scripts/linux/ardia-launch has one case arm that hands flags to the CLI");
     const handed = arm[1].split(" | ").filter((flag) => flag !== "--skill").sort();
     assert.deepEqual(handed, documented);
+  });
+  test("every service image starts from the same pinned Node, so a security update can't miss one", () => {
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "*Dockerfile"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
+    const nodes = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/^FROM\s+(?:--\S+\s+)?(\S*\bnode:\S+)/gim)].map((match) => ({ path, image: match[1] })));
+    assert.ok(nodes.length > 5);
+    const [first] = nodes;
+    assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
+  });
+  test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
+    const users = files.map((path) => ({ path, text: readFileSync(REPO + path, "utf8") })).filter(({ text }) => /^import com\.ardia\.mobile\.Core$/m.test(text));
+    assert.ok(users.length > 5);
+    const unsaved = (text) => {
+      const opened = [...text.matchAll(/\bval (\w+)(?:: Core)? = (?:try \{\s*)?(?:Core\.\w+|core)\(/g)];
+      return [...text.matchAll(/\b(\w+)\??\.close\(\)/g)].flatMap(({ 1: name, index }) => {
+        const core = opened.findLast((match) => match[1] === name && match.index < index);
+        return core && !new RegExp(`\\b${name}\\??\\.shutdown\\(\\)`).test(text.slice(core.index, index)) ? [name] : [];
+      });
+    };
+    const saved = "val core = core()\ncore.shutdown()\ncore.close()\n";
+    assert.deepEqual(unsaved(saved), []);
+    assert.deepEqual(unsaved(`${saved}val core = core()\ncore.close()\n`), ["core"], "another core's shutdown() doesn't count");
+    assert.deepEqual(users.flatMap(({ path, text }) => unsaved(text).map((name) => `${path}: call ${name}.shutdown() before ${name}.close()`)), []);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());

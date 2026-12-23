@@ -100,6 +100,7 @@ test("real pull requests: macOS and UI crate changes run a few modules, engine, 
       "engine/ardiacore-linux/tests/test_extensions.py",
       "engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py",
       "engine/patches/build/tests/test_bookmark_sync_key.py",
+      "engine/patches/build/tests/test_tab_console_flood.py",
     ],
   );
   assert.deepEqual(scope(["engine/ardiacore-desktop/tests/test_desktop_layer.py"], files, globs), ["engine/ardiacore-desktop/tests/test_desktop_layer.py"]);
@@ -374,16 +375,17 @@ test("all five Linux fixture shards partition the full task list and preserve un
   assert.equal(imports.length, 2);
   assert.ok(!imports.flat().some((row) => / test_document_close\./.test(row)));
   const heaviest = [
-    " test_page_state.",
     "test_page_reads_hit_probes_clicks_and_settles_take_their_fast_paths",
     " test_page_host_join.",
-    "test_screenshot_fast_paths_compile_and_pass_under_sanitizers",
+    "test_screenshot_som_ref_crop_and_hash_under_sanitizers",
+    "test_mojo_snapshot_and_hit_probe_parity_and_fallback",
   ];
   const heaviestShards = new Set(
     heaviest.map((marker) => shards.findIndex((rows) => rows.some((row) => row.includes(marker)))),
   );
   assert.equal(heaviestShards.size, heaviest.length, "top four heaviest fixtures stay on distinct shards");
-  assert.ok(shards.at(-1).some((row) => row.includes(" test_document_close.")));
+  assert.ok(!shards.at(-1).some((row) => row.includes(" test_document_close.")), "toolchain shard does not also carry test_document_close");
+  assert.ok(!shards.at(-1).some((row) => row.includes(" test_desktop_layer.RulesetHoldTests")), "toolchain shard does not also carry RulesetHoldTests");
   assert.ok(shards.at(-1).some((row) => row.includes(" test_sync.")));
   assert.ok(shards.at(-1).some((row) => row.endsWith(" test_live")));
   assert.ok(!shards.slice(0, -1).flat().some((row) => / test_(sync|live)(\.|$)/.test(row)));

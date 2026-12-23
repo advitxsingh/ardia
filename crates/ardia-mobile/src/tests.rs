@@ -46,6 +46,33 @@ async fn tabs_change_in_memory_and_announce_it() {
     assert_eq!(events.next().await, None);
 }
 
+#[test]
+fn every_problem_the_store_reports_reaches_the_app_without_its_content() {
+    use ardia_mobile_store::{StoreError, StoreEvent};
+    for (error, code) in [
+        (StoreError::Full, crate::StorageCode::Full),
+        (StoreError::Sqlite(1), crate::StorageCode::Io),
+        (StoreError::Sqlite(19), crate::StorageCode::ChangeDropped),
+        (
+            StoreError::Invalid("url"),
+            crate::StorageCode::ChangeDropped,
+        ),
+        (StoreError::Panicked, crate::StorageCode::ChangeDropped),
+        (
+            StoreError::TooLarge {
+                field: "title",
+                limit: 1,
+            },
+            crate::StorageCode::ChangeDropped,
+        ),
+    ] {
+        assert_eq!(
+            CoreEvent::from_store(StoreEvent::Problem { error }),
+            CoreEvent::StorageProblem { code }
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_stream_ends_and_a_cancelled_token_stops_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -149,6 +176,11 @@ async fn the_omnibox_finds_open_tabs_and_history() {
         omnibox.parse_remote(vec![b'['; 300 * 1024]).queries.len(),
         0
     );
+    let asked = omnibox.remote_request("sky".into()).unwrap();
+    omnibox.remote_answered(asked.clone(), 200);
+    assert_eq!(omnibox.remote_request("sky".into()), Some(asked.clone()));
+    omnibox.remote_answered(asked, 429);
+    assert_eq!(omnibox.remote_request("skye".into()), None);
     assert!(matches!(
         omnibox.load_bangs(vec![0xff, 0xfe]),
         Err(CoreError::InvalidInput {
@@ -986,6 +1018,9 @@ async fn deck_snapshot_matches_snapshot_and_deck_order_in_one_read() {
     let snapshot = tabs.snapshot();
     assert_eq!(deck.revision, snapshot.revision);
     assert_eq!(deck.order, tabs.deck_order());
+    let stack: Vec<String> = tabs.stack_order().into_iter().map(|t| t.id).collect();
+    assert_eq!(deck.stack, stack);
+    assert_eq!(deck.stack.last(), Some(&first.id));
     assert_eq!(deck.order.len(), 2);
     assert_eq!(deck.selected_id, snapshot.selected_id);
     assert_eq!(deck.can_reopen, snapshot.can_reopen);

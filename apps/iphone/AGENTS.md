@@ -106,8 +106,19 @@ Storage
 - The database is `Application Support/Core`, file protection `completeUntilFirstUserAuthentication`, and included in
   backups. `Application Support/Sync` uses the same protection and is excluded from backups. `CorePaths.prepare` sets
   both.
-- Tab snapshots and other caches live in `Caches`. Private tabs, history and downloads are never written to disk.
-  `Documents` holds only Downloads.
+- Tab snapshots and other caches live in `Caches`. Private tabs and history are never written to disk.
+  `Documents` holds only Downloads. Incognito downloads go to `tmp/PrivateDownloads/<session>`, out of Files, and are
+  deleted when the private session ends and at the next launch.
+- Clear Data on Exit (`ClearOnLeaving`) runs when the scene enters the background, never on `inactive` (Control Center,
+  the app switcher). It removes open, archived and Incognito tabs in every space, their groups, saved page state and
+  pictures, history, all website data, cached icons, Night Shade's list of dark sites, and the tabs in widgets, Spotlight
+  and Siri. It keeps bookmarks, the Reading List, downloads, passwords, per-site choices and settings. The rules and the
+  `privacy.clearDataOnExitPending` mark live in the Rust core (`ardia-browsing-core/src/exit_clear.rs`, `ClearOnExit`):
+  the mark is set while Ardia is in use and goes only when every part succeeded with no return in between. A launch that
+  finds it clears in `CoreRuntime.open` before the core is installed, so no tab can show, for at most 15 seconds.
+  Coming back stops a clear that is still running, so it never deletes what the new visit opens, and the next exit
+  finishes it. A video in Picture in Picture holds the clear off until the next exit or launch. A new store of tab or
+  history data must be added to `LiveServices.forgetStoredBrowsing`.
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
@@ -176,6 +187,13 @@ UI
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
   or Duo toolbar exactly once, and `contentInset.bottom` stays `0` so keyboard insets are never clipped or offset.
+  The exception is a page moving to or from Tabs, or during a bar swipe (`heldInsets`): its safe area shrinks as its
+  top moves down the screen, and following it scrolls the page, so the insets stay fixed on `.never` until the page is
+  at rest (#13310, #14014). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
+- Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
+  the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
+  never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
+  keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
@@ -190,7 +208,9 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
-- Archive Inactive Tabs defaults to Never.
+- A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
+  Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
+- Archive Inactive Tabs is saved but never runs (#13832). Its default has to become Never (#11137) before it does.
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent
   WebKit from pausing inline video before the page went hidden (#4751). When Ardia resigns active, the isolated
@@ -241,7 +261,17 @@ Security (every external input is untrusted)
   in `ardia-omnibox`. Typed or pasted `data:`, `blob:` and `file:` are blocked at the top level, and `javascript:`
   is blocked everywhere.
 - An unsigned `ardia://open` is external input. Unsigned links downgrade voice and Incognito to a plain search and
-  never auto-submit. Private tabs refuse the `ardia:` scheme.
+  never auto-submit, and cannot restore an archived tab or read the outbox. Private tabs refuse the `ardia:` scheme.
+- Widget and intent links carry `sig`, an HMAC-SHA256 over host, path and query with the app group key
+  `link-signing-key`. The old bare `key=` file is deleted on load, so links signed with it count as unsigned.
+- Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the
+  iPhone is locked.
+- Site icons come from the site itself (`FaviconLoader`), never a third party. `Favicon` takes `isPrivate` with no
+  default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. The core sends
+  `IconsUnlisted` after every history delete, and both phones then drop the stored icons `History.listed_icons` no
+  longer lists. It must list every row that draws a `Favicon`, so add new kinds of rows there. Icons and
+  Reader images load only through `PageImageFetcher`, which allows public addresses on every redirect and DNS answer and
+  caps sizes. `FaviconLoaderTests` fails on `URLSession.shared`, `AsyncImage` or a new file that opens a `URLSession`.
 - Pasted and fetched sizes are capped. Research fetches check the resolved IP.
 - `ardiaMedia` and the password scripts run in isolated content worlds. Password fill is main frame only, https
   only, origin checked, fills on tap, and is off in private tabs.

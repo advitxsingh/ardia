@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+import { SCRATCH_GIT_CONFIG } from "../lib/scratch-git.mjs";
+
+const YAML = requirePackage("yaml");
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const script = join(root, "scripts/release/promote-source.sh");
@@ -362,7 +365,7 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "promote-tag-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (cwd, ...args) => {
-    const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
@@ -376,7 +379,7 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const clone = join(dir, "clone");
   git(dir, "clone", "-q", "--depth", "1", `file://${origin}`, clone);
   const tag = jobs.publish.steps.find((step) => step.name === "Tag");
-  const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", VERSION: "0.2.52", TAG_SHA: built } });
+  const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, VERSION: "0.2.52", TAG_SHA: built } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(origin, "rev-parse", "v0.2.52^{commit}"), built);
 });

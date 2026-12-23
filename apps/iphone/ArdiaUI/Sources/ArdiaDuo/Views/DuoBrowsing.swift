@@ -70,6 +70,7 @@ struct DuoBrowsing: View {
     }
     .onChange(of: model.tabs, initial: true) { _, tabs in session.sync(with: tabs) }
     .onChange(of: model.selectedTab?.id, initial: true) { _, _ in
+      session.attach(model)
       if let selected = model.selectedTab, selected.hasPage { _ = session.show(selected, owner: liveOwner) }
     }
     .onChange(of: shownTab?.id) { _, id in
@@ -266,13 +267,7 @@ struct DuoPageCard: View {
       }
     }
     .animation(.easeOut(duration: 0.22), value: page.saveOffer)
-    .overlay(alignment: .bottom) {
-      if let offer = page.loginOffer {
-        PasswordFillPill(offer: offer, fill: { tab.fill($0) }, dismiss: { tab.dismissLoginOffer() })
-          .padding(.bottom, bottomInset + 10)
-          .transition(.opacity)
-      }
-    }
+    .modifier(LoginOfferPill(tab: tab, bottomPadding: bottomInset + 10))
     .modifier(PageRequestPresenter(page: page))
   }
 }
