@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use ardia_engine::{DownloadItem, Services, TabInfo};
+use ardia_engine::{DownloadEvent, DownloadItem, Services, TabInfo};
 use ardia_state::actions::Action;
 use ardia_state::downloads::{Download, DownloadList};
 use ardia_state::windows::{Popover, WindowKind};
@@ -155,6 +155,15 @@ async fn keep_downloads_in(
 }
 
 impl AppCoordinator {
+    pub(crate) fn engine_download_event(&self, event: DownloadEvent) {
+        match event {
+            DownloadEvent::Changed { profile, item } => {
+                self.engine_download_changed(profile, *item);
+            }
+            DownloadEvent::Removed { id, .. } => self.engine_download_removed(id),
+        }
+    }
+
     pub(crate) fn engine_download_changed(&self, profile: Option<String>, item: DownloadItem) {
         self.engine_download_seen(profile, item, false);
     }
@@ -185,9 +194,7 @@ impl AppCoordinator {
             download.path.clone_from(&saved.path);
             download.filename.clone_from(&saved.filename);
         }
-        if let Some(shown) = shown.as_ref().filter(|_| !names_a_tab(&download)) {
-            download.tab = shown.tab;
-        }
+        keep_known_tab(shown.as_ref(), &mut download);
         let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.open_if_done(&download, !listed && !seen_before);
         self.note_downloaded_file(shown.as_ref(), &mut download);
@@ -332,11 +339,10 @@ impl AppCoordinator {
                         .collect();
                     let (mut added, mut hidden) = (0, 0);
                     for item in items.into_iter().rev() {
-                        let download = state_download(Some(dir.clone()), &item);
-                        if known
-                            .get(item.id.as_str())
-                            .is_some_and(|row| relisted_unchanged(row, &download))
-                        {
+                        let mut download = state_download(Some(dir.clone()), &item);
+                        let row = known.get(item.id.as_str()).copied();
+                        keep_known_tab(row, &mut download);
+                        if row.is_some_and(|row| relisted_unchanged(row, &download)) {
                             continue;
                         }
                         if !std::sync::Arc::ptr_eq(&before, &after)
@@ -442,6 +448,14 @@ pub(crate) fn names_a_tab(download: &Download) -> bool {
     download.tab.is_some_and(|tab| tab > 0)
 }
 
+fn keep_known_tab(row: Option<&Download>, download: &mut Download) {
+    if let Some(row) = row
+        && !names_a_tab(download)
+    {
+        download.tab = row.tab;
+    }
+}
+
 fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
     if row.is_active() || row.state != listed.state {
         return false;
@@ -452,7 +466,6 @@ fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
         same.filename.clone_from(&row.filename);
     }
     same.file.clone_from(&row.file);
-    same.tab = row.tab;
     same.extra.clone_from(&row.extra);
     same == *row
 }
@@ -757,6 +770,29 @@ mod tests {
     }
 
     #[test]
+    fn a_row_keeps_its_tab_until_the_engine_names_another() {
+        let of = |tab: Option<i32>| {
+            let mut download = row("d1", "", json!({}));
+            download.tab = tab;
+            download
+        };
+        for (known, named, kept) in [
+            (Some(5), Some(-1), Some(5)),
+            (Some(5), None, Some(5)),
+            (Some(5), Some(7), Some(7)),
+            (Some(-1), Some(7), Some(7)),
+            (None, Some(-1), None),
+        ] {
+            let mut download = of(named);
+            keep_known_tab(Some(&of(known)), &mut download);
+            assert_eq!(download.tab, kept, "{known:?} then {named:?}");
+        }
+        let mut new = of(Some(-1));
+        keep_known_tab(None, &mut new);
+        assert_eq!(new.tab, Some(-1));
+    }
+
+    #[test]
     fn a_relist_revives_a_saved_transfer_that_was_still_running() {
         let saved = |state: &str| -> Download {
             serde_json::from_value(json!({ "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
@@ -783,9 +819,6 @@ mod tests {
             relisted_unchanged(&moved, &finished),
             "a file Ardia moved keeps its own path, so its row is unchanged"
         );
-        let mut closed_page = finished.clone();
-        closed_page.tab = Some(-1);
-        assert!(relisted_unchanged(&finished, &closed_page));
         assert!(!relisted_unchanged(&saved("failed"), &finished));
         let active = saved("downloading");
         assert!(!relisted_unchanged(&active, &active));

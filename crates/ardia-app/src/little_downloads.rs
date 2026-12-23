@@ -1,11 +1,12 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
-use ardia_engine::EngineTabId;
+use ardia_engine::{EngineEvent, EngineTabId};
 use ardia_state::actions::Action;
 use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::store::now_ms;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, TabId};
+use ardia_state::{BrowserState, DownloadId, TabId};
 
 use crate::coordinator::AppCoordinator;
 use crate::counted::Counted;
@@ -17,6 +18,7 @@ const LATEST_NEWS_MS: f64 = 600_000.0;
 
 pub(crate) struct LittleDownload {
     tab: i32,
+    before_load: HashSet<DownloadId>,
     urls: [String; 2],
     since: f64,
     private: bool,
@@ -35,10 +37,14 @@ fn could_have_started(opened_at: f64, noted_at: f64) -> f64 {
     opened_at.max(noted_at - LATEST_NEWS_MS)
 }
 
+fn is_of_tab(download: &Download, tab: i32) -> bool {
+    names_a_tab(download) && download.tab == Some(tab)
+}
+
 impl LittleDownload {
     fn is(&self, download: &Download) -> bool {
-        if let Some(tab) = download.tab {
-            return names_a_tab(download) && tab == self.tab;
+        if download.tab.is_some() {
+            return is_of_tab(download, self.tab) && !self.before_load.contains(&download.id);
         }
         self.urls
             .iter()
@@ -48,16 +54,17 @@ impl LittleDownload {
 
     fn place(&self, state: &BrowserState) -> Place {
         let mut place = Place::Unlisted;
-        for download in state
-            .downloads
-            .items()
-            .iter()
-            .filter(|download| self.is(download))
-        {
-            if download.state == DownloadState::Downloading && download.path.is_empty() {
+        for download in state.downloads.items() {
+            let its_own = self.is(download);
+            if (its_own || is_of_tab(download, self.tab))
+                && download.state == DownloadState::Downloading
+                && download.path.is_empty()
+            {
                 return Place::Asking;
             }
-            place = Place::Decided(Box::new(download.clone()));
+            if its_own {
+                place = Place::Decided(Box::new(download.clone()));
+            }
         }
         place
     }
@@ -83,6 +90,46 @@ impl AppCoordinator {
         closes_little_on_download(kind, tabs, others, &info).then_some((tab, info.tab_id))
     }
 
+    pub(crate) fn note_little_page_event(&self, event: &EngineEvent) {
+        match event {
+            EngineEvent::LoadingChanged { tab, loading: true } => self.little_page_loads(*tab),
+            EngineEvent::TabRemoved { tab, .. } => {
+                self.bridge.lock().little_downloads_before_load.remove(tab);
+            }
+            _ => {}
+        }
+    }
+
+    fn little_page_loads(&self, engine_tab: EngineTabId) {
+        let state = self.store().snapshot();
+        let is_little = self
+            .state_tab(engine_tab)
+            .and_then(|tab| state.tab(tab.as_str()))
+            .and_then(|tab| state.window(tab.window_id.as_str()))
+            .is_some_and(|window| window.kind == WindowKind::LittleArdia);
+        if !is_little {
+            return;
+        }
+        let Some(info) = self
+            .engine()
+            .and_then(|engine| engine.tab_info(engine_tab).ok())
+        else {
+            return;
+        };
+        let before_load = state
+            .downloads
+            .items()
+            .iter()
+            .filter(|download| is_of_tab(download, info.tab_id))
+            .map(|download| download.id.clone())
+            .collect();
+        let mut bridge = self.bridge.lock();
+        bridge.little_downloads.remove(&engine_tab);
+        bridge
+            .little_downloads_before_load
+            .insert(engine_tab, before_load);
+    }
+
     pub(crate) fn little_page_became_download(&self, engine_tab: EngineTabId, url: String) {
         let Some((tab, tab_id)) = self.little_tab_to_close(engine_tab) else {
             return;
@@ -91,18 +138,25 @@ impl AppCoordinator {
         let Some(page) = state.tab(tab.as_str()) else {
             return;
         };
+        let mut bridge = self.bridge.lock();
+        let before_load = bridge
+            .little_downloads_before_load
+            .get(&engine_tab)
+            .cloned()
+            .unwrap_or_default();
         let download = LittleDownload {
             tab: tab_id,
+            before_load,
             urls: [url, page.url.clone()],
             since: could_have_started(page.created_at as f64, now_ms() as f64),
             private: page.profile_id.is_incognito(),
             overdue: false,
             removed: false,
         };
-        self.bridge
-            .lock()
+        bridge
             .little_downloads
             .insert(engine_tab, Counted::new(download));
+        drop(bridge);
         self.later_under(
             "ardia-little-download",
             crate::counted::token(),
@@ -278,6 +332,16 @@ mod tests {
     impl Scene {
         fn became_download(&self) {
             self.page_became_download(self.page);
+        }
+
+        fn loads(&self, url: &str) {
+            self.engine
+                .load_url(self.page, url, true)
+                .expect("a new load");
+            self.engine
+                .set_committed_page(self.page, "about:blank")
+                .unwrap();
+            self.app.pump();
         }
 
         fn page_became_download(&self, tab: EngineTabId) {
@@ -460,6 +524,92 @@ mod tests {
             s.downloading(other_tab, "d2", "/tmp/file (1).pdf");
             assert!(!s.is_open(&other));
         }
+    }
+
+    enum Earlier {
+        Saved,
+        Removed,
+        Asking,
+    }
+
+    fn page_downloads_twice(link: &str, earlier: Earlier) {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        let tab = s.tab_of(s.page);
+        let act = |action: Action| {
+            s.app.dispatch_action(action).expect("a window change");
+            s.app.pump();
+        };
+        act(Action::CloseWindow {
+            window: s.main.clone(),
+        });
+        s.became_download();
+        let saved = matches!(earlier, Earlier::Saved);
+        s.downloading(tab, "d1", if saved { "/tmp/file.pdf" } else { "" });
+        assert!(s.little_is_open(), "it is the only window");
+        act(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        });
+        s.loads(link);
+        s.became_download();
+        assert!(s.little_is_open(), "only the earlier download is listed");
+        if matches!(earlier, Earlier::Removed) {
+            s.remove("d1");
+            assert!(s.little_is_open(), "only the earlier download is gone");
+        }
+        let second = |path: &str| {
+            s.download_from(tab, link, "d2", path, "downloading", now());
+        };
+        second("");
+        s.app.little_download_is_overdue(s.page);
+        assert!(s.little_is_open(), "the question is still open");
+        second("/tmp/second.pdf");
+        if matches!(earlier, Earlier::Asking) {
+            assert!(s.little_is_open(), "closing would cancel the earlier one");
+            s.downloading(tab, "d1", "/tmp/file.pdf");
+        }
+        assert!(!s.little_is_open());
+        s.app.pump();
+        assert!(s.app.bridge.lock().little_downloads_before_load.is_empty());
+    }
+
+    #[test]
+    fn the_same_link_again_in_one_page_waits_for_its_own_download() {
+        page_downloads_twice(LINK, Earlier::Saved);
+    }
+
+    #[test]
+    fn another_link_in_one_page_waits_for_its_own_download() {
+        page_downloads_twice("https://dl.example/other.zip", Earlier::Saved);
+    }
+
+    #[test]
+    fn an_earlier_download_the_engine_removes_closes_nothing() {
+        page_downloads_twice(LINK, Earlier::Removed);
+    }
+
+    #[test]
+    fn an_earlier_open_question_keeps_little_ardia_open() {
+        page_downloads_twice(LINK, Earlier::Asking);
+    }
+
+    #[test]
+    fn a_new_load_ends_the_wait_for_the_earlier_download() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let s = scene();
+        let tab = s.tab_of(s.page);
+        s.became_download();
+        s.downloading(tab, "d1", "");
+        s.loads(LINK);
+        s.downloading(tab, "d1", "/tmp/file.pdf");
+        assert!(s.little_is_open(), "the page is loading something else");
+        s.became_download();
+        assert!(s.little_is_open());
+        s.downloading(tab, "d2", "/tmp/file (1).pdf");
+        assert!(!s.little_is_open());
     }
 
     #[test]

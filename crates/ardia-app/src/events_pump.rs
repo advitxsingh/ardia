@@ -4,9 +4,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{
-    BrowserEngine, DownloadEvent, EngineEvent, EngineProfileId, EngineTabId, EngineWindowId,
-    EventSubscription, NewBrowserKind, PasswordPrompt, PasswordPromptAction, PromptKey,
-    SecurityLevel, TabInfo,
+    BrowserEngine, EngineEvent, EngineProfileId, EngineTabId, EngineWindowId, EventSubscription,
+    NewBrowserKind, PasswordPrompt, PasswordPromptAction, PromptKey, SecurityLevel, TabInfo,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::new_tab_home::NewTabHome;
@@ -482,6 +481,7 @@ impl AppCoordinator {
             self.note_reader_event(&event);
             self.note_page_overlay(&event);
             self.note_media_event(&event);
+            self.note_little_page_event(&event);
             self.note_share_event(&event);
             self.note_translate_event(&event);
             self.note_blocker_event(&event);
@@ -1336,12 +1336,7 @@ impl AppCoordinator {
                     }
                 }
             }
-            EngineEvent::Download(DownloadEvent::Changed { profile, item }) => {
-                self.engine_download_changed(profile, *item);
-            }
-            EngineEvent::Download(DownloadEvent::Removed { id, .. }) => {
-                self.engine_download_removed(id);
-            }
+            EngineEvent::Download(event) => self.engine_download_event(event),
             EngineEvent::OpenUrls {
                 urls,
                 sender,
