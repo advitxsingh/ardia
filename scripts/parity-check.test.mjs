@@ -50,9 +50,9 @@ test("repository feature-matrix.json matches desktop settings, commands, mobile 
 
 test("a phone can't share a command whose core action it only matches on and never calls", () => {
   const commands = { cleanUpTabs: { iphone: "shared", android: "shared", mobileAction: "RunAutoArchive" } };
-  const called = { iphone: "run(.runAutoArchive(interval: day))", android: "apply(TabAction.RunAutoArchive(day))" };
+  const called = { iphone: "if case .day = interval { run(.runAutoArchive(interval: day)) }", android: "apply(TabAction.RunAutoArchive(day))" };
   assert.deepEqual(uncalledActionErrors(commands, called), []);
-  const matched = { iphone: "case .archive, .runAutoArchive: true", android: "is TabAction.RunAutoArchive -> true" };
+  const matched = { iphone: "case .archive(ids: _), .runAutoArchive: true\ncase let .runAutoArchive(interval, inUse): true", android: "is\n TabAction.RunAutoArchive -> true" };
   assert.deepEqual(uncalledActionErrors(commands, matched), [
     'Command "cleanUpTabs" is shared on iphone, but no iphone code calls RunAutoArchive',
     'Command "cleanUpTabs" is shared on android, but no android code calls RunAutoArchive',

@@ -164,20 +164,19 @@ const PHONE_ACTION_CALLS = {
   iphone: {
     folder: "apps/iphone/ArdiaRuntime/Sources",
     extension: ".swift",
-    calls: (source, action) =>
-      new RegExp(`\\.${action[0].toLowerCase()}${action.slice(1)}\\b`).test(source.replace(/\bcase \.[^:]*:/g, "")),
+    call: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`),
   },
   android: {
     folder: "apps/android/app/src/main",
     extension: ".kt",
-    calls: (source, action) => new RegExp(`(?<!\\bis )\\bTabAction\\.${action}\\b`).test(source),
+    call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
   },
 };
 
 export function uncalledActionErrors(commands, sources) {
   return Object.entries(commands ?? {}).flatMap(([id, entry]) =>
     Object.entries(PHONE_ACTION_CALLS)
-      .filter(([phone, { calls }]) => entry.mobileAction && entry[phone] === "shared" && !calls(sources[phone], entry.mobileAction))
+      .filter(([phone, { call }]) => entry.mobileAction && entry[phone] === "shared" && !call(entry.mobileAction).test(sources[phone]))
       .map(([phone]) => `Command "${id}" is shared on ${phone}, but no ${phone} code calls ${entry.mobileAction}`),
   );
 }
