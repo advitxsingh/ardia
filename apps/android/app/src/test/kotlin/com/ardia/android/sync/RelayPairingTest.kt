@@ -31,20 +31,20 @@ class RelayPairingTest {
         var deletions = 0
         for (attempt in 1..4) {
             val restarted = SyncPairingStore(directory.root)
-            val current = requireNotNull(restarted.load())
+            val current = requireNotNull(restarted.load().pairing)
             val result = runCatching {
                 restarted.stopRelay(
                     current,
-                    saved = { assertEquals(it, store.load()) },
+                    saved = { assertEquals(it, store.load().pairing) },
                     leave = {
-                        assertEquals(relay.copy(relayStop = RelayStop.PENDING), store.load())
+                        assertEquals(relay.copy(relayStop = RelayStop.PENDING), store.load().pairing)
                         leaves++
                         if (attempt == 2) throw java.io.IOException()
                         attempt >= 3
                     },
                     files = { files },
                     deleteKeys = {
-                        assertEquals(relay.copy(relayStop = RelayStop.CLEANUP), store.load())
+                        assertEquals(relay.copy(relayStop = RelayStop.CLEANUP), store.load().pairing)
                         deletions++
                         attempt == 4
                     },
@@ -58,7 +58,7 @@ class RelayPairingTest {
             assertEquals(minOf(attempt, 3), leaves)
             assertEquals(maxOf(0, attempt - 2), deletions)
         }
-        assertNull(store.load())
+        assertEquals(SyncPairingRead.None, store.load())
         assertEquals(folder, SyncStopping.load(directory.root)?.pending)
     }
 
@@ -77,17 +77,17 @@ class RelayPairingTest {
             saved = { assertEquals(RelayStop.CLEANUP, it.relayStop) },
             leave = { error("Local reset cannot open damaged credentials") },
             files = { files },
-            deleteKeys = { store.load()?.relayStop == RelayStop.CLEANUP },
+            deleteKeys = { store.load().pairing?.relayStop == RelayStop.CLEANUP },
             forgetLocally = true,
         )
         assertFalse(reset(relay))
         assertFalse(store.stopRelay(relay, {}, { false }, { files }, { error("Automatic stop cannot discard changes") }))
-        val pending = requireNotNull(store.load())
+        val pending = requireNotNull(store.load().pairing)
         assertEquals(RelayStop.PENDING, pending.relayStop)
         assertFalse(reset(pending.copy(deviceId = "previous")))
         assertArrayEquals(damaged, files.read(LocalFile.STATE))
         assertTrue(reset(pending))
-        assertNull(store.load())
+        assertEquals(SyncPairingRead.None, store.load())
         assertNull(files.read(LocalFile.STATE))
         assertEquals(folder, SyncStopping.load(directory.root)?.pending)
     }

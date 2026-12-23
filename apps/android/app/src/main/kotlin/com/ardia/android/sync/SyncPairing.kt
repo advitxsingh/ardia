@@ -157,17 +157,27 @@ data class SyncFolderPlace(val treeUri: String, val subfolder: String?, val name
     val identity: String get() = SyncPairing.identity(treeUri, subfolder)
 }
 
+sealed interface SyncPairingRead {
+    val pairing: SyncPairing? get() = null
+
+    data class Found(override val pairing: SyncPairing) : SyncPairingRead
+    data object None : SyncPairingRead
+    data object Unavailable : SyncPairingRead
+}
+
 class SyncPairingStore(directory: File) {
     val file = File(directory, "pairing.json")
 
-    fun load(): SyncPairing? {
-        val bytes = DurableFile.read(file, SyncPairing.LARGEST) ?: return null
+    fun load(): SyncPairingRead {
+        val read = DurableFile.read(file, SyncPairing.LARGEST)
+        if (read == FileRead.Failed) return SyncPairingRead.Unavailable
+        val bytes = read.bytes ?: return SyncPairingRead.None
         val json = try {
             JSONObject(String(bytes, Charsets.UTF_8))
         } catch (error: JSONException) {
-            return null
+            return SyncPairingRead.None
         }
-        return SyncPairing.fromJson(json)
+        return SyncPairing.fromJson(json)?.let(SyncPairingRead::Found) ?: SyncPairingRead.None
     }
 
     fun save(pairing: SyncPairing): Boolean {
@@ -184,7 +194,7 @@ class SyncPairingStore(directory: File) {
         forgetLocally: Boolean = false,
     ): Boolean {
         if (!pairing.usesRelay || pairing.folderIdentity != SyncLocation.Relay.identity) return false
-        if (forgetLocally && (pairing.relayStop != RelayStop.PENDING || withContext(Dispatchers.IO) { load() } != pairing)) return false
+        if (forgetLocally && (pairing.relayStop != RelayStop.PENDING || withContext(Dispatchers.IO) { load() }.pairing != pairing)) return false
         if (pairing.relayStop == null) {
             val pending = pairing.copy(relayStop = RelayStop.PENDING)
             if (!withContext(Dispatchers.IO) { save(pending) }) return false
@@ -218,7 +228,7 @@ data class SyncStopping(val pending: SyncPairing?, val ghosts: List<String>) {
         fun of(pending: SyncPairing?, ghosts: List<String>) = SyncStopping(pending, SyncPairing.uniqueIds(ghosts, excluding = pending?.deviceId))
 
         fun load(directory: File): SyncStopping? {
-            val bytes = DurableFile.read(file(directory), SyncPairing.LARGEST) ?: return null
+            val bytes = DurableFile.read(file(directory), SyncPairing.LARGEST).bytes ?: return null
             return try {
                 val json = JSONObject(String(bytes, Charsets.UTF_8))
                 if (json.getInt("version") != VERSION) return null
