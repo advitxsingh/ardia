@@ -85,6 +85,8 @@ source_set("win") {
     "extension_view_policy.h",
     "external_apps.cc",
     "external_apps.h",
+    "focus_log.cc",
+    "focus_log.h",
     "frame_view.cc",
     "frame_view.h",
     "hooks.h",
@@ -203,6 +205,7 @@ source_set("win") {
     "//components/favicon/content",
     "//components/favicon/core",
     "//components/find_in_page",
+    "//components/javascript_dialogs",
     "//components/keep_alive_registry",
     "//components/performance_manager",
     "//components/policy/core/common",
@@ -233,6 +236,7 @@ source_set("win") {
     "//ui/events",
     "//ui/gfx",
     "//ui/views",
+    "//ui/wm/public",
     "//url",
   ]
 }

@@ -81,6 +81,8 @@ class Host : public TabStripModelObserver,
   void HoldPagePlace(HWND window, WINDOWPOS& change);
   void PageMoved(HWND window, const WINDOWPOS& change);
   void PageWindowFocused(HWND window);
+  void LogPageFocus(const std::string& when, HWND window);
+  void LogPageFocusLater(const std::string& when, HWND window);
   void PageDestroyed(HWND window);
   bool OpenAsOffer(BrowserWindowInterface* browser,
                    WindowOpenDisposition disposition,

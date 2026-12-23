@@ -22,6 +22,7 @@
 #include "ardia/win/autoplay.h"
 #include "ardia/win/context_menu.h"
 #include "ardia/win/extension_view_policy.h"
+#include "ardia/win/focus_log.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
@@ -40,6 +41,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/function_ref.h"
 #include "base/no_destructor.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -351,6 +353,21 @@ LRESULT CALLBACK PageProcedure(HWND window,
   if (message == WM_NCDESTROY) {
     Host::Get()->PageDestroyed(window);
     ::RemoveWindowSubclass(window, &PageProcedure, id);
+  }
+  if (FocusLogOn() && (message == WM_ACTIVATE || message == WM_SETFOCUS ||
+                       message == WM_KILLFOCUS)) {
+    const std::string name =
+        message == WM_ACTIVATE
+            ? "WM_ACTIVATE " + base::NumberToString(LOWORD(w_param))
+        : message == WM_SETFOCUS ? "WM_SETFOCUS"
+                                 : "WM_KILLFOCUS";
+    Host::Get()->LogPageFocus(name + " before Chromium", window);
+    const LRESULT result = ::DefSubclassProc(window, message, w_param, l_param);
+    Host::Get()->LogPageFocus(name + " after Chromium", window);
+    if (message != WM_KILLFOCUS) {
+      Host::Get()->LogPageFocusLater(name, window);
+    }
+    return result;
   }
   return ::DefSubclassProc(window, message, w_param, l_param);
 }
@@ -1788,6 +1805,12 @@ void Host::GiveKeyboard(Browser* browser,
   if (!window || !parent || !state) {
     return;
   }
+  LogPageFocus(base::StrCat({"GiveKeyboard, follow ", follow ? "yes" : "no",
+                             ", background ", background ? "yes" : "no",
+                             ", may move ", KeyboardMayMove() ? "yes" : "no",
+                             ", is in the window ",
+                             KeyboardIn(parent) ? "yes" : "no"}),
+               window);
   if (background || !KeyboardMayMove()) {
     if (background || !ardiacore::BackgroundInstance()) {
       keyboard_wanted_[parent] = state->key();
@@ -1799,6 +1822,31 @@ void Host::GiveKeyboard(Browser* browser,
   }
   ::SetFocus(window);
   contents->Focus();
+  LogPageFocus("GiveKeyboard done", window);
+}
+
+void Host::LogPageFocus(const std::string& when, HWND window) {
+  if (!FocusLogOn()) {
+    return;
+  }
+  for (const auto& [browser, hosted] : hosted_) {
+    if (WindowOf(browser) == window) {
+      LogFocus(when, window, browser->tab_strip_model(),
+               hosted.shown.empty() ? nullptr : Find(hosted.shown));
+      return;
+    }
+  }
+}
+
+void Host::LogPageFocusLater(const std::string& when, HWND window) {
+  for (int wait : {0, 50, 300, 1500}) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(&Host::LogPageFocus, weak_factory_.GetWeakPtr(),
+                       when + ", " + base::NumberToString(wait) + " ms later",
+                       window),
+        base::Milliseconds(wait));
+  }
 }
 
 void Host::ParentActivated(HWND parent) {
@@ -1974,7 +2022,11 @@ void Host::CheckPageKeyboard(HWND window) {
   }
   for (const auto& [browser, hosted] : hosted_) {
     if (!hosted.shown.empty() && WindowOf(browser) == window) {
-      TellPageItHasTheKeyboard(Find(hosted.shown));
+      LogPageFocus("the posted check", window);
+      const bool told = TellPageItHasTheKeyboard(Find(hosted.shown));
+      LogPageFocus(told ? "the posted check told the page"
+                        : "the posted check did nothing",
+                   window);
       return;
     }
   }
