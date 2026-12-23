@@ -736,6 +736,7 @@ pub struct ClearedTabs {
     pub groups: Vec<TabGroup>,
     pub splits: Vec<SplitView>,
     pub selected: Option<TabId>,
+    pub replacement: Option<TabId>,
     pub fingerprint: u64,
     pub cleared_at: Millis,
 }

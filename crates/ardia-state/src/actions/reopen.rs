@@ -60,7 +60,7 @@ impl Tx<'_> {
             .collect();
         let order_before = w.tab_ids.clone();
         let selected = active.filter(|a| gone.contains(a));
-        if refill
+        let refills = refill
             && !w.tab_ids.iter().any(|t| {
                 !gone.contains(t)
                     && self
@@ -68,10 +68,10 @@ impl Tx<'_> {
                         .tabs
                         .get(t)
                         .is_some_and(|t| t.profile_id == w.profile_id && !t.page.is_asleep())
-            })
-        {
-            let _ = self.replacement_tab(window, NewTab::default());
-        }
+            });
+        let replacement = refills
+            .then(|| self.replacement_tab(window, NewTab::default()).ok())
+            .flatten();
         let entries = self.remove_tabs(&cleared, true);
         let snapshot = ClearedTabs {
             window_id: window.clone(),
@@ -82,6 +82,7 @@ impl Tx<'_> {
             groups: groups_before,
             splits: splits_before,
             selected,
+            replacement,
             fingerprint: 0,
             cleared_at: self.now,
         };
@@ -245,6 +246,19 @@ impl Tx<'_> {
             .filter(|s| self.s.tabs.get(s).is_some_and(|t| t.window_id == *window))
         {
             self.activate(&selected);
+        }
+        if let Some(unused) = snapshot.replacement.filter(|id| {
+            self.s
+                .tabs
+                .get(id)
+                .is_some_and(|t| self.s.is_untouched_new_tab(t))
+                && self.s.windows.get(window).is_some_and(|w| {
+                    w.active_tab_ids
+                        .get(&snapshot.profile_id)
+                        .is_some_and(|a| a != id)
+                })
+        }) {
+            self.remove_tabs(std::slice::from_ref(&unused), false);
         }
         Ok(restored.len())
     }

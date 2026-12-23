@@ -1,6 +1,6 @@
 use crate::common::{World, check_invariants, lost_for_good, reloaded};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
-use ardia_state::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
+use ardia_state::ids::{GroupId, IdGen, ProfileId, SplitId, TabId, WindowId};
 use ardia_state::model::{Orientation, PageKind, TabPin};
 use ardia_state::saved_layout::{
     LayoutFolder, LayoutGroup, LayoutPin, LayoutSlot, LayoutSplit, LayoutTab, SavedLayout,
@@ -649,6 +649,15 @@ proptest! {
                     let (was, action) = &asked;
                     let lost = lost_for_good(was, action, &w.state, w.now);
                     prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
+                    if let Action::ClearUnpinned { window } = action
+                        && w.state.cleared.get(window).is_some_and(|c| c.entries.iter().any(|e| e.tab_id == c.selected))
+                    {
+                        let mut undone = World { state: w.state.clone(), ids: IdGen::with_launch("undo"), now: w.now };
+                        if undone.try_act(Action::UndoClear { window: window.clone() }).is_ok() {
+                            check_invariants(&undone.state);
+                            prop_assert!(undone.order(window).len() <= was.windows[window].tab_ids.len(), "undoing {} left a tab over", shown);
+                        }
+                    }
                     if let Some(window) = restored_into
                         && !has_split_across_groups(&w.state, &window)
                     {

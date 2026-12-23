@@ -741,6 +741,32 @@ fn clearing_unpinned_tabs_and_undo_invalidation() {
         e.invalid(Action::UndoClear { window });
         assert_eq!(e.order(), before);
     }
+
+    for used in [false, true] {
+        let mut e = Env::new();
+        let window = e.win.clone();
+        let only = e.active();
+        e.navigate(&only, "only.com");
+        e.set_url(&only, "https://only.com");
+        e.act(Action::ClearUnpinned {
+            window: window.clone(),
+        });
+        let replacement = e.active();
+        assert_ne!(replacement, only);
+        if used {
+            e.navigate(&replacement, "used.com");
+        }
+        e.act(Action::UndoClear { window });
+        assert_eq!(e.active(), only);
+        let kept = if used {
+            vec![only, replacement]
+        } else {
+            vec![only]
+        };
+        assert_eq!(e.order(), kept);
+        assert!(e.s().closed.tabs.is_empty());
+        e.check();
+    }
 }
 
 #[test]
