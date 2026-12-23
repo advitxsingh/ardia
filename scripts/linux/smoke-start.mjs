@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stillStarting } from "../lib/control-start.mjs";
 
@@ -39,6 +39,27 @@ export async function waitForFirstFrame({ request, launchedAt, alive = () => {},
   const lines = [`PASS  first frame -> drawn ${seconds(tookMs)} s after the launch`];
   if (tookMs > SLOW_START_MS) lines.push(`WARN  slow start: the first frame took ${seconds(tookMs)} s, over ${seconds(SLOW_START_MS)} s${unanswered ? `, and ${unanswered} request(s) got no answer meanwhile` : ""}`);
   return { tookMs, unanswered, lines };
+}
+
+export function mainProcess({ rootPid, rows, browser, procRoot = "/proc" }) {
+  const wanted = realpathSync(browser);
+  const family = new Set([rootPid]);
+  for (let before = 0; before !== family.size; ) {
+    before = family.size;
+    for (const { pid, ppid } of rows) if (family.has(ppid)) family.add(pid);
+  }
+  const runsBrowser = ({ pid }) => {
+    try {
+      return realpathSync(join(procRoot, String(pid), "exe")) === wanted;
+    } catch {
+      return false;
+    }
+  };
+  const running = rows.filter((row) => family.has(row.pid) && !row.zombie && runsBrowser(row));
+  const pids = new Set(running.map(({ pid }) => pid));
+  const topmost = running.filter(({ ppid }) => !pids.has(ppid));
+  if (topmost.length !== 1) throw new Error(`${topmost.length} topmost processes run ${wanted} among this launch's ${family.size}, not 1`);
+  return topmost[0].pid;
 }
 
 export const ranOutOfTime = (error, ...timeouts) => stillStarting(error) || error instanceof FirstFrameTimeout || timeouts.some((timeout) => error instanceof timeout);

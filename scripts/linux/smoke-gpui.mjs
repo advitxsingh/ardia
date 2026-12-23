@@ -15,7 +15,7 @@ import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
 import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
-import { ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
+import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -2546,7 +2546,7 @@ export async function runSmoke(options) {
     launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb, compositor };
     keepStack = (file) =>
       saveMainThreadStack({
-        findPid: () => browserProcess({ pids: markedPids(env[RUN_MARKER]), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER) }),
+        findPid: () => mainProcess({ rootPid: proc.pid, rows: processTable(), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER) }),
         file,
         outRoot,
         debuggerPath: options.debugger,

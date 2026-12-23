@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fakeApp, paintedScreen } from "./smoke-gpui-fixtures.mjs";
 import { runSmoke } from "./smoke-gpui.mjs";
-import { FirstFrameTimeout, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
+import { FirstFrameTimeout, mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const notInTime = () => Object.assign(new Error("control method failed: failed - Ardia didn't answer in time; the request may still run."), { code: "failed" });
 const drawn = (first_frame_drawn, category = "main") => ({ windows: [{ category, first_frame_drawn }] });
@@ -62,6 +62,30 @@ test("only a request that ran out of time asks for a stack", () => {
   class Late extends Error {}
   assert.ok(ranOutOfTime(notInTime()) && ranOutOfTime(new FirstFrameTimeout("x")) && ranOutOfTime(new Late("x"), Late));
   assert.ok(!ranOutOfTime(new Error("tab did not load"), Late));
+});
+
+test("the stack is taken from this launch's main process, whatever title Chromium gave it and its children", (t) => {
+  const procRoot = folder(t);
+  const [browser, shell, crashpad] = ["ardia", "bash", "chrome_crashpad_handler"].map((name) => {
+    writeFileSync(join(procRoot, name), "");
+    return join(procRoot, name);
+  });
+  const rows = [];
+  const process = (pid, ppid, exe, zombie = false) => {
+    mkdirSync(join(procRoot, String(pid)));
+    symlinkSync(exe, join(procRoot, String(pid), "exe"));
+    rows.unshift({ pid, ppid, zombie });
+  };
+  process(10, 1, shell);
+  process(11, 10, browser);
+  process(12, 1, crashpad);
+  process(13, 11, browser);
+  process(14, 13, browser);
+  process(15, 11, browser);
+  process(90, 1, browser);
+  assert.equal(mainProcess({ rootPid: 10, rows, browser, procRoot }), 11);
+  assert.equal(mainProcess({ rootPid: 11, rows, browser, procRoot }), 11);
+  assert.throws(() => mainProcess({ rootPid: 12, rows, browser, procRoot }), /0 topmost processes run .* among this launch's 1, not 1/);
 });
 
 test("the stack is saved whole and its first frames are shown", async (t) => {
