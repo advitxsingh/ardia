@@ -9,8 +9,16 @@ import android.widget.FrameLayout
 import androidx.webkit.JavaScriptExecutionException
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewOutcomeReceiver
+import com.ardia.phone.PendingCounts
+import com.ardia.sync.LoginSyncLink
+import com.ardia.sync.SyncController
+import com.ardia.sync.SyncedLoginOwner
 import java.io.File
 import java.security.KeyPairGenerator
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import org.json.JSONObject
 import org.junit.After
@@ -18,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,14 +81,15 @@ class PageLoginsPasswordTest {
         }
     }
 
-    private inner class Fill(vararg usernames: String = arrayOf(username), val rig: Rig = Rig(), threads: ((() -> Unit) -> Unit)? = null) {
+    private inner class Fill(vararg usernames: String = arrayOf(username), val rig: Rig = Rig(), threads: ((() -> Unit) -> Unit)? = null, isPrivate: Boolean = false) {
         val page = Page()
         val prompt = Prompt()
         val picker = Picker()
         val work = ArrayList<() -> Unit>()
         val view = View(activity)
         var url = "$origin/login"
-        val logins = PageLogins(activity, false, { url }, { rig.store }, clock = { 0L }, authenticator = prompt, chooser = picker, worker = threads ?: { work += it })
+        val said = CopyOnWriteArrayList<String>()
+        val logins = PageLogins(activity, isPrivate, { url }, { rig.store }, clock = { 0L }, authenticator = prompt, chooser = picker, worker = threads ?: { work += it }, lab = { said += it })
 
         init {
             rig.view(owner("p1", *usernames.map { rig.replica.login(origin, it, password) }.toTypedArray()), session = rig.connect())
@@ -112,8 +122,34 @@ class PageLoginsPasswordTest {
 
     private fun mainRuns() = shadowOf(Looper.getMainLooper()).idle()
 
+    private inner class Sync : LoginSyncLink {
+        private val asked = AtomicInteger()
+        private val owners = object : AbstractList<SyncedLoginOwner>() {
+            override val size get() = 0.also { asked.incrementAndGet() }
+
+            override fun get(index: Int): SyncedLoginOwner = throw IndexOutOfBoundsException()
+        }
+        private val controller = SyncController.connected(activity, "s1", this).also { it.viewed(owners, false, emptyList(), true) }
+
+        override fun keys() = null
+
+        override fun tabProfile(tabId: String) = null
+
+        override suspend fun saveLogin(owner: String, origin: String, username: String, sealed: String, profileSyncId: String) = false
+
+        override suspend fun cycle() {}
+
+        fun refreshes(): Boolean {
+            val caughtUp = CountDownLatch(1)
+            controller.prepareLogin(origin, username, CharArray(0), { null }) { caughtUp.countDown() }
+            assertTrue(caughtUp.await(20, TimeUnit.SECONDS))
+            return asked.getAndSet(0) > 0
+        }
+    }
+
     @After
     fun cleanUp() {
+        SyncController.active?.let { SyncController.suspended(it) }
         PageLogins.foreground = true
         Rig.removeAll()
     }
@@ -238,6 +274,99 @@ class PageLoginsPasswordTest {
     }
 
     @Test
+    fun aStoreThatThrowsEndsTheFillSaysItOnceAndTheNextFillWorks() {
+        for (leaves in listOf(false, true)) {
+            val before = ShadowToast.shownToastCount()
+            val fill = Fill()
+            val activation = fill.rig.store.activation
+            fill.rig.files.beforeRead = { error("reading failed") }
+            fill.approve()
+            val opening = fill.logins.opening!!
+            fill.open()
+            if (leaves) fill.logins.navigated()
+            mainRuns()
+            assertEquals(if (leaves) before else before + 1, ShadowToast.shownToastCount())
+            assertEquals(emptyList<String>(), fill.page.messages)
+            assertNull(fill.logins.opening)
+            assertFalse(fill.logins.holdsAuthorizedKey)
+            assertNull(opening.takeKey())
+            assertEquals(listOf(PendingCounts.PASSWORDS_OPEN_FAILED), fill.rig.counted.map { it.first })
+            assertEquals(listOf(true), fill.rig.rebuildCounts)
+            assertEquals(activation, fill.rig.store.activation)
+            if (leaves) continue
+            fill.rig.files.beforeRead = {}
+            fill.tap()
+            assertEquals(2, fill.prompt.calls)
+            fill.approve()
+            fill.open()
+            mainRuns()
+            fill.filledOnce()
+            assertEquals(before + 1, ShadowToast.shownToastCount())
+        }
+    }
+
+    @Test
+    fun aStoreThatThrowsInAPrivateTabCountsNothing() {
+        val fill = Fill(isPrivate = true)
+        fill.rig.files.beforeRead = { error("reading failed") }
+        fill.approve()
+        fill.open()
+        mainRuns()
+        assertEquals(emptyList<Pair<String, Int>>(), fill.rig.counted)
+        assertEquals(listOf(false), fill.rig.rebuildCounts)
+    }
+
+    @Test
+    fun aStoreThatIsBrokenAndThenThrowsIsSaidOnceAndTheLoginsAreFetchedAgain() {
+        val sync = Sync()
+        assertTrue(sync.refreshes())
+        assertFalse(sync.refreshes())
+        val before = ShadowToast.shownToastCount()
+        val fill = Fill()
+        fill.rig.onActivation = { error("nobody listens") }
+        File(fill.rig.directory, LoginFiles.KEY).delete()
+        fill.approve()
+        fill.open()
+        mainRuns()
+        assertEquals(before + 1, ShadowToast.shownToastCount())
+        assertEquals(emptyList<String>(), fill.page.messages)
+        assertNull(fill.logins.opening)
+        assertEquals(0, fill.rig.rebuilds)
+        assertTrue(sync.refreshes())
+    }
+
+    @Test
+    fun anErrorInTheStoreStillGoesUpAndEndsTheFill() {
+        val fill = Fill()
+        fill.rig.files.beforeRead = { throw Crash("reading") }
+        fill.approve()
+        assertThrows(Crash::class.java) { fill.open() }
+        mainRuns()
+        assertEquals(emptyList<String>(), fill.page.messages)
+        assertNull(fill.logins.opening)
+        assertFalse(fill.logins.holdsAuthorizedKey)
+    }
+
+    @Test
+    fun aWorkerThatCannotStartEndsTheFillAndTheNextOneWorks() {
+        val sync = Sync()
+        assertTrue(sync.refreshes())
+        val before = ShadowToast.shownToastCount()
+        var starts = false
+        val fill = Fill(threads = { work -> if (starts) work() else throw OutOfMemoryError("no thread left") })
+        fill.approve()
+        assertEquals(before + 1, ShadowToast.shownToastCount())
+        assertNull(fill.logins.opening)
+        assertFalse(fill.logins.holdsAuthorizedKey)
+        assertTrue(sync.refreshes())
+        starts = true
+        fill.tap()
+        fill.approve()
+        mainRuns()
+        fill.filledOnce()
+    }
+
+    @Test
     fun nothingAboutTheLoginIsLogged() {
         val fill = Fill()
         fill.approve()
@@ -249,8 +378,20 @@ class PageLoginsPasswordTest {
         broken.approve()
         broken.open()
         mainRuns()
-        val lines = fill.rig.lab + broken.rig.lab + ShadowLog.getLogs().map { "${it.msg} ${it.throwable}" }
+        val throwing = Fill()
+        throwing.rig.files.beforeRead = { error("$username $password $origin") }
+        throwing.approve()
+        throwing.open()
+        val late = Fill()
+        late.rig.onActivation = { error("$username $password $origin") }
+        File(late.rig.directory, LoginFiles.KEY).delete()
+        late.approve()
+        late.open()
+        mainRuns()
+        val lines = listOf(fill, broken, throwing, late).flatMap { it.rig.lab + it.said } + ShadowLog.getLogs().map { "${it.msg} ${it.throwable}" }
         for (secret in listOf(password, username, "shop.example")) assertEquals(emptyList<String>(), lines.filter { secret in it })
+        assertTrue("the login didn't open: IllegalStateException" in throwing.rig.lab)
+        assertTrue("the store failed after opening: IllegalStateException" in late.said)
     }
 
     private enum class Step { OPEN, HAND_OVER, REVOKE, LEAVE, TAP }

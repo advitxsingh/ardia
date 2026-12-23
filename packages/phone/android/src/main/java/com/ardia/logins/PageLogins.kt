@@ -13,6 +13,7 @@ import com.ardia.phone.PendingCounts
 import com.ardia.phone.UsageConsent
 import com.ardia.sync.SyncController
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -68,6 +69,7 @@ class PageLogins(
     private val chooser: LoginChooser = DialogLoginChooser,
     tabId: String? = null,
     private val worker: (() -> Unit) -> Unit = { Thread(it, "ardia-login-open").start() },
+    private val lab: (String) -> Unit = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
 ) {
     class Offer internal constructor(
         val origin: PageOrigin,
@@ -371,13 +373,26 @@ class PageLogins(
         val opens = LoginOpening(authorized)
         held = null
         opening = opens
-        worker {
-            opens.arrived(
-                logins.open(entry, opens::takeKey, authorizedFor = offer.activation, countEvents = !isPrivate, broken = {
-                    main.post { if (wanted(offer, view, entry, cancellation)) fillFailed() }
-                }),
-            )
-            main.post { handOver(logins, opens, offer, view, entry, cancellation, via) }
+        val told = AtomicBoolean()
+        val failed = { if (told.compareAndSet(false, true)) main.post { if (wanted(offer, view, entry, cancellation)) fillFailed() } }
+        val started = runCatching {
+            worker {
+                try {
+                    opens.arrived(logins.open(entry, opens::takeKey, authorizedFor = offer.activation, countEvents = !isPrivate, broken = failed))
+                } catch (error: Exception) {
+                    lab("the store failed after opening: ${error.javaClass.simpleName}")
+                    failed()
+                    fetchAgain()
+                } finally {
+                    main.post { handOver(logins, opens, offer, view, entry, cancellation, via) }
+                }
+            }
+        }
+        started.exceptionOrNull()?.let { error ->
+            lab("the login's worker didn't start: ${error.javaClass.simpleName}")
+            fillFailed()
+            fetchAgain()
+            ended(cancellation, null)
         }
     }
 
@@ -397,6 +412,10 @@ class PageLogins(
         pending = Pending(offer.token, offer.field, via, clock())
         mutableOffer.value = null
         lab("fill handed to the page's isolated world (${if (via == PendingCounts.AUTOFILL_FILLS_LIST) "picked" else "one login"})")
+    }
+
+    private fun fetchAgain() {
+        runCatching { SyncController.active?.refreshLogins(countEvents = !isPrivate) }
     }
 
     private fun fillFailed() {
@@ -422,10 +441,6 @@ class PageLogins(
         fillingActivation = null
         dropKeys()
         counted?.let(::count)
-    }
-
-    private fun lab(line: String) {
-        if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line")
     }
 
     private fun count(field: String) {

@@ -26,43 +26,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-interface LoginConditions {
-    fun switchedOn(): Boolean
-
-    fun capable(): Readiness
-
-    fun lock(): Readiness
-}
-
-class DeviceConditions(
-    private val switch: () -> Boolean,
-    private val offered: () -> Boolean,
-    private val worlds: () -> Boolean?,
-    private val secure: () -> Boolean,
-    private val answer: () -> Int?,
-) : LoginConditions {
-    override fun switchedOn(): Boolean = switch()
-
-    override fun capable(): Readiness = try {
-        when {
-            !offered() -> Readiness.NOT_READY
-            else -> when (worlds()) {
-                true -> Readiness.READY
-                false -> Readiness.NOT_READY
-                null -> Readiness.UNKNOWN
-            }
-        }
-    } catch (error: Exception) {
-        Readiness.UNKNOWN
-    }
-
-    override fun lock(): Readiness = try {
-        LoginStore.readinessOf(secure(), answer())
-    } catch (error: Exception) {
-        Readiness.UNKNOWN
-    }
-}
-
 class LoginStore(
     val files: LoginFiles,
     val keys: LoginKeyPairs,
@@ -231,6 +194,18 @@ class LoginStore(
     }
 
     fun open(entry: LoginEntry, authorizedKey: () -> Cipher?, authorizedFor: String = entry.activation, countEvents: Boolean = true, broken: () -> Unit = {}): OpenedLogin? = locked {
+        try {
+            openHeld(entry, authorizedKey, authorizedFor, countEvents, broken)
+        } catch (error: Exception) {
+            if (countEvents && queuedCounts.none { it.first == PendingCounts.PASSWORDS_OPEN_FAILED }) count(PendingCounts.PASSWORDS_OPEN_FAILED)
+            rebuildAsked = countEvents
+            lab("the login didn't open: ${error.javaClass.simpleName}")
+            broken()
+            null
+        }
+    }
+
+    private fun openHeld(entry: LoginEntry, authorizedKey: () -> Cipher?, authorizedFor: String, countEvents: Boolean, broken: () -> Unit): OpenedLogin? = locked {
         val authorized = authorizedKey() ?: return@locked null
         val now = published ?: return@locked null
         val connection = session ?: return@locked null
