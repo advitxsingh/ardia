@@ -7,6 +7,7 @@ valid:
   - "use crate::cli::Command as CliCommand;"
   - "type Cmd = crate::cli::Command;"
   - "type Sink = Rc<dyn Fn(LiveCommand)>;"
+  - "use crate::cli::Command; type Cmd = Command;"
 invalid:
   - "use std::process::Command as Cmd;"
   - "use tokio::process::Command as TokioCommand;"
@@ -14,3 +15,4 @@ invalid:
   - "use tokio::process::{Command as Spawner, Stdio};"
   - "type Cmd = std::process::Command;"
   - "pub(crate) type Spawner = tokio::process::Command;"
+  - "use std::process::Command; type Cmd = Command;"

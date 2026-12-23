@@ -14,6 +14,17 @@ rule:
         field: type
         kind: scoped_type_identifier
         regex: '(^|::)process::Command$'
+    - kind: type_item
+      has:
+        field: type
+        regex: '^Command$'
+      inside:
+        kind: source_file
+        stopBy: end
+        has:
+          kind: use_declaration
+          stopBy: end
+          regex: '\bprocess::(Command\b|\{[^{}]*\bCommand\b)'
     - kind: use_as_clause
       any:
         - has:
