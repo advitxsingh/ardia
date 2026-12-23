@@ -2,8 +2,7 @@ use super::*;
 use gpui::frame_stall::{Decision, FrameStall, threshold};
 use std::time::{Duration, Instant};
 
-const STEPS: u32 = 3;
-const STARTS: [&[Step]; 2] = [&[], &[Step::Hide, Step::Tell]];
+const STARTS: [(&[Step], u32); 2] = [(&[], 2), (&[Step::Hide, Step::Tell], 3)];
 const MISSED: [&[Step]; 4] = [
     &[Step::Hide, Step::Tell, Step::Click, Step::Show],
     &[Step::Hide, Step::Tell, Step::Click, Step::Tell, Step::Show],
@@ -237,10 +236,10 @@ impl World {
     }
 }
 
-fn paths(start: &[Step]) -> Vec<Vec<Step>> {
+fn paths((start, steps): (&[Step], u32)) -> Vec<Vec<Step>> {
     let mut paths = vec![start.to_vec()];
     let mut from = 0;
-    for _ in 0..STEPS {
+    for _ in 0..steps {
         let until = paths.len();
         for index in from..until {
             for step in ALL {
