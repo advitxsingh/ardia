@@ -6,7 +6,8 @@ use ardia_state::tab_use::only_in_picture_in_picture;
 use ardia_state::tabs::Tab;
 use ardia_telemetry::Consent;
 
-use super::MENU_SLEEP_SETTLES_MS;
+use super::engine_codes::DEVTOOLS_CLIENT_ATTACHED;
+use super::{MENU_SLEEP_SETTLES_MS, kept_awake_reason};
 use crate::coordinator::AppCoordinator;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +130,13 @@ impl AppCoordinator {
         } else {
             KeptAwake::PlayingOrSharing
         }
+    }
+
+    pub(super) fn why_kept(&self, tab: &TabId, mut kept_by: Vec<i32>) -> KeptAwake {
+        if !self.devtools_open(tab) {
+            kept_by.retain(|code| *code != DEVTOOLS_CLIENT_ATTACHED);
+        }
+        kept_awake_reason(&kept_by)
     }
 
     pub(crate) fn tell_menu_sleeps_kept_awake(&self) {

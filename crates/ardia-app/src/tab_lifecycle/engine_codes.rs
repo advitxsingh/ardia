@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use super::{KeptAwake, SleepVeto};
 
+pub(super) const DEVTOOLS_CLIENT_ATTACHED: i32 = 24;
+
 const OVERRIDDEN_BY_ASKING: [i32; 10] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103];
 
 pub fn slept_past_soft_keeps(kept_by: &[i32]) -> bool {
@@ -91,7 +93,7 @@ pub fn kept_awake_reason(kept_by: &[i32]) -> KeptAwake {
         8 => KeptAwake::PictureInPicture,
         15..=19 => KeptAwake::Capturing,
         20 | 21 => KeptAwake::Device,
-        24 => KeptAwake::DevTools,
+        DEVTOOLS_CLIENT_ATTACHED => KeptAwake::DevTools,
         26 | 27 => KeptAwake::TypedInput,
         104 => KeptAwake::LiveConnection,
         _ => KeptAwake::Other,

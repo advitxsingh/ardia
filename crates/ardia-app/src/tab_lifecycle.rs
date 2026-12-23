@@ -1977,7 +1977,7 @@ impl AppCoordinator {
                     past_automatic = engine.discard(engine_tab).unwrap_or(false);
                     (!past_automatic).then_some(KeptAwake::Other)
                 }
-                Ok(kept_by) => Some(kept_awake_reason(&kept_by)),
+                Ok(kept_by) => Some(self.why_kept(&listed.id, kept_by)),
                 Err(_) => Some(KeptAwake::NoPage),
             }
         };
@@ -3481,6 +3481,27 @@ pub(crate) mod tests {
             ["“Radio” stayed awake: Picture in Picture is open"]
         );
         picture_in_picture(false);
+        let inspected = world.engine_tab(playing);
+        world.engine.set_soft_keeps(inspected, vec![24]);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake"],
+            "Ardia's own DevTools sessions aren't Developer Tools"
+        );
+        world.engine.show_devtools(inspected).unwrap();
+        world.pump();
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: Developer Tools are open"]
+        );
+        world.engine.close_devtools(inspected).unwrap();
+        world.pump();
+        world.engine.set_soft_keeps(inspected, vec![24, 27]);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: you typed in it"]
+        );
+        world.engine.set_soft_keeps(inspected, vec![13, 5]);
         let both = [playing, capturing];
         assert_eq!(world.sleep_from_menu(&both), ["2 tabs stayed awake"]);
         for tab in both {
