@@ -2029,6 +2029,7 @@ pub trait PlatformTextSystem: Send + Sync {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
     /// Installs a nonblocking sink for unresolved grapheme clusters.
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
+    #[expect(missing_docs)]
     fn install_late_fonts(self: Arc<Self>) -> Option<LocalBoxFuture<'static, bool>> {
         None
     }
