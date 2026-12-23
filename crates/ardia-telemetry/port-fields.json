@@ -584,7 +584,7 @@
     "usage_counts.webkit_fullscreen_focus_restored_on_activate": "WebKit fullscreen windows restored to key status when Ardia became active again",
     "usage_counts.webkit_handlers_answered_on_drop": "WebKit navigation, dialog, permission, screen sharing, download and certificate challenge decisions answered with their safe default because they were let go unanswered",
     "usage_counts.webkit_history_clear_markers_failed": "Times clearing a profile's WebKit tab history couldn't write its clear marker, so that folder's tab history isn't saved again for the session",
-    "usage_counts.webkit_history_redirects_lost_by_webkit": "Back or Forward steps to a page that now redirects to another site whose load WebKit dropped without reporting it, so Ardia opened the redirect itself, or ended the load when it can't be repeated",
+    "usage_counts.webkit_history_redirects_lost_by_webkit": "Back or Forward steps to a page that now redirects to one in another process whose load WebKit dropped without reporting it, so Ardia opened the redirect itself, or ended the load when it can't be repeated",
     "usage_counts.webkit_history_trash_emptied_late": "Times WebKit tab history a clear had moved aside, but couldn't remove at once, was removed later (at launch or on a later try)",
     "usage_counts.webkit_main_jobs_dropped_after_close": "WebKit results from a background check (a certificate check) dropped because Ardia was quitting and no longer took work on the main thread",
     "usage_counts.webkit_pages_closed_to_sleep": "WebKit pages closed because their tab was put to sleep or frozen while out of sight",

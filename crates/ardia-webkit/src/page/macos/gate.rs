@@ -136,7 +136,7 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
             .own_navigations
             .borrow_mut()
             .sent(navigation);
-        if delegate.track_stop(StoppedLoad::settled) {
+        if delegate.settle_load() {
             delegate.queue_navigation();
         }
     }
@@ -158,36 +158,68 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     delegate.queue_navigation();
 }
 
-pub(super) fn note_policy(delegate: &PageDelegate, action: &WKNavigationAction, url: &str) {
+pub(super) fn note_allowed(
+    delegate: &PageDelegate,
+    web: &WKWebView,
+    action: &WKNavigationAction,
+    url: &str,
+) {
     let kind = unsafe { action.navigationType() };
     let method = unsafe { action.request() }.HTTPMethod();
-    delegate.ivars().history_step.borrow_mut().asked(Asked {
+    delegate.ivars().history_step.borrow_mut().allowed(Asked {
         url: url.to_owned(),
         history: kind == WKNavigationType::BackForward || kind == WKNavigationType::FormResubmitted,
         repeatable: method.is_none_or(|method| method.to_string() == "GET"),
+        in_new_process: loads_in_new_process(web),
     });
 }
 
-pub(super) fn note_lost_redirect(delegate: &PageDelegate) {
-    let lost = delegate.web().is_some_and(|web| {
-        let step = delegate.ivars().history_step.borrow();
-        still_loading(&web) && step.returned_to(&current_url(&web))
-    });
-    if lost {
+fn loads_in_new_process(web: &WKWebView) -> bool {
+    !responds(web, sel!(_provisionalWebProcessIdentifier)) || {
+        let process: i32 = unsafe { msg_send![web, _provisionalWebProcessIdentifier] };
+        process != 0
+    }
+}
+
+pub(super) fn note_address_returned(delegate: &PageDelegate) {
+    let tab = delegate.ivars().tab.borrow().clone();
+    let Some((tab, web)) = tab.zip(delegate.web().filter(|web| still_loading(web))) else {
+        return;
+    };
+    let (shown, ticket) = (current_url(&web), next_ticket());
+    let step = &delegate.ivars().history_step;
+    if step.borrow_mut().returned_to(&shown, ticket) {
+        let asked = tab.clone();
+        let answered = move |_: Option<String>| note_page_answered(&asked, ticket);
+        evaluate(&tab, "post(\"result\", \"1\")", Box::new(answered));
+    }
+}
+
+fn note_page_answered(tab: &TabId, ticket: u64) {
+    if let Some(delegate) = delegate_of(tab)
+        && delegate
+            .ivars()
+            .history_step
+            .borrow()
+            .still_returned(ticket)
+    {
         delegate.track_stop(StoppedLoad::lost_by_webkit);
+        delegate.queue_navigation();
     }
 }
 
 pub(super) fn reopen_lost_redirect(delegate: &PageDelegate, web: &WKWebView) {
-    let redirect = delegate.ivars().history_step.borrow_mut().take_redirect();
     let first_load = &delegate.ivars().first_load;
-    if first_load.waiting() || first_load.holding_page() {
+    let redirect = delegate.ivars().history_step.borrow_mut().take_redirect();
+    let Some(redirect) = redirect.filter(|_| !first_load.waiting() && !first_load.holding_page())
+    else {
         return;
-    }
+    };
     ardia_telemetry::counts::count("webkit_history_redirects_lost_by_webkit");
-    match redirect {
-        Some(url) => queue_delegate_load(delegate, url),
-        None => stop_load(delegate, web),
+    if redirect.repeatable {
+        queue_delegate_load(delegate, redirect.url);
+    } else {
+        stop_load(delegate, web);
     }
 }
 

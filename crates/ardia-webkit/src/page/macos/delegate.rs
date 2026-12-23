@@ -67,6 +67,9 @@ define_class!(
                 error: &NSError,
             ) {
                 let loading = still_loading(web);
+                if !loading {
+                    self.ivars().history_step.borrow_mut().settled();
+                }
                 self.track_stop(|load| load.failed(loading));
                 if let Some(navigation) = navigation {
                     with_safety(self, |s| s.pending_block_pages.failed(navigation));
@@ -89,7 +92,7 @@ define_class!(
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
-                self.track_stop(StoppedLoad::settled);
+                self.settle_load();
                 with_safety(self, |s| s.pending_block_pages.clear());
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()

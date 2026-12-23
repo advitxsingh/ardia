@@ -169,6 +169,9 @@ pub(super) fn decide_navigation(
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
     let bound = delegate.ivars().tab.borrow().is_some();
+    if main_frame_url(action).is_some() {
+        delegate.ivars().history_step.borrow_mut().page_asked();
+    }
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)
     {
@@ -189,7 +192,7 @@ pub(super) fn decide_navigation(
         handler.call((policy, NonNull::from(preferences)));
         return;
     };
-    note_policy(delegate, action, &url);
+    note_allowed(delegate, web, action, &url);
     let owner = delegate
         .ivars()
         .tab

@@ -121,7 +121,7 @@ impl Drop for FirstLoadSlot {
     }
 }
 
-fn next_ticket() -> u64 {
+pub fn next_ticket() -> u64 {
     NEXT_TICKET.with(|next| {
         let ticket = next.get().wrapping_add(1).max(1);
         next.set(ticket);

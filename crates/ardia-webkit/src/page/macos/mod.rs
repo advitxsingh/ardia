@@ -31,7 +31,7 @@ use objc2_web_kit::{
 use super::first_load::{
     FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations, PageHold,
     PageNavigationTarget, SavedHistory, Step, StepTarget, begin_first_load, begin_navigation,
-    begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
+    begin_page_navigation, begin_step, begin_worker_load, next_ticket, parks_until_adopted,
     proceed_still_warning, same_request, waits_for_rules,
 };
 use super::stopped_load::{Asked, HistoryStep, StoppedLoad};
@@ -208,6 +208,11 @@ impl PageDelegate {
         result
     }
 
+    fn settle_load(&self) -> bool {
+        self.ivars().history_step.borrow_mut().settled();
+        self.track_stop(StoppedLoad::settled)
+    }
+
     fn emit(&self, event: WebKitEvent) {
         let tab = self.ivars().tab.borrow().clone();
         let sink = self.ivars().sink.borrow().clone();
@@ -283,7 +288,7 @@ impl PageDelegate {
             }
             "hasOnlySecureContent" | "serverTrust" => emit_security(self),
             "URL" => {
-                note_lost_redirect(self);
+                note_address_returned(self);
                 self.queue_navigation();
             }
             _ => self.queue_navigation(),
@@ -363,7 +368,7 @@ impl PageDelegate {
     }
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
-        self.track_stop(StoppedLoad::settled);
+        self.settle_load();
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);
