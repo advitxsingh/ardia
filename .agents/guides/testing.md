@@ -89,8 +89,8 @@ For plugin restore measurements, add `--control <baseline app> --only launch --s
 - CI runs on GitHub's free hosted runners; the [runner allowlist](ci-runners.md) names the Blacksmith exceptions.
   On fresh Mac releases, `gpui-smoke` and `gpui-invariants` consume the signed ZIP while `appcast-deltas` builds
   Sparkle updates on `macos-26`. Both `gpui-update-smoke` and `publish` require that feed.
-  `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622). `engine-ci.yml` `main-mac` runs on
-  `blacksmith-6vcpu-macos-27` and overlaps `publish.sh` (using `AC_LOCK_ROOT=$dest/.locks`) with `mac_tree.sh pack`.
+  `intel-launch` stays on `blacksmith-6vcpu-macos-27` for Rosetta 2 (#10622). `engine-ci.yml` `pr-mac` and `main-mac` run on
+  `blacksmith-6vcpu-macos-27` (`main-mac` overlaps `publish.sh`, using `AC_LOCK_ROOT=$dest/.locks`, with `mac_tree.sh pack`).
   Linux x64 uses 8 vCPUs for all `ci-package` builds, including full CI, and 16 vCPUs for versioned releases.
   Each non-release Linux display smoke runs on its own free runner.
   Versioned Linux builds fan out to three free native packaging jobs per CPU. The tar lane runs X11 and
@@ -214,6 +214,14 @@ and filming rules, and `.agents/guides/conventions.md` › Environment variables
   spelled, at startup and again once `chrome://flags` have become switches, and unsets `SSLKEYLOGFILE`
   (`ac_main_delegate.cc` `kSwitchesThatOpenTheProfile`; `--trace profileGate` logs the parsed and gated command lines
   both times, `--test applyProfileGate` applies the gate on the mock keychain too).
+- **The debugging port keeps the profile loaded.** Ardia adds `--no-startup-window` on macOS, Windows and Linux. With
+  `--remote-debugging-port` or `--remote-debugging-pipe` as well, Chromium holds the browser process and the last used
+  profile for the whole run (`chrome_devtools_manager_delegate.cc`, `kRemoteDebugging`), which a person's Ardia doesn't
+  do. Such an instance proves nothing about a profile unloading, its extension processes ending or Ardia staying open:
+  60 of 60 tries for #13319 passed that way and had to be withdrawn. Test those without either switch, through the
+  control socket and real input, and watch the profile in Chromium's own log
+  (`--enable-logging=stderr --vmodule=profile_manager=1`, `Unloading profile`). If no try logs an unload, report "no
+  unload seen", not a pass.
 - **`reauth=granted`** (engine `ac_reauth.cc`) grants macOS re-auth requests in background mode (otherwise refused,
   each reported as `reauth.requested`). Like every `ARDIA_TEST` key it counts only in a build that isn't signed for
   distribution, on a scratch data dir and Chrome's mock keychain, so it can never reveal what the real "Ardia Safe
@@ -331,10 +339,20 @@ toolchain, `scripts/gpui-checks.sh --touched fmt lint clippy test` runs them for
 GPUI PR tests include changed crates and their workspace reverse dependents. Shared inputs such as
 the workspace manifest, lockfile, vendored GPUI or workflow trigger the full suite. Formatting,
 the pattern lint and Clippy run on each GPUI PR. The app bundle runs for packaging inputs. Linux and
-Windows attached checks are skipped when every changed path is macOS-only. Pushes to main that touch
-`gpui.yml`'s paths, and every release tag, run the full GPUI matrix; a newer main push cancels the run before it.
-Release preflight requires a passing full run for the commit being built, or, when gpui.yml skipped that commit
-because it touches none of those paths, for the newest main commit before it with the same GPUI sources.
+Windows attached checks are skipped when every changed path is macOS-only.
+
+**Green CI on a change to shared code proves Linux only.** A pull request that changes only shared or Linux files
+usually starts no Windows and no Mac job, not even to compile, and still turns green. Adding `land` starts no GPUI run
+either; its wider scope applies only when a run starts or is re-run after the label. Before asking for `land`, show
+the new tests passing by name on Windows and on a Mac (`scripts/agent/run --ci --runner windows`, and a build Mac or
+`--runner macos`), or write "Linux only" in the pull request.
+
+A push to main that touches `gpui.yml`'s paths tests only what changed since the push before it. A newer push replaces
+a run that is still waiting, and no later run on main picks up the replaced run's changes. Even `full-ci` and release
+tags run only the platform-specific tests on Windows and the Mac; the complete suites run on Linux.
+Release preflight requires a passing `gpui.yml` run for the commit being built, or, when gpui.yml skipped that commit
+because it touches none of those paths, for the newest main commit before it with the same GPUI sources. That run may
+have skipped Windows or the Mac.
 
 For warm macOS and Windows test builds, `gpui-tests.py` uses the extra unification scope to select
 `ardia-test-features`. Inspect the actual Cargo package flags and dev-dependencies before trimming

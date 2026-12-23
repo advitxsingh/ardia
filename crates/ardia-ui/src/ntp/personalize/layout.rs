@@ -116,7 +116,6 @@ fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> AnyElement {
     };
     let p = &corner.p;
     let selected = corner.layout == kind;
-    let window = corner.window.clone();
     let emit = corner.emit.clone();
     crate::primitives::controls::PushButton::card_tile(id, title, selected, p)
         .debug_selector(move || id.into())
@@ -129,7 +128,7 @@ fn layout_card(corner: &PersonalizeCorner, kind: TabLayout) -> AnyElement {
             if !selected {
                 emit.send(
                     Msg::Store(Action::SetTabLayout {
-                        window: Some(window.clone()),
+                        window: None,
                         layout: kind,
                     }),
                     w,
