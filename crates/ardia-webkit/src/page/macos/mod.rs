@@ -51,7 +51,7 @@ use paint::PaintMark;
 pub(super) mod presentation {
     pub use super::paint::PaintMark;
     pub use super::{
-        DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit,
+        DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, address_kept, any_web, current_url, drain_on_exit,
         hold_worker_window, load_worker_window, owner_of, page_frame, page_under_press,
         set_host_zoom, show_unpainted, store_for, web_of,
     };
@@ -125,6 +125,8 @@ pub struct Ivars {
     first_load: FirstLoadSlot,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
     own_requests: RefCell<OwnNavigations<String>>,
+    list_repair: RefCell<Option<Retained<WKNavigation>>>,
+    address_kept: RefCell<Option<String>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -182,6 +184,8 @@ impl Ivars {
             first_load: FirstLoadSlot::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
             own_requests: RefCell::new(OwnNavigations::default()),
+            list_repair: RefCell::new(None),
+            address_kept: RefCell::new(None),
         }
     }
 }
@@ -231,8 +235,20 @@ impl PageDelegate {
         }
     }
 
+    fn address_kept(&self) -> Option<String> {
+        self.ivars().address_kept.borrow().clone()
+    }
+
+    fn end_list_repair(&self) {
+        if self.ivars().address_kept.take().is_some() {
+            self.key_changed("estimatedProgress");
+            self.queue_navigation();
+        }
+    }
+
     fn key_changed(&self, key: &str) {
         match key {
+            "estimatedProgress" if self.address_kept().is_some() => {}
             "estimatedProgress" => {
                 if let Some(web) = self.web() {
                     self.emit(WebKitEvent::Progress(unsafe { web.estimatedProgress() }));

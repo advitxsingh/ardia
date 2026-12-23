@@ -25,6 +25,7 @@ define_class!(
 
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
             unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.end_list_repair();
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
@@ -80,6 +81,7 @@ define_class!(
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
                 reveal_initial_page(web);
+                self.end_list_repair();
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()
                 {
@@ -330,6 +332,9 @@ crate::context_menu::mac::present(
             #[unsafe(method(ardiaFlushNavigation))]
             fn flush(&self) {
                 self.ivars().queued.set(false);
+                if self.address_kept().is_some() {
+                    return;
+                }
                 if let Some(web) = self.web() {
                     let mut nav = snapshot(&web);
                     if let Some(color) = self.ivars().reported_theme.borrow().clone() {

@@ -1949,7 +1949,7 @@ fn record_transport_security(delegate: &PageDelegate, web: &WKWebView) {
 
 fn security_info(delegate: &PageDelegate, web: &WKWebView) -> serde_json::Value {
     use serde_json::json;
-    let url = current_url(web);
+    let url = delegate.address_kept().unwrap_or_else(|| current_url(web));
     let parsed = url::Url::parse(&url).ok();
     let scheme = parsed
         .as_ref()

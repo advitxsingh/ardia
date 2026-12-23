@@ -168,6 +168,10 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
+    if take_list_repair(delegate, action) {
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        return end_list_repair_once_settled(delegate);
+    }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)

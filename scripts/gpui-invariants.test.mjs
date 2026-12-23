@@ -1607,7 +1607,8 @@ test("every WebKit request, even one inside define_class!, is sent only from the
       const raw = /^start_loading$/.test(fn?.name ?? "") && /loadRequest|loadFileURL/.test(call[0]);
       const gatedLoad = fn?.name === "load" && /FirstLoadTarget$/.test(trait) && /start_loading/.test(call[0]);
       const gatedStep = fn?.name === "step" && /StepTarget$/.test(trait);
-      if (!raw && !gatedLoad && !gatedStep) {
+      const listRepair = fn?.name === "stop_loading" && path.endsWith("/page/macos/gate.rs") && /goToBackForwardListItem/.test(call[0]);
+      if (!raw && !gatedLoad && !gatedStep && !listRepair) {
         const line = code.slice(0, call.index).split("\n").length;
         offenders.push(`${path}:${line} ${call[0].replace(/\s+/g, " ")} in fn ${fn?.name ?? "?"}`);
       }
@@ -1646,6 +1647,25 @@ test("every WebKit request, even one inside define_class!, is sent only from the
   ]) {
     assert.ok([...sample.matchAll(webkitRequestCall)].length > 0, `the request scan must see ${sample}`);
   }
+});
+
+test("a WebKit page stops only through stop_loading, and its history repair is refused before anything else decides", () => {
+  const stops = [];
+  for (const path of rust(webkit)) {
+    const code = maskLiterals(production(read(path)));
+    const fns = braceSpans(code, /\bfn\s+(\w+)\b/g);
+    for (const call of code.matchAll(/\bstopLoading\b/g)) {
+      stops.push(`${path.replace(/^.*ardia-webkit\/src\//, "")}:${innermost(fns, call.index)?.name ?? "?"}`);
+    }
+  }
+  assert.deepEqual(stops.sort(), ["page/macos/gate.rs:stop_loading", "page/macos/lifecycle.rs:retire", "site_data/native.rs:close_reader"],
+    "stop a page with stop_loading, which puts WebKit's history list back on the shown page; only closing a view stops it directly");
+  const decide = functionBody(maskLiterals(production(read("crates/ardia-webkit/src/page/macos/navigation.rs"))), "decide_navigation");
+  assert.match(decide, /^\{\s*if\s+take_list_repair\s*\(\s*delegate\s*,\s*action\s*\)\s*\{\s*handler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Cancel\b/,
+    "refuse the history repair before a hold, policy, site gate or own request sees it");
+  const taken = functionBody(maskLiterals(production(read("crates/ardia-webkit/src/page/macos/gate.rs"))), "take_list_repair");
+  assert.match(taken, /\b_mainFrameNavigation\b[^]*\bptr::eq\s*\(/,
+    "recognise the repair by the WKNavigation it returned, never by its URL or by being the next Back or Forward");
 });
 
 const pageDecisionBypass = /\bsite_settings::apply\s*\(|\bsite_gate::hold\s*\(|\.\s*give\s*\(\s*WKNavigationActionPolicy::Allow\b|\bhandler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Allow\b/;

@@ -58,6 +58,10 @@ pub fn web_of(tab: &TabId) -> Option<Retained<WKWebView>> {
     with_page(tab, |page| page.web.clone())
 }
 
+pub fn address_kept(tab: &TabId) -> Option<String> {
+    with_page(tab, |page| page.delegate.address_kept()).flatten()
+}
+
 pub fn profile_of(tab: &TabId) -> Option<String> {
     with_page(tab, |page| page.delegate.ivars().profile.borrow().clone())
 }
