@@ -59,11 +59,12 @@ pub fn ghost_speaker(c: &Chrome, tab: &Tab) -> Option<GhostSpeaker> {
     })
 }
 
-pub fn ghost_pane_lead(c: &Chrome, tab: &Tab) -> drag::GhostArt {
-    drag::GhostArt::Lead(GhostLead {
+pub fn lift_pane(ghost: &mut drag::Ghost, c: &Chrome, tab: &Tab, width: f32, offset: f32) {
+    ghost.chip = Some((width, offset));
+    ghost.art = Some(drag::GhostArt::Lead(GhostLead {
         speaker: ghost_speaker(c, tab),
         icon: c.look.icon_points(PANE_ICON),
-    })
+    }));
 }
 
 pub fn ghost_speaker_glyph(speaker: GhostSpeaker, icon_side: f32, ink: Hsla) -> gpui::Div {
