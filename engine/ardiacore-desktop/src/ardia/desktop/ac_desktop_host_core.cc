@@ -390,11 +390,15 @@ bool DesktopHostCore::MoveTab(content::WebContents* contents,
     std::move(hide_if_shown).Run();
   }
   base::AutoReset<bool> moving(&moving_tab_, true);
+  tabs::TabInterface* opener = source->GetOpenerOfTabAt(index);
+  const tabs::TabHandle opener_handle =
+      opener ? opener->GetHandle() : tabs::TabHandle::Null();
   std::unique_ptr<tabs::TabModel> moved =
       source->DetachTabAtForInsertion(index);
   if (!moved) {
     return false;
   }
+  moved->set_opener(opener_handle.Get());
   TabStripModel* dest = target->GetTabStripModel();
   dest->InsertDetachedTabAt(dest->count(), std::move(moved),
                             AddTabTypes::ADD_NONE);

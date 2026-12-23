@@ -28,6 +28,7 @@
 #import "components/remote_cocoa/app_shim/native_widget_mac_frameless_nswindow.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/navigation_entry.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
@@ -265,10 +266,14 @@
   if (index == TabStripModel::kNoTab) {
     return ArdiaCoreAdoptionRefused;
   }
+  tabs::TabInterface* opener = source->GetOpenerOfTabAt(index);
+  const tabs::TabHandle opener_handle =
+      opener ? opener->GetHandle() : tabs::TabHandle::Null();
   std::unique_ptr<tabs::TabModel> moved = source->DetachTabAtForInsertion(index);
   if (!moved) {
     return ArdiaCoreAdoptionRefused;
   }
+  moved->set_opener(opener_handle.Get());
   TabStripModel* target = to->GetTabStripModel();
   target->InsertDetachedTabAt(target->count(), std::move(moved),
                               AddTabTypes::ADD_NONE);

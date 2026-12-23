@@ -4166,6 +4166,31 @@ test("the extension tab home rule rejects every guard it targets when that guard
   assert.deepEqual(extensionTabHomeBreaks({ ...sources, windows: commented }), ["windows: PlaceTab never moves a tab into the Browser it lives in"]);
 });
 
+const movedTabHosts = {
+  "engine/ardiacore/src/ardia/core/ardiacore_window.mm": /- \(ArdiaCoreAdoption\)adoptTab:\(ArdiaCoreTab\*\)tab \{/,
+  "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_host_core.cc": /\bbool DesktopHostCore::MoveTab\([^)]*\) \{/,
+};
+
+const carriedOpener = /tabs::TabInterface\* opener = source->GetOpenerOfTabAt\(index\);\s*const tabs::TabHandle opener_handle =\s*opener \? opener->GetHandle\(\) : tabs::TabHandle::Null\(\);\s*std::unique_ptr<tabs::TabModel> moved =\s*source->DetachTabAtForInsertion\(index\);\s*if \(!moved\) \{\s*return \w+;\s*\}\s*moved->set_opener\(opener_handle\.Get\(\)\);[^}]*->InsertDetachedTabAt\(/;
+
+const carriesOpener = (text, signature) => {
+  const code = withoutComments(text);
+  return code.split("DetachTabAtForInsertion(").length === 2 && carriedOpener.test(hostBody(code, signature));
+};
+
+test("a tab moved between Browsers keeps the opener extensions read as openerTabId", () => {
+  for (const [path, signature] of Object.entries(movedTabHosts)) {
+    const text = read(path);
+    assert.ok(carriesOpener(text, signature), `${path}: DetachTabAtForInsertion clears the tab's opener, so hold it as a TabHandle and set it before InsertDetachedTabAt, or an extension's sender.tab.openerTabId goes missing (#15278)`);
+    const carry = /[ \t]*moved->set_opener\(opener_handle\.Get\(\)\);\n/;
+    assert.match(text, carry, `the opener carry in ${path} moved; update its revert`);
+    assert.ok(!carriesOpener(text.replace(carry, ""), signature), `${path}: dropping the opener must fail`);
+    const late = text.replace(carry, "").replace(/(->InsertDetachedTabAt\([^;]*;\n)/, "$1  moved->set_opener(opener_handle.Get());\n");
+    assert.ok(!carriesOpener(late, signature), `${path}: setting the opener after the insert must fail`);
+    assert.ok(!carriesOpener(`${text}\nauto other = source->DetachTabAtForInsertion(index);\n`, signature), `${path}: another move without the opener must fail`);
+  }
+});
+
 const waylandClient = "third_party/gpui/gpui_linux/src/linux/wayland/client.rs";
 
 test("Wayland external links forward the launch token to the routed surface", () => {
