@@ -60,6 +60,8 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
+  can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
