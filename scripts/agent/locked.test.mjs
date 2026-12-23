@@ -485,7 +485,7 @@ describe("locked", { concurrency }, () => {
     const { env } = lock;
     const release = await holdLock(lock, "perflab");
     const take = spawn(locked, ["perflab", "--take", "waiter", "--wait", "40"], { env: { ...env, AC_LOCKED_SLICE: "1" }, stdio: ["ignore", "ignore", "pipe"], detached: true });
-    const exited = new Promise((resolve) => take.once("exit", (code, signal) => resolve(code ?? signal)));
+    const exited = new Promise((resolve) => take.once("close", (code, signal) => resolve(code ?? signal)));
     lock.cleanup(() => endGroup(take));
     let stderr = "";
     take.stderr.on("data", (chunk) => (stderr += chunk));
@@ -637,7 +637,7 @@ describe("locked", { concurrency }, () => {
       let stderr = "";
       child.stderr.on("data", (chunk) => (stderr += chunk));
       cleanup(() => endGroup(child));
-      return new Promise((resolve) => child.once("exit", (code) => resolve({ code, stderr: () => stderr })));
+      return new Promise((resolve) => child.once("close", (code) => resolve({ code, stderr: () => stderr })));
     });
     const results = await Promise.all(callers);
     for (const { code, stderr } of results) assert.equal(code, 0, stderr());
