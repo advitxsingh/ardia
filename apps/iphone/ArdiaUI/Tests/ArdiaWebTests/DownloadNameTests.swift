@@ -65,6 +65,8 @@ import Testing
   @Test func `a link preview never loads media, which would play over the menu`() {
     #expect(ResponseDownload.isMedia("video/mp4"))
     #expect(ResponseDownload.isMedia("Audio/MPEG"))
+    #expect(ResponseDownload.isMedia("application/vnd.apple.mpegurl"))
+    #expect(ResponseDownload.isMedia("application/x-mpegURL"))
     #expect(!ResponseDownload.isMedia("text/html"))
     #expect(!ResponseDownload.isMedia(nil))
   }
