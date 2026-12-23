@@ -48,6 +48,8 @@ struct PageTitleCommitTests {
       try await Self.waitUntil("the titled page") { stored() == ["https://a.example/", "Article"] }
       _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
       try await Self.waitUntil("the moved address") { stored() == ["https://a.example/moved", "Article"] }
+      _ = try await view.evaluateJavaScript("history.replaceState({}, '', '/replaced'); document.title = 'Renamed'; 1")
+      try await Self.waitUntil("the replaced address and its new title") { stored() == ["https://a.example/replaced", "Renamed"] }
 
       _ = try await view.evaluateJavaScript("history.go(-2); 1")
       try await Self.waitUntil("the page's own Back") { tab.state.failure != nil || stored() == ["https://b.example/", ""] }
