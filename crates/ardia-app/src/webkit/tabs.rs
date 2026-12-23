@@ -1215,7 +1215,6 @@ impl AppCoordinator {
         if tab_engine(&self.store().snapshot(), tab.as_str()) != from {
             return;
         }
-        crate::scroll_zoom::document_committed(tab);
         *self
             .bridge
             .lock()
