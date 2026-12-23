@@ -104,7 +104,7 @@ const LINE: f32 = 4.;
 const LIT_BORDER: f32 = 1.5;
 const LIT_ALPHA: f32 = 0x33 as f32 / 255.;
 const FAINT_ALPHA: f32 = 0x59 as f32 / 255.;
-pub const MIN_BAR_CONTRAST: f32 = 1.15;
+const MIN_BAR_CONTRAST: f32 = 1.15;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
