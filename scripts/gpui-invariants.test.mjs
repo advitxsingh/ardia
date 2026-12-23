@@ -1291,8 +1291,9 @@ test("desktop default shortcuts and native menu actions are registered in GPUI",
   const rustSpecs = [...rustCatalog.matchAll(/\bspec\(\s*Command::(\w+),([\s\S]*?)(?=\bspec\(\s*Command::|^\];)/gm)];
   const nativeKeys = new Set(rustSpecs.flatMap(([, id, spec]) => matches(spec, /\.keys\(\s*&\[([\s\S]*?)\]\)/g).flatMap(quoted).map((key) => `${ids.get(id)} ${key}`)));
   const nativeMenus = production(read("crates/ardia-engine/src/macos/menu.rs"));
-  const menuCommand = /\bcommand\(\s*(?:&?format!\((?:[^()]|\((?:[^()]|\([^()]*\))*\))+\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g;
+  const menuCommand = /\bcommand\(\s*(?:&?format!\((?:[^\n]+?|(?:[^()]|\((?:[^()]|\([^()]*\))*\))+)\)|&entry\.title|"[^"]+")\s*,\s*"([^"]+)"/g;
   assert.deepEqual(matches('command(\n    &format!(\n        "Quit {}",\n        title(app.name()),\n    ),\n    "quit",\n)', menuCommand), ["quit"]);
+  assert.deepEqual(matches('command(&format!("Quit {}", title(normalize(app.name()))), "quit")\ncommand(&format!("Quit 1) {app}"), "quit")', menuCommand), ["quit", "quit"]);
   assert.deepEqual(matches('command(&format!("Open {app}"), id).item(),\nstandard(&format!("Hide {app}"), "hide:")', menuCommand), []);
   const actions = new Set(matches(nativeMenus, menuCommand));
   for (const id of matches(nativeMenus, /\bentries\(\s*&context\.\w+\s*,\s*"([^"]+)"/g)) actions.add(id);
