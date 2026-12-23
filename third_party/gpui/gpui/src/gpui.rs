@@ -153,6 +153,11 @@ pub use fast::layers::tile_cache::{
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub use fast::misc::frame_stall;
+#[doc(hidden)]
+pub use fast::partial::{
+    Area as DamageArea, Plan as DamagePlan, Sig as PrimitiveSignature, plan as damage_plan,
+    signatures as primitive_signatures,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use fast::stats::LayoutStats;
 #[expect(deprecated)]
