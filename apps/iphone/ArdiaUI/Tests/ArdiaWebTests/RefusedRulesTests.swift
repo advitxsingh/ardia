@@ -10,6 +10,7 @@ private final class RefusingRuleSource: ContentRuleSource {
   let storePrefix: String? = "refused-\(UUID().uuidString)-"
   var rules: [String]
   var version = 1
+  var others: [ContentRuleListSpec] = []
   var whileSearching: () async -> Void = {}
   private(set) var leftOut: [[String]] = []
   private(set) var installed: [Set<String>] = []
@@ -24,7 +25,7 @@ private final class RefusingRuleSource: ContentRuleSource {
 
   func ruleLists(isPrivate: Bool) async -> [ContentRuleListSpec] {
     let json = "[" + rules.joined(separator: ",") + "]"
-    return [ContentRuleListSpec(identifier: (storePrefix ?? "") + "list", version: String(version), json: json)].compactMap { $0 }
+    return [ContentRuleListSpec(identifier: (storePrefix ?? "") + "list", version: String(version), json: json)].compactMap { $0 } + others
   }
 
   func refusedRules(in identifier: String, compiles: @MainActor (String) async -> Bool?) async -> (refused: [String], untested: [String])? {
@@ -37,7 +38,7 @@ private final class RefusingRuleSource: ContentRuleSource {
     return (refused, [])
   }
 
-  func leaveOut(refused: [String], untested: [String]) {
+  func leaveOut(refused: [String], untested: [String], in identifier: String) {
     leftOut.append(refused)
     rules.removeAll { refused.contains($0) }
     version += 1
@@ -76,6 +77,30 @@ private final class RefusingRuleSource: ContentRuleSource {
     #expect(source.installed == [[expected]])
     #expect(await source.stored() == [expected])
     #expect(blocker.isReady)
+    await source.removeStored()
+  }
+
+  @Test func healthyGroupsBlockAndPagesLoadWhileASearchIsRunning() async throws {
+    let source = RefusingRuleSource(rules: [RefusingRuleSource.good("one"), RefusingRuleSource.bad])
+    let healthy = try #require(
+      ContentRuleListSpec(identifier: (source.storePrefix ?? "") + "healthy", version: "1", json: "[" + RefusingRuleSource.good("two") + "]"))
+    source.others = [healthy]
+    let blocker = ContentBlocker(source: source, readyTimeout: .seconds(30))
+    let controller = WKUserContentController()
+    blocker.prepare(controller, forHost: "example.test", isPrivate: false)
+    var duringSearch: [String] = []
+    source.whileSearching = { [weak blocker] in
+      await blocker?.waitUntilReady()
+      #expect(blocker?.isReady == true)
+      duringSearch = blocker?.installedRuleIdentifiers(on: controller) ?? []
+    }
+
+    await blocker.refresh(isPrivate: false)
+
+    let expected = await source.ruleLists(isPrivate: false).map(\.storeIdentifier)
+    #expect(duringSearch == [healthy.storeIdentifier])
+    #expect(expected.count == 2)
+    #expect(blocker.installedRuleIdentifiers(on: controller) == expected)
     await source.removeStored()
   }
 

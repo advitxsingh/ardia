@@ -2,8 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_content_rules::phone::{self, Built, ListProblem, ListText, PhoneList};
-use ardia_content_rules::refused::{digest, split};
-use ardia_content_rules::user_filters::Bisect;
+use ardia_content_rules::refused::Search;
 use parking_lot::Mutex;
 
 use crate::core::{Core, checked_dir};
@@ -68,36 +67,24 @@ pub struct ContentRules {
 
 #[derive(uniffi::Object)]
 pub struct RuleSearch {
-    rules: Vec<String>,
-    bisect: Mutex<Bisect>,
-}
-
-impl RuleSearch {
-    fn digests(&self, places: &[usize]) -> Vec<String> {
-        places.iter().map(|at| digest(&self.rules[*at])).collect()
-    }
+    search: Mutex<Search>,
 }
 
 #[uniffi::export]
 impl RuleSearch {
     #[must_use]
     pub fn step(&self, compiled: Option<bool>) -> Option<String> {
-        let mut bisect = self.bisect.lock();
-        if let (Some(compiled), Some(range)) = (compiled, bisect.next()) {
-            bisect.record(range, compiled);
-        }
-        let range = bisect.next()?;
-        Some(format!("[{}]", self.rules[range].join(",")))
+        self.search.lock().step(compiled)
     }
 
     #[must_use]
     pub fn refused(&self) -> Vec<String> {
-        self.digests(self.bisect.lock().refused())
+        self.search.lock().refused()
     }
 
     #[must_use]
     pub fn untested(&self) -> Vec<String> {
-        self.digests(&self.bisect.lock().untested())
+        self.search.lock().untested()
     }
 }
 
@@ -126,9 +113,8 @@ impl ContentRules {
     #[must_use]
     pub fn search(&self, identifier: String) -> Option<Arc<RuleSearch>> {
         let json = self.json.get(&identifier)?;
-        let rules: Vec<String> = split(json).into_iter().map(str::to_owned).collect();
-        let bisect = Mutex::new(Bisect::patient(rules.len()));
-        Some(Arc::new(RuleSearch { rules, bisect }))
+        let search = Mutex::new(Search::new(json));
+        Some(Arc::new(RuleSearch { search }))
     }
 }
 
@@ -145,6 +131,7 @@ impl Core {
         bundled_dir: Option<String>,
         lists: Vec<FilterListInput>,
         refused: Vec<String>,
+        untested: HashMap<String, Vec<String>>,
     ) -> CoreResult<Arc<ContentRules>> {
         let bundled = bundled_dir
             .as_deref()
@@ -161,8 +148,7 @@ impl Core {
                     },
                 })
                 .collect();
-            let refused = refused.into_iter().collect();
-            let built = phone::build_without(bundled.as_deref(), &lists, &refused);
+            let built = phone::build_without(bundled.as_deref(), &lists, &refused, &untested);
             Ok(Arc::new(collect(built)))
         })
         .await

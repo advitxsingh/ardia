@@ -23,15 +23,14 @@ nonisolated final class LiveContentRules: CoreContentRules {
   }
 
   @concurrent
-  func search(identifier: String) async -> RuleSearch? {
-    rules?.search(identifier: identifier)
-  }
-}
-
-nonisolated extension RuleSearch {
-  @concurrent
-  func next(after compiled: Bool?) async -> String? {
-    step(compiled: compiled)
+  func refused(in identifier: String, compiles: @MainActor (String) async -> Bool?) async -> (refused: [String], untested: [String])? {
+    guard let search = rules?.search(identifier: identifier) else { return nil }
+    var waiting = search.step(compiled: nil)
+    while let json = waiting {
+      guard let compiled = await compiles(json) else { return nil }
+      waiting = search.step(compiled: compiled)
+    }
+    return (search.refused(), search.untested())
   }
 }
 

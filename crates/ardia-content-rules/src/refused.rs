@@ -6,47 +6,75 @@ use sha2::{Digest, Sha256};
 use crate::packer::NetworkRule;
 use crate::user_filters::Bisect;
 
-pub fn split(list: &str) -> Vec<&str> {
+fn split(list: &str) -> Vec<&str> {
     serde_json::from_str::<Vec<&RawValue>>(list)
         .map(|rules| rules.into_iter().map(RawValue::get).collect())
         .unwrap_or_default()
 }
 
-pub fn digest(rule: &str) -> String {
+fn digest(rule: &str) -> String {
     let hash = Sha256::digest(rule.as_bytes());
     hash.iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
-impl Bisect {
-    pub fn patient(count: usize) -> Self {
-        let mut search = Self::new(count);
-        search.limit *= 4;
-        search
+pub struct Search {
+    rules: Vec<String>,
+    exceptions: usize,
+    bisect: Bisect,
+}
+
+impl Search {
+    pub fn new(list: &str) -> Self {
+        let (mut rules, others): (Vec<&str>, Vec<&str>) = split(list)
+            .into_iter()
+            .partition(|rule| rule.contains(r#""type":"ignore-previous-rules""#));
+        let exceptions = rules.len();
+        rules.extend(others);
+        let mut bisect = Bisect::new(rules.len());
+        bisect.limit *= 4;
+        Self {
+            rules: rules.into_iter().map(str::to_owned).collect(),
+            exceptions,
+            bisect,
+        }
     }
 
-    pub fn refused(&self) -> &[usize] {
-        &self.bad
+    pub fn step(&mut self, compiled: Option<bool>) -> Option<String> {
+        if let (Some(compiled), Some(range)) = (compiled, self.bisect.next()) {
+            self.bisect.record(range, compiled);
+        }
+        let range = self.bisect.next()?;
+        Some(format!("[{}]", self.rules[range].join(",")))
     }
 
-    pub fn untested(&self) -> Vec<usize> {
-        self.pending.iter().flat_map(Clone::clone).collect()
+    pub fn refused(&self) -> Vec<String> {
+        self.digests(self.bisect.bad.iter().copied())
+    }
+
+    pub fn untested(&self) -> Vec<String> {
+        let places = self.bisect.pending.iter().flat_map(Clone::clone);
+        self.digests(places.filter(|at| *at >= self.exceptions))
+    }
+
+    fn digests(&self, places: impl Iterator<Item = usize>) -> Vec<String> {
+        places.map(|at| digest(&self.rules[at])).collect()
     }
 }
 
-pub(crate) fn drop_rules(rules: &mut Vec<NetworkRule>, refused: &HashSet<String>) -> usize {
+pub(crate) fn drop_rules(rules: &mut Vec<NetworkRule>, out: &HashSet<&str>) -> usize {
     let before = rules.len();
-    rules.retain(|rule| !refused.contains(&digest(&rule.json)));
+    rules.retain(|rule| !out.contains(digest(&rule.json).as_str()));
     before - rules.len()
 }
 
-pub(crate) fn drop_lines(lines: &mut String, refused: &HashSet<String>) -> usize {
+pub(crate) fn drop_lines(lines: &mut String, out: &HashSet<&str>) -> usize {
     let mut dropped = 0;
     let mut kept = String::with_capacity(lines.len());
     for (header, group) in lines.lines().filter_map(|line| line.split_once('\t')) {
         let list = format!("[{group}]");
         let mut rules = split(&list);
         let before = rules.len();
-        rules.retain(|rule| !refused.contains(&digest(rule)));
+        rules.retain(|rule| !out.contains(digest(rule).as_str()));
         dropped += before - rules.len();
         if !rules.is_empty() {
             kept.extend([header, "\t", &rules.join(","), "\n"]);
@@ -58,6 +86,7 @@ pub(crate) fn drop_lines(lines: &mut String, refused: &HashSet<String>) -> usize
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::io::Write as _;
     use std::path::Path;
 
@@ -90,15 +119,13 @@ mod tests {
         !list.contains(r#""url-filter":"(""#)
     }
 
-    fn found(list: &str) -> (Vec<String>, Vec<String>) {
-        let rules = split(list);
-        let mut bisect = Bisect::patient(rules.len());
-        while let Some(range) = bisect.next() {
-            let compiled = compiles(&rules[range.clone()].join(","));
-            bisect.record(range, compiled);
+    fn found(list: &str) -> Search {
+        let mut search = Search::new(list);
+        let mut waiting = search.step(None);
+        while let Some(json) = waiting {
+            waiting = search.step(Some(compiles(&json)));
         }
-        let digests = |places: &[usize]| places.iter().map(|at| digest(rules[*at])).collect();
-        (digests(bisect.refused()), digests(&bisect.untested()))
+        search
     }
 
     fn left_out(built: &Built, id: &str) -> u64 {
@@ -115,7 +142,8 @@ mod tests {
                         _ => BAD.replace("block", &format!("block{n}")),
                     })
                     .collect();
-                let (mut refused, untested) = found(&format!("[{}]", rules.join(",")));
+                let search = found(&format!("[{}]", rules.join(",")));
+                let mut refused = search.refused();
                 let expected: Vec<String> = rules
                     .iter()
                     .filter(|rule| !compiles(rule))
@@ -123,30 +151,45 @@ mod tests {
                     .collect();
                 refused.sort_by_key(|item| expected.iter().position(|other| other == item));
                 assert_eq!(refused, expected, "{count} {failing:b}");
-                assert!(untested.is_empty(), "{count} {failing:b}");
+                assert!(search.untested().is_empty(), "{count} {failing:b}");
             }
         }
         assert!(split("not json").is_empty());
     }
 
     #[test]
-    fn a_search_that_runs_out_of_checks_keeps_untested_rules_apart_from_refused_ones() {
-        let rules: Vec<String> = (0..4000)
+    fn running_out_of_checks_keeps_healthy_exceptions_and_every_other_lists_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let allow = |n: usize| good(n).replace("block", "ignore-previous-rules");
+        let ads: String = (0..4000)
             .map(|n| match n % 2 {
-                0 => good(n),
-                _ => BAD.replace("block", &format!("block{n}")),
+                0 => format!("b1\t{}\n", good(n)),
+                _ => format!("b1\t{}\n", BAD.replace("block", &format!("block{n}"))),
             })
             .collect();
-        let (refused, untested) = found(&format!("[{}]", rules.join(",")));
-        let bad: HashSet<String> = rules
-            .iter()
-            .filter(|rule| !compiles(rule))
-            .map(|rule| digest(rule))
-            .collect();
-        assert!(!refused.is_empty() && !untested.is_empty());
-        assert!(refused.iter().all(|rule| bad.contains(rule)));
-        let out: HashSet<String> = refused.into_iter().chain(untested).collect();
-        assert!(bad.is_subset(&out));
+        let allows: String = (0..60).map(|n| format!("a1\t{}\n", allow(n))).collect();
+        write_rules(dir.path(), "ads", &ads);
+        write_rules(
+            dir.path(),
+            "unbreak",
+            &format!("{allows}b1\t{}\n", good(3998)),
+        );
+        let lists = [bundled("ads"), bundled("unbreak")];
+        let first = build(Some(dir.path()), &lists);
+        let search = found(&first.chunks[0].json);
+        let (refused, untested) = (search.refused(), search.untested());
+        assert!(!refused.is_empty() && untested.contains(&digest(&good(3998))));
+
+        let gone = (refused.len() + untested.len()) as u64;
+        let untested = HashMap::from([("ads".to_owned(), untested)]);
+        let clean = build_without(Some(dir.path()), &lists, &refused, &untested);
+        assert_eq!(clean.chunks.len(), 2);
+        for chunk in &clean.chunks {
+            assert!(compiles(&chunk.json));
+            assert!((0..60).all(|n| chunk.json.contains(&allow(n))));
+        }
+        assert_eq!(clean.chunks[1], first.chunks[1]);
+        assert_eq!(clean.left_out, HashMap::from([("ads".to_owned(), gone)]));
     }
 
     #[test]
@@ -172,14 +215,15 @@ mod tests {
         assert!(first.left_out.is_empty());
         assert!(first.chunks.iter().all(|chunk| !compiles(&chunk.json)));
 
-        let refused: HashSet<String> = first
-            .chunks
-            .iter()
-            .flat_map(|chunk| found(&chunk.json).0)
+        let chunks = first.chunks.iter();
+        let refused: Vec<String> = chunks
+            .flat_map(|chunk| found(&chunk.json).refused())
             .collect();
-        assert_eq!(refused, HashSet::from([digest(BAD), digest(BAD_ALLOW)]));
+        let every: HashSet<String> = refused.iter().cloned().collect();
+        assert_eq!(every, HashSet::from([digest(BAD), digest(BAD_ALLOW)]));
 
-        let clean = build_without(Some(dir.path()), &lists, &refused);
+        let none = HashMap::new();
+        let clean = build_without(Some(dir.path()), &lists, &refused, &none);
         assert!(clean.chunks.iter().all(|chunk| compiles(&chunk.json)));
         assert_eq!(clean.chunks.len(), first.chunks.len());
         let all: String = clean.chunks.iter().map(|c| c.json.as_str()).collect();
@@ -189,7 +233,7 @@ mod tests {
         assert_eq!(left_out(&clean, "unbreak"), 1);
         assert_eq!(
             clean,
-            build_without(Some(dir.path()), &lists, &refused),
+            build_without(Some(dir.path()), &lists, &refused, &none),
             "the same refused rules give the same chunk versions"
         );
     }
@@ -202,7 +246,7 @@ mod tests {
         }];
         let first = build(None, &mine);
         let rule = split(&first.chunks[0].json)[0].to_owned();
-        let clean = build_without(None, &mine, &HashSet::from([digest(&rule)]));
+        let clean = build_without(None, &mine, &[digest(&rule)], &HashMap::new());
         assert_eq!(left_out(&clean, "mine"), 1);
         assert_eq!(clean.chunks[0].rule_count + 1, first.chunks[0].rule_count);
         assert!(clean.chunks[0].json.contains("tracker"));

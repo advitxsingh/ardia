@@ -33,7 +33,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     var rules: (signature: String, rules: LiveContentRules)?
     var listed = ""
     var refusedRules: Set<String>?
-    var untestedRules: Set<String> = []
+    var untestedRules: [String: [String]] = [:]
     var syncCycle: (@Sendable () async -> Void)?
     var remoteSuggestions = true
     var syncView: SyncView?
@@ -54,6 +54,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   private let state = Mutex(State())
   private let flushDelay: Duration
   private let rulesCache: ContentRulesCache
+  private let savingRules = Mutex(())
   private let opener: Opener
   private let recover: Opener?
   private let unlocked: @Sendable () async -> Void
@@ -699,16 +700,20 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     }
     let built: ContentRules
     do {
-      built = try await client.core.contentRules(bundledDir: bundledDir, lists: inputs, refused: Array(left.all))
+      built = try await client.core.contentRules(bundledDir: bundledDir, lists: inputs, refused: Array(left.refused), untested: left.untested)
     } catch {
       throw CoreMapping.error(folding: error)
     }
     let chunks = built.chunks()
     let leftOut = built.leftOut()
-    rulesCache.save(
+    let manifest =
       ContentRulesManifest(
         signature: signature, system: Self.system, refused: left.refused.sorted(), leftOut: leftOut,
-        chunks: chunks.map { .init(listId: $0.listId, identifier: $0.identifier, version: $0.version, ruleCount: $0.ruleCount) }))
+        chunks: chunks.map { .init(listId: $0.listId, identifier: $0.identifier, version: $0.version, ruleCount: $0.ruleCount) })
+    savingRules.withLock { _ in
+      let newest = state.withLock { "\($0.listed)/\($0.refusedRules?.count ?? 0)" }
+      if newest == signature { rulesCache.save(manifest) }
+    }
     let rules = LiveContentRules(
       prefix: prefix,
       chunks: chunks.map { CoreContentRuleChunk(listId: $0.listId, identifier: $0.identifier, version: $0.version, ruleCount: $0.ruleCount) },
@@ -719,20 +724,20 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     return rules
   }
 
-  private func rulesLeftOut(listed: String) -> (refused: Set<String>, all: Set<String>) {
+  private func rulesLeftOut(listed: String) -> (refused: Set<String>, untested: [String: [String]]) {
     let saved = state.withLock { $0.refusedRules } ?? rulesCache.refused(system: Self.system)
     return state.withLock { state in
       let refused = state.refusedRules ?? saved
       state.refusedRules = refused
-      if state.listed != listed { (state.listed, state.untestedRules) = (listed, []) }
-      return (refused, refused.union(state.untestedRules))
+      if state.listed != listed { (state.listed, state.untestedRules) = (listed, [:]) }
+      return (refused, state.untestedRules)
     }
   }
 
-  func leaveOut(refused: [String], untested: [String]) {
+  func leaveOut(refused: [String], untested: [String], of listId: String) {
     state.withLock { state in
       state.refusedRules = (state.refusedRules ?? []).union(refused)
-      state.untestedRules.formUnion(untested)
+      state.untestedRules[listId, default: []] += untested
       state.rules = nil
     }
   }

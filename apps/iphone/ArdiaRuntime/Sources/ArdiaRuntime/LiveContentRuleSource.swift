@@ -1,4 +1,3 @@
-import ArdiaCoreKit
 import ArdiaDesign
 import ArdiaShell
 import ArdiaWeb
@@ -55,17 +54,12 @@ public final class LiveContentRuleSource: ContentRuleSource {
   }
 
   public func refusedRules(in identifier: String, compiles: @MainActor (String) async -> Bool?) async -> (refused: [String], untested: [String])? {
-    guard let search = await rules?.search(identifier: identifier) else { return nil }
-    var waiting = await search.next(after: nil)
-    while let json = waiting {
-      guard let compiled = await compiles(json) else { return nil }
-      waiting = await search.next(after: compiled)
-    }
-    return (search.refused(), search.untested())
+    await rules?.refused(in: identifier, compiles: compiles)
   }
 
-  public func leaveOut(refused: [String], untested: [String]) {
-    runtime.leaveOut(refused: refused, untested: untested)
+  public func leaveOut(refused: [String], untested: [String], in identifier: String) {
+    guard let chunk = rules?.chunks().first(where: { $0.identifier == identifier }) else { return }
+    runtime.leaveOut(refused: refused, untested: untested, of: chunk.listId)
   }
 
   public func finished(installed: Set<String>) {

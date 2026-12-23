@@ -146,14 +146,15 @@ fn version_of(json: &str) -> String {
 
 #[must_use]
 pub fn build(bundled_dir: Option<&Path>, lists: &[PhoneList]) -> Built {
-    build_without(bundled_dir, lists, &HashSet::new())
+    build_without(bundled_dir, lists, &[], &HashMap::new())
 }
 
 #[must_use]
 pub fn build_without(
     bundled_dir: Option<&Path>,
     lists: &[PhoneList],
-    refused: &HashSet<String>,
+    refused: &[String],
+    untested: &HashMap<String, Vec<String>>,
 ) -> Built {
     let mut built = Built::default();
     let mut wanted: BTreeMap<&str, &PhoneList> = BTreeMap::new();
@@ -176,10 +177,13 @@ pub fn build_without(
         let mut own = Vec::new();
         match load(bundled_dir, list, &mut own) {
             Ok(mut list) => {
-                if !refused.is_empty() {
-                    let dropped = drop_lines(&mut list.lines, refused)
-                        + drop_rules(&mut list.blocks, refused)
-                        + drop_rules(&mut own, refused);
+                let untested = untested.get(id).into_iter().flatten();
+                let out: HashSet<&str> =
+                    refused.iter().chain(untested).map(String::as_str).collect();
+                if !out.is_empty() {
+                    let dropped = drop_lines(&mut list.lines, &out)
+                        + drop_rules(&mut list.blocks, &out)
+                        + drop_rules(&mut own, &out);
                     let count = (dropped > 0).then(|| (id.to_owned(), dropped as u64));
                     built.left_out.extend(count);
                 }

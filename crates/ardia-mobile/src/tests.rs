@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_mobile_store::history::{Transition, VisitInput};
@@ -716,6 +717,7 @@ async fn content_rules_come_back_as_named_versioned_chunks() {
                 },
             ],
             Vec::new(),
+            HashMap::new(),
         )
         .await
         .unwrap();
@@ -732,9 +734,14 @@ async fn content_rules_come_back_as_named_versioned_chunks() {
         }]
     );
     assert!(
-        core.content_rules(Some("relative/dir".to_owned()), Vec::new(), Vec::new())
-            .await
-            .is_err()
+        core.content_rules(
+            Some("relative/dir".to_owned()),
+            Vec::new(),
+            Vec::new(),
+            HashMap::new()
+        )
+        .await
+        .is_err()
     );
     core.close().await.unwrap();
 }
@@ -750,7 +757,7 @@ async fn a_refused_content_rule_is_found_and_left_out_of_the_next_build() {
         },
     }];
     let rules = core
-        .content_rules(None, lists.clone(), Vec::new())
+        .content_rules(None, lists.clone(), Vec::new(), HashMap::new())
         .await
         .unwrap();
     assert!(rules.left_out().is_empty());
@@ -761,9 +768,9 @@ async fn a_refused_content_rule_is_found_and_left_out_of_the_next_build() {
         waiting = search.step(Some(!json.contains("bad")));
     }
     assert_eq!(search.refused().len(), 1);
-    assert!(search.untested().is_empty());
+    assert_eq!(search.untested(), Vec::<String>::new());
     let clean = core
-        .content_rules(None, lists, search.refused())
+        .content_rules(None, lists, search.refused(), HashMap::new())
         .await
         .unwrap();
     let json = clean.json(clean.chunks()[0].identifier.clone()).unwrap();
