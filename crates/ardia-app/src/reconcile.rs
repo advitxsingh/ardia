@@ -2959,6 +2959,7 @@ impl AppCoordinator {
                 self.bridge.lock().runtime_mut(&tab).engine.applied = Some(next);
             }
         }
+        self.tell_menu_sleeps_kept_awake();
     }
 }
 

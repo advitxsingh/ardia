@@ -4694,6 +4694,11 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(!androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v2-"));
   assert.ok(androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v3-"));
 
+  const settle = androidSteps.findIndex((step) => step.name === "Wait for the Gradle daemon to exit");
+  assert.ok(settle > androidSteps.findIndex((step) => step.name === "Build the app and test the bindings"));
+  assert.equal(androidSteps[settle + 1].name, "Trim volatile Gradle files before cache save");
+  assert.match(androidSteps[settle].run, /pgrep -f org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/);
+
   for (const [label, steps] of [["mobile-core.yml", androidSteps], ["android-release.yml", androidRelease.steps]]) {
     const trim = steps.find((step) => step.name === "Trim volatile Gradle files before cache save");
     assert.ok(trim, `${label} has Gradle trim step`);
