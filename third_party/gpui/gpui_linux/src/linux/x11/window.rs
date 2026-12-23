@@ -6,11 +6,10 @@ use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, ScaledPixels, Scene, Size,
-    Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
-    WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
-    px,
+    Tiling, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowDecorations,
+    WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError, px,
 };
-use gpui_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
+use gpui_wgpu::{CompositorGpuHint, DeviceRecovery, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 use collections::FxHashSet;
 use gpui_util::{ResultExt, maybe};
@@ -85,6 +84,7 @@ x11rb::atom_manager! {
         _GTK_FRAME_EXTENTS,
         _GTK_EDGE_CONSTRAINTS,
         _NET_CLIENT_LIST_STACKING,
+        _ARDIA_FOCUS_MOVED,
     }
 }
 
@@ -744,7 +744,8 @@ impl X11WindowState {
                 | xinput::XIEventMask::BUTTON_PRESS
                 | xinput::XIEventMask::BUTTON_RELEASE
                 | xinput::XIEventMask::ENTER
-                | xinput::XIEventMask::LEAVE;
+                | xinput::XIEventMask::LEAVE
+                | xinput::XIEventMask::FOCUS_IN;
             if supports_xinput_gestures {
                 // x11rb 0.13 doesn't define XIEventMask constants for gesture
                 // events, so we construct them from the event opcodes (each
@@ -1030,7 +1031,11 @@ impl X11Window {
             callbacks: Rc::new(RefCell::new(Callbacks::default())),
             xcb: xcb.clone(),
             x_window,
-            native_views: super::X11NativeViews::new(xcb.clone(), x_window),
+            native_views: super::X11NativeViews::new(
+                xcb.clone(),
+                x_window,
+                atoms._ARDIA_FOCUS_MOVED,
+            ),
             frame_demand: Rc::default(),
         };
 
@@ -1620,15 +1625,11 @@ impl X11Window {
                 window_id: self.0.x_window,
                 visual_id: inner.visual_id,
             };
-            match renderer.recover(&raw_window) {
-                Ok(()) => {}
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
-            }
-
             inner.redraw_requested = true;
-            self.0.frame_demand.request();
+            match renderer.recover(&raw_window) {
+                DeviceRecovery::Recovered => self.0.frame_demand.request(),
+                DeviceRecovery::RetryIn(wait) => self.0.frame_demand.request_after(wait),
+            }
             return false;
         }
 
@@ -2086,9 +2087,6 @@ impl PlatformWindow for X11Window {
         self.0.callbacks.borrow_mut().close = Some(callback);
     }
 
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
-    }
-
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.callbacks.borrow_mut().appearance_changed = Some(callback);
     }
@@ -2109,6 +2107,18 @@ impl PlatformWindow for X11Window {
         view: NonNull<c_void>,
     ) -> Option<Box<dyn std::any::Any>> {
         self.0.native_views.attach(id, view)
+    }
+
+    fn leave_keys_to_pointer(&self, leaves: bool) {
+        self.0.native_views.leave_keys_to_pointer(leaves);
+    }
+
+    fn keys_are_elsewhere(&self) -> bool {
+        self.0.native_views.keys_are_elsewhere()
+    }
+
+    fn tell_window_manager_focus_moved(&self) {
+        self.0.native_views.tell_window_manager_focus_moved();
     }
 
     fn set_focused_native_view(&self, id: Option<gpui::NativeViewId>) {
@@ -2138,12 +2148,13 @@ impl PlatformWindow for X11Window {
         self.0.native_views.set_input(steps);
     }
 
-    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) -> bool {
         let full_scene = scene.scene();
-        crate::fast::composition::x11::draw_composed(self, scene);
+        let submitted = crate::fast::composition::x11::draw_composed(self, scene);
         self.0
             .native_views
             .scene_drawn(full_scene, self.scale_factor());
+        submitted
     }
 
     fn set_native_view_corner_radius(&self, id: gpui::NativeViewId, radii: gpui::Corners<Pixels>) {

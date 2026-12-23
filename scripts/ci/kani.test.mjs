@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { cfgHolds, declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesses.mjs";
-import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, suiteHarnesses, trackedFiles } from "./kani.mjs";
+import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, suiteHarnesses, trackedFiles } from "./kani.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -188,6 +188,30 @@ test("a change runs the suites that compile it and no others", () => {
   assert.equal(affected(REGISTRY).length, readRegistry().suites.length);
 });
 
+test("a divided package runs every proof once, and a new one joins the part that names none", (t) => {
+  const suites = [
+    { name: "slow", packages: ["ardia-a"], proofs: ["proofs::slow"] },
+    { name: "rest", packages: ["ardia-a"] },
+  ];
+  const root = tree(t, {
+    [REGISTRY]: JSON.stringify({ suites }),
+    "crates/a/Cargo.toml": '[package]\nname = "ardia-a"\n',
+    "crates/a/src/lib.rs": "mod proofs;\n",
+    "crates/a/src/proofs.rs": proof("slow") + proof("quick") + proof("brand_new"),
+    "packages/core-rs/crates/.keep": "",
+  });
+  const part = (suite) => suiteHarnesses(suite, root).harnesses.map((found) => found.name).sort();
+  assert.deepEqual(part(suites[0]), ["proofs::slow"]);
+  assert.deepEqual(part(suites[1]), ["proofs::brand_new", "proofs::quick"]);
+  assert.deepEqual(checkCoverage(root, ["crates/a/src/proofs.rs"]).problems, []);
+  assert.throws(() => suiteHarnesses({ ...suites[0], proofs: ["proofs::renamed"] }, root), /names proofs that don't exist: proofs::renamed/);
+});
+
+test("a part asks Kani for exactly its own proofs", () => {
+  const { args } = kaniCommand({ name: "slow", packages: ["ardia-a"] }, { exact: ["proofs::slow", "proofs::other"] });
+  assert.deepEqual(args.slice(args.indexOf("--exact")), ["--exact", "--harness", "proofs::slow", "--harness", "proofs::other"]);
+});
+
 test("suites that share a batch share a job, and every suite is in one", () => {
   assert.deepEqual(ciJobs([{ name: "a" }, { name: "b", batch: "small" }, { name: "c", batch: "small" }]), [
     { name: "a", suites: "a" },
@@ -207,6 +231,57 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const folders = workflow.on.pull_request.paths.filter((path) => path.endsWith("/**")).map((path) => path.slice(0, -2));
   const outside = declaredHarnesses(REPO, trackedFiles()).filter(({ file }) => !folders.some((folder) => file.startsWith(folder)));
   assert.deepEqual(outside, []);
+  const proveSteps = workflow.jobs.prove.steps;
+  const proveCheckout = proveSteps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(proveCheckout.with.filter, "blob:none");
+  const sparseLines = proveCheckout.with["sparse-checkout"].trim().split("\n").map((line) => line.trim());
+  for (const required of [
+    "/crates/",
+    "/engine/ardiacore/src/ardia/core/",
+    "/engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
+    "/engine/chromium/src/chrome/browser/ardia/",
+    "/packages/core-rs/",
+    "/scripts/lib/cargo-path.sh",
+    "/third_party/gpui/",
+  ]) {
+    assert.ok(sparseLines.includes(required), `prove sparse-checkout includes ${required}`);
+  }
+  const kaniCache = proveSteps.find((step) => step.id === "kani-cache");
+  assert.equal(kaniCache.with.key, "kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}");
+  const targetCache = proveSteps.find((step) => step.id === "target-cache");
+  assert.equal(targetCache.with.path, "target/kani/${{ matrix.job.target_cache }}");
+  assert.equal(targetCache.if, "matrix.job.target_cache != ''");
+  const targetSave = proveSteps.find((step) => String(step.uses).startsWith("actions/cache/save@") && step.with?.path === "target/kani/${{ matrix.job.target_cache }}");
+  assert.ok(targetSave, "configured suites save their lean target cache on main");
+  assert.match(String(targetSave.if), /matrix\.job\.save_target_cache/);
+  assert.match(String(targetSave.if), /github\.ref == 'refs\/heads\/main'/);
+  const install = proveSteps.find((step) => step.name === "Install Kani");
+  assert.equal(install.if, "steps.kani-cache.outputs.cache-hit != 'true'");
+  const suites = readRegistry().suites;
+  const targetArg = (suite) => {
+    const { args } = kaniCommand(suite);
+    return args[args.indexOf("--target-dir") + 1];
+  };
+  const stateSuite = suites.find((suite) => suite.name === "state");
+  const stateWindowsSuite = suites.find((suite) => suite.name === "state-windows");
+  assert.equal(targetArg(stateWindowsSuite), targetArg(stateSuite));
+  const jobsByName = new Map(ciJobs(suites).map((job) => [job.name, job]));
+  assert.equal(jobsByName.get("state").target_cache, "state");
+  assert.equal(jobsByName.get("state").save_target_cache, true);
+  assert.equal(jobsByName.get("state-windows").target_cache, "state");
+  assert.equal(jobsByName.get("state-windows").save_target_cache, false);
+  assert.equal(jobsByName.get("sync-merge").target_cache, "sync-merge");
+  assert.equal(jobsByName.get("sync-merge").save_target_cache, true);
+  assert.equal(jobsByName.get("sync-adapters").target_cache, "sync-adapters");
+  assert.equal(jobsByName.get("sync-adapters").save_target_cache, true);
+  assert.equal(jobsByName.get("webkit").target_cache, "webkit");
+  assert.equal(jobsByName.get("webkit").save_target_cache, true);
+  assert.throws(() => ciJobs([{ name: "a", batch: "x", targetCache: "one" }, { name: "b", batch: "x", targetCache: "two" }]), /mixes targetCache/);
+  const cachesWorkflow = readFileSync(join(REPO, ".github/workflows/caches.yml"), "utf8");
+  for (const suite of suites.filter((entry) => entry.targetCache)) {
+    assert.equal(targetArg(suite), `target/kani/${suite.targetCache}`, `${suite.name} targetDir matches targetCache`);
+    assert.ok(cachesWorkflow.includes(`--newest-only kani-target-v1-Linux-X64-${suite.targetCache}-`), `caches.yml retains ${suite.targetCache}`);
+  }
 });
 
 test("each suite builds one command, and only its own scope", () => {
@@ -217,4 +292,106 @@ test("each suite builds one command, and only its own scope", () => {
     assert.equal(command, suite.file ? "kani" : "cargo");
     assert.ok(args.includes("--target-dir"));
   }
+  const byName = new Map(readRegistry().suites.map((suite) => [suite.name, suite]));
+  assert.equal(byName.get("state").jobs, 4);
+  assert.equal(byName.get("desktop-transitions").jobs, 4);
+  assert.equal(byName.get("sync-core").jobs, 4);
+  assert.equal(byName.get("profile").jobs, 2);
+});
+
+test("runSuites runs distinct targetDirs in parallel, serializes shared targetDirs, and keeps summary order deterministic", async (t) => {
+  const root = tree(t, {
+    [REGISTRY]: JSON.stringify({
+      suites: [
+        { name: "slow-a", file: "a.rs" },
+        { name: "shared-1", file: "s1.rs", targetDir: "target/kani/shared" },
+        { name: "shared-2", file: "s2.rs", targetDir: "target/kani/shared" },
+        { name: "fast-b", file: "b.rs" },
+      ],
+    }),
+  });
+  const summaryPath = join(root, "summary.md");
+  const gates = Object.fromEntries(
+    ["slow-a", "shared-1", "shared-2", "fast-b"].map((name) => {
+      let release;
+      const promise = new Promise((resolve) => {
+        release = resolve;
+      });
+      return [name, { promise, release }];
+    }),
+  );
+  const started = [];
+  let active = 0;
+  let maxActive = 0;
+  let sharedActive = 0;
+  let maxSharedActive = 0;
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const run = runSuites(
+    ["slow-a", "shared-1", "shared-2", "fast-b"],
+    { summary: summaryPath },
+    root,
+    {
+      concurrency: 3,
+      runner: async (name, opts) => {
+        assert.equal(opts.buffer, true);
+        started.push(name);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        if (name.startsWith("shared-")) {
+          sharedActive += 1;
+          maxSharedActive = Math.max(maxSharedActive, sharedActive);
+        }
+        await gates[name].promise;
+        if (name.startsWith("shared-")) sharedActive -= 1;
+        active -= 1;
+        return { summaryMarkdown: `### Kani: ${name}\n`, error: null };
+      },
+    },
+  );
+  await flush();
+  assert.deepEqual(started, ["slow-a", "shared-1", "fast-b"]);
+  gates["fast-b"].release();
+  await flush();
+  assert.deepEqual(started, ["slow-a", "shared-1", "fast-b"]);
+  gates["shared-1"].release();
+  await flush();
+  assert.deepEqual(started, ["slow-a", "shared-1", "fast-b", "shared-2"]);
+  gates["shared-2"].release();
+  gates["slow-a"].release();
+  await run;
+  assert.equal(maxActive, 3);
+  assert.equal(maxSharedActive, 1);
+  assert.equal(
+    readFileSync(summaryPath, "utf8"),
+    "### Kani: slow-a\n### Kani: shared-1\n### Kani: shared-2\n### Kani: fast-b\n",
+  );
+});
+
+test("runSuites writes summaries and collects all failures in suite order", async (t) => {
+  const root = tree(t, {
+    [REGISTRY]: JSON.stringify({
+      suites: [
+        { name: "first", file: "a.rs" },
+        { name: "second", file: "b.rs" },
+      ],
+    }),
+  });
+  const summaryPath = join(root, "summary.md");
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const run = runSuites(["first", "second"], { summary: summaryPath }, root, {
+    concurrency: 2,
+    runner: async (name) => {
+      if (name === "first") {
+        await firstGate;
+        return { summaryMarkdown: "### first\n", error: "first failed" };
+      }
+      releaseFirst();
+      return { summaryMarkdown: "### second\n", error: "second failed" };
+    },
+  });
+  await assert.rejects(run, /^Error: first failed\nsecond failed$/);
+  assert.equal(readFileSync(summaryPath, "utf8"), "### first\n### second\n");
 });
