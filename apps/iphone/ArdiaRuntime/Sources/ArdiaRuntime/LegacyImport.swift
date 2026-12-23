@@ -77,7 +77,7 @@ nonisolated public enum LegacyExpoShares {
       guard name.hasSuffix(".json") else { return nil }
       return UUID(uuidString: String(name.dropLast(5)))
     }
-    var ledger = InboxLedger.load(ledgerFile)
+    guard var ledger = try? InboxLedger.load(ledgerFile) else { return }
     let marks = waiting.filter(settled.contains).map(InboxLedger.share).filter { !ledger.contains($0) }
     guard !marks.isEmpty else { return }
     ledger.remember(marks)

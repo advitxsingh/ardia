@@ -451,9 +451,18 @@ public final class SyncCoordinator {
     runtime.legacyImportSettled || !FileManager.default.fileExists(atPath: paths.legacyExpoDatabase.path(percentEncoded: false))
   }
 
+  private func loadInboxLedger() -> InboxLedger? {
+    do {
+      return try InboxLedger.load(paths.inboxLedger)
+    } catch {
+      let nsError = error as NSError
+      Self.log.error("sync.inbox-ledger.read domain=\(nsError.domain, privacy: .public) code=\(nsError.code, privacy: .public)")
+      return nil
+    }
+  }
+
   private func open(received: [ReceivedTab], session: SyncClient, client: CoreClient) async -> [ReceivedTabNotice] {
-    guard !received.isEmpty else { return [] }
-    var ledger = InboxLedger.load(paths.inboxLedger)
+    guard !received.isEmpty, var ledger = loadInboxLedger() else { return [] }
     var held = Set(client.tabs.snapshot().open.compactMap(\.receivedKey))
     var handled: [ReceivedTab] = []
     var opened: [String] = []
@@ -585,7 +594,7 @@ public final class SyncCoordinator {
       Self.log.error("sync.legacy-inbox.unreadable")
       return .removalsPending
     }
-    var ledger = InboxLedger.load(paths.inboxLedger)
+    guard var ledger = loadInboxLedger() else { return .removalsPending }
     guard ledger.prepareRemovals(inbox, at: paths.inboxLedger) else {
       Self.log.error("sync.legacy-inbox.ledger")
       return .removalsPending
