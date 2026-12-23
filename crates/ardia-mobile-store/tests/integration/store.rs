@@ -1,7 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use ardia_mobile_store::history::{Transition, VisitInput};
 use ardia_mobile_store::legacy::ImportOutcome;
@@ -96,36 +95,6 @@ fn explicit_default_setting_choice_survives_reopen() {
         .unwrap();
     assert_eq!(entry.1, SettingValue::Text("app".into()));
     assert!(entry.2);
-}
-
-#[test]
-fn persisting_a_setting_fails_until_it_is_on_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open_store(dir.path());
-    store
-        .database()
-        .writer()
-        .call(|conn| Ok(conn.busy_timeout(Duration::ZERO)?))
-        .unwrap();
-    let other = Connection::open(dir.path().join(DATABASE_FILE)).unwrap();
-    let stored = || -> i64 {
-        other
-            .query_row(
-                "SELECT count(*) FROM settings WHERE key = 'blocking.ads' AND value = 'false'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap()
-    };
-    other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    store
-        .set_setting(SettingKey::BlockingAds, &SettingValue::Bool(false))
-        .unwrap();
-    assert_eq!(store.database().persist(), Err(StoreError::Busy));
-    assert_eq!(stored(), 0);
-    other.execute_batch("COMMIT").unwrap();
-    assert_eq!(store.database().persist(), Ok(()));
-    assert_eq!(stored(), 1);
 }
 
 #[test]

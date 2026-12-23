@@ -258,6 +258,44 @@ async fn settings_round_trip_and_reject_bad_values() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_counts_as_saved_only_once_it_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    core.inner
+        .store
+        .database()
+        .writer()
+        .call(|conn| Ok(conn.busy_timeout(std::time::Duration::ZERO)?))
+        .unwrap();
+    let other = rusqlite::Connection::open(database_in(dir.path())).unwrap();
+    let stored = || -> i64 {
+        other
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key = 'blocking.ads' AND value = 'false'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let settings = core.settings();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    settings
+        .set(SettingKey::BlockingAds, SettingValue::Bool(false))
+        .unwrap();
+    assert_eq!(
+        settings.persist_waiting(),
+        Err(CoreError::Storage {
+            code: crate::StorageCode::Busy
+        })
+    );
+    assert_eq!(stored(), 0);
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(settings.persist_waiting(), Ok(()));
+    assert_eq!(stored(), 1);
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_relative_or_parent_data_dir_is_refused() {
     let mut bad = config(Path::new("/tmp"), None);
     bad.data_dir = "relative/dir".into();
