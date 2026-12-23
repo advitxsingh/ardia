@@ -1508,14 +1508,7 @@ impl AppCoordinator {
             me.bridge.lock().webkit.moving.remove(&tab);
             me.count_site_move(&tab, &mv, moved, stopped_for_cli.get(), opened);
             if moved && (can_switch_engine(&mv.previous) || needs_chromium(&mv.previous)) {
-                me.bridge
-                    .lock()
-                    .webkit
-                    .engine_back
-                    .entry(tab.clone())
-                    .or_default()
-                    .push((from, mv.previous.clone()));
-                me.show_back(&tab, true);
+                me.keep_pages_before(&tab, vec![(from, mv.previous.clone())]);
             }
             me.settle_pending_move(&tab);
         });

@@ -10,7 +10,7 @@ use ardia_state::{Action, TabId};
 use crate::coordinator::AppCoordinator;
 
 impl AppCoordinator {
-    pub(super) fn show_back(&self, tab: &TabId, on: bool) {
+    fn show_back(&self, tab: &TabId, on: bool) {
         self.dispatch_quietly(Action::UpdatePage {
             tab: tab.clone(),
             update: PageUpdate {
