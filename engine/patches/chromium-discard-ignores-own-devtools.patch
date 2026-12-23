@@ -1,0 +1,55 @@
+Ardia's own DevTools calls no longer keep a tab awake (#15474). Chrome marks a page "DevTools open" when the first
+session attaches, whoever owns it, and refuses to discard it. DiscardEligibilityPolicy now asks one hook when it decides,
+g_ardia_only_own_devtools(const PageNode*), and skips that reason only while every session on the page is Ardia's own.
+It asks then, not when a session attaches, because Chrome reports only the first one: a person who opens Developer Tools
+while Ardia's call is attached would otherwise go unseen. Without the hook the reason stands. ac_devtools_call_shared.cc
+sets the hook with its first client, so no session of ours exists before it on any platform. New unit test:
+TestOnlyEmbedderDevToolsCanDiscard.
+
+diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+--- a/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
++++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy.cc
+@@ -55,6 +55,8 @@
+ 
+ }  // namespace
+ 
++bool (*g_ardia_only_own_devtools)(const PageNode* page_node) = nullptr;
++
+ PageNodeSortProxy::PageNodeSortProxy(
+     base::WeakPtr<const PageNode> page_node,
+     CanDiscardResult can_discard_result,
+@@ -428,6 +430,7 @@
+     // the devtools window won't come back. The user may be monitoring the page
+     // in the background with devtools.
+     if (live_state_data->IsDevToolsOpen() &&
++        !(g_ardia_only_own_devtools && g_ardia_only_own_devtools(page_node)) &&
+         !base::FeatureList::IsEnabled(kAllowDevtoolsConnectedDiscard)) {
+       add_reason_and_update_result(CannotDiscardReason::kDevToolsOpen,
+                                    CanDiscardResult::kProtected);
+diff --git a/chrome/browser/performance_manager/policies/discard_eligibility_policy_unittest.cc b/chrome/browser/performance_manager/policies/discard_eligibility_policy_unittest.cc
+--- a/chrome/browser/performance_manager/policies/discard_eligibility_policy_unittest.cc
++++ b/chrome/browser/performance_manager/policies/discard_eligibility_policy_unittest.cc
+@@ -583,6 +583,23 @@
+       {DiscardReason::EXTERNAL, DiscardReason::FROZEN_WITH_GROWING_MEMORY});
+ }
+ 
++extern bool (*g_ardia_only_own_devtools)(const PageNode* page_node);
++
++TEST_F(DiscardEligibilityPolicyTest, TestOnlyEmbedderDevToolsCanDiscard) {
++  PageLiveStateDecorator::Data::GetOrCreateForPageNode(page_node())
++      ->SetIsDevToolsOpenForTesting(true);
++
++  g_ardia_only_own_devtools = [](const PageNode*) { return true; };
++  ExpectCanDiscardEligibleAllReasons(page_node());
++
++  g_ardia_only_own_devtools = [](const PageNode*) { return false; };
++  ExpectCanDiscardProtected(page_node(),
++                            {DiscardReason::URGENT, DiscardReason::PROACTIVE,
++                             DiscardReason::SUGGESTED},
++                            CannotDiscardReason::kDevToolsOpen);
++  g_ardia_only_own_devtools = nullptr;
++}
++
+ TEST_F(DiscardEligibilityPolicyTest,
+        TestCannotProactivelyDiscardAfterUpdatedTitleOrFaviconInBackground) {
+   PageLiveStateDecorator::Data::GetOrCreateForPageNode(page_node())

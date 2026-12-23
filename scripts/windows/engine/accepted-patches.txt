@@ -18,6 +18,7 @@ chromium-devtools-window-title.patch
 chromium-global-trace-id-64bit.patch
 chromium-drag-start-event-id.patch
 chromium-devtools-control-token.patch
+chromium-devtools-other-clients.patch
 chromium-drag-always-ends.patch
 chromium-widget-presentation-callback.patch
 chromium-capture-wake-lock-awake-only.patch
@@ -78,6 +79,7 @@ chromium-windowless-page-screen-rects.patch
 chromium-freeze-spares-live-connections.patch
 chromium-memory-saver-pinned-tabs.patch
 chromium-embedder-discard-veto.patch
+chromium-discard-ignores-own-devtools.patch
 chromium-temporary-tab-restore-hook.patch
 chromium-hosted-browsers-no-session-service.patch
 chromium-favicon-peek-without-recovery.patch
@@ -148,7 +150,6 @@ chromium-win-reauth-app-window.patch
 chromium-win-hosted-popups-and-menus.patch
 chromium-win-strict-login-list.patch
 chromium-win-keep-every-login.patch
-chromium-win-devtools-other-clients.patch
 chromium-win-autoplay-policy.patch
 chromium-win-hosted-theme-change.patch
 chromium-win-renderer-efficiency.patch

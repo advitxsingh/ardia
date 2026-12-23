@@ -3,6 +3,7 @@
 #include <map>
 #include <utility>
 
+#include "ardia/core/ac_content_hooks.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
@@ -10,10 +11,16 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
+#include "components/performance_manager/public/graph/page_node.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_client.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
+
+namespace performance_manager::policies {
+extern bool (*g_ardia_only_own_devtools)(const PageNode* page_node);
+}
 
 namespace ardia {
 
@@ -26,7 +33,20 @@ void Answer(DevToolsReply reply,
       FROM_HERE, base::BindOnce(std::move(reply), std::move(result), std::move(error)));
 }
 
+bool OnlyOwnDevToolsAttached(const performance_manager::PageNode* page) {
+  base::WeakPtr<content::WebContents> contents = page->GetWebContents();
+  if (!contents || !content::DevToolsAgentHost::HasFor(contents.get())) {
+    return false;
+  }
+  scoped_refptr<content::DevToolsAgentHost> host =
+      content::DevToolsAgentHost::GetOrCreateFor(contents.get());
+  return host && host->IsAttached() &&
+         !content::ArdiaHasOtherDevToolsClient(
+             host.get(), {DevToolsAgentClientFor(contents.get())});
+}
+
 class DevToolsCaller : public content::DevToolsAgentHostClient,
+                       public content::WebContentsObserver,
                        public content::WebContentsUserData<DevToolsCaller> {
  public:
   ~DevToolsCaller() override {
@@ -64,6 +84,7 @@ class DevToolsCaller : public content::DevToolsAgentHostClient,
     std::optional<std::string> json = base::WriteJson(message);
     if (!json) {
       Answer(std::move(reply), std::nullopt, "params aren't JSON");
+      MaybeDetachSoon();
       return;
     }
     pending_[id] = std::move(reply);
@@ -111,6 +132,13 @@ class DevToolsCaller : public content::DevToolsAgentHostClient,
     FailAll("the tab's DevTools target closed");
   }
 
+  void WasDiscarded() override {
+    if (scoped_refptr<content::DevToolsAgentHost> host = std::move(host_)) {
+      host->DetachClient(this);
+    }
+    FailAll("the tab went to sleep");
+  }
+
   bool MayAttachToURL(const GURL& url, bool is_webui) override { return true; }
   bool IsTrusted() override { return true; }
   bool MayReadLocalFiles() override { return false; }
@@ -120,7 +148,11 @@ class DevToolsCaller : public content::DevToolsAgentHostClient,
   friend class content::WebContentsUserData<DevToolsCaller>;
 
   explicit DevToolsCaller(content::WebContents* contents)
-      : content::WebContentsUserData<DevToolsCaller>(*contents) {}
+      : content::WebContentsObserver(contents),
+        content::WebContentsUserData<DevToolsCaller>(*contents) {
+    performance_manager::policies::g_ardia_only_own_devtools =
+        &OnlyOwnDevToolsAttached;
+  }
 
   void TimedOut(int id) {
     auto it = pending_.find(id);

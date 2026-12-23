@@ -1,5 +1,6 @@
 #include "ardia/win/kept_pages.h"
 
+#include "ardia/core/ac_content_hooks.h"
 #include "ardia/win/host.h"
 #include "ardia/win/tab_calls.h"
 #include "base/functional/function_ref.h"

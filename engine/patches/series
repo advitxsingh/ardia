@@ -30,6 +30,7 @@ chromium chromium-devtools-window-title.patch
 chromium chromium-global-trace-id-64bit.patch
 chromium chromium-drag-start-event-id.patch
 chromium chromium-devtools-control-token.patch
+chromium chromium-devtools-other-clients.patch
 chromium chromium-drag-always-ends.patch
 chromium chromium-promised-file-drops.patch mac
 chromium chromium-widget-presentation-callback.patch
@@ -108,6 +109,7 @@ chromium chromium-mac-soft-navigation-time-origin.patch mac
 chromium chromium-freeze-spares-live-connections.patch
 chromium chromium-memory-saver-pinned-tabs.patch
 chromium chromium-embedder-discard-veto.patch mac,win
+chromium chromium-discard-ignores-own-devtools.patch
 chromium chromium-mac-discard-keeps-pagehide.patch mac
 chromium chromium-profile-acquired-hook.patch mac
 chromium chromium-temporary-tab-restore-hook.patch

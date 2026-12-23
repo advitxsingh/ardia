@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "base/functional/callback_forward.h"
 #include "extensions/common/extension_id.h"
@@ -35,6 +36,10 @@ bool ArdiaIsVisiblyCapturedByOthers(WebContents* contents);
 bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents* contents);
 
 DevToolsAgentHost* ArdiaDevToolsAgentHostForId(const std::string& id);
+
+bool ArdiaHasOtherDevToolsClient(
+    DevToolsAgentHost* host,
+    const std::vector<const DevToolsAgentHostClient*>& ours);
 
 void ArdiaUpdateSubresourceLoaderFactories(WebContents* contents);
 

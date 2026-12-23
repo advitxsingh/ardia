@@ -26,6 +26,12 @@ LINUX_ONLY_TAB_HOOKS = {
     'native_view': 'the Windows host places page HWNDs itself; a handed-out handle made the app embed it too (#6646)',
     'notify_zoom_without_change': 'Linux re-sends zoomChanged when a zoom step lands on the same level',
 }
+DEVTOOLS_CLIENTS = {
+    'DevToolsCaller': "own: Ardia's calls, through ardia::CallDevTools, never keep a tab awake (#15474)",
+    'CdpSession': 'other: an `ardia` program or plugin is attached to the tab',
+    'HitProbe': 'other: an `ardia browse` session is acting on the tab',
+    'TestDevToolsClient': 'other: stands in for a program in tests',
+}
 BANNED_IN_HOSTS = ('ui::ScopedClipboardWriter', 'ui::Clipboard::GetForCurrentThread',
                    'TemplateURLServiceFactory::GetForProfile')
 
@@ -203,6 +209,20 @@ class DesktopHostParityTests(unittest.TestCase):
             with self.subTest(name=name):
                 built = [where for where, text in patches + layer + hosts if definition.search(text)]
                 self.assertTrue(built, f'{name} is used by the shared desktop layer but defined in nothing Windows builds')
+
+    def test_every_devtools_client_says_whether_it_keeps_a_tab_awake(self):
+        client = re.compile(r'\b(?:class|struct)\s+(?:\w+::)*(\w+)\s*(?:final\s*)?:(?!:)[^;{]*\bDevToolsAgentHostClient\b')
+        found = set()
+        for root in (*(REPO / 'engine').glob('*/src'), HERE / 'src'):
+            for path in root.rglob('*'):
+                if path.suffix in ('.cc', '.h', '.mm') and 'tests' not in path.relative_to(root).parts:
+                    found |= set(client.findall(strip_comments(path.read_text())))
+        for path in (*(REPO / 'engine/patches').glob('*.patch'), *(HERE / 'patches').glob('*.patch')):
+            added = '\n'.join(line[1:] for line in path.read_text().splitlines() if re.match(r'\+(?!\+\+)', line))
+            found |= set(client.findall(strip_comments(added)))
+        self.assertEqual(found, set(DEVTOOLS_CLIENTS), 'use ardia::CallDevTools, or list the new client as own or other')
+        own = [name for name, why in DEVTOOLS_CLIENTS.items() if why.startswith('own')]
+        self.assertEqual(own, ['DevToolsCaller'])
 
     def test_the_lint_rule_names_exactly_the_shared_ops(self):
         rule = RULE.read_text()

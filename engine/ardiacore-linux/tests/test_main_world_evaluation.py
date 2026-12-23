@@ -84,14 +84,13 @@ class MainWorldEvaluationTests(unittest.TestCase):
         self.assertNotIn('ExecuteJavaScriptInIsolatedWorld', evaluate)
         self.assertIn('if (require_live_frame && (!frame || !frame->IsRenderFrameLive())) {', evaluate)
         evaluator = EVALUATOR.read_text()
-        for check in ('message.Set("method", "Runtime.evaluate");',
+        self.assertNotIn('DevToolsAgentHostClient', evaluator)
+        for check in ('ardia::CallDevTools(', '"Runtime.evaluate", std::move(params), std::nullopt,',
                       'params.Set("expression", script::Expression(code));',
                       'params.Set("awaitPromise", true);',
                       'params.Set("returnByValue", true);',
-                      'result->FindDict("exceptionDetails")',
-                      'script::KeepsResult(json->size())',
-                      'bool MayReadLocalFiles() override { return false; }',
-                      'bool MayWriteLocalFiles() override { return false; }'):
+                      'result.FindDict("exceptionDetails")',
+                      'script::KeepsResult(json->size())'):
             self.assertIn(check, evaluator)
         build = (LINUX / 'BUILD.gn').read_text()
         for entry in ('"ac_linux_main_world_evaluation.cc"', '"ac_linux_main_world_evaluation.h"',
