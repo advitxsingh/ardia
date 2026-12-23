@@ -612,6 +612,7 @@ public final class WebTab: NSObject {
       if tab.state.title != title, !title.isEmpty || view.url != nil {
         tab.state.title = title
         if tab.navigationCounter > 0, !title.isEmpty {
+          tab.commitMoveInPlace()
           tab.session?.commitNavigation(tab, navigationId: tab.navigationCounter, transition: .other)
         }
       }
