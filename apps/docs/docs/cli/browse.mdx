@@ -34,7 +34,7 @@ return await withTabs(urls, pages => Promise.all(pages.map(async p => ({
 EOF
 ```
 
-Each page has its own handle. `withTabs` closes its tabs when the callback finishes, even on error. Add `--out report.json` before the heredoc to save the returned rows. To keep one of the tabs `--close` would close, open it with a label and add `--keep <label>`.
+Each page has its own handle. `withTabs` closes its tabs when the callback finishes, even on error. Add `--out report.json` before the heredoc to save the returned rows. To leave a tab open after `--close`, open it with `openTab(url, { label: 'results' })` instead and add `--keep results`.
 
 To check the first five links on a documentation page without following them, run the DOM query inside `evaluate`:
 
@@ -172,7 +172,7 @@ ardia browse read-urls /orders/1 /orders/2 /orders/3 -s .summary
 ardia browse query .card --fields name=h2,price=.price,url=a@href     # one JSON line per card
 ardia browse query table.results                                       # a table: one row per line, keyed by headers
 ardia browse form                                                      # every field: label, type, value, ref
-ardia browse form --all                                                # hidden fields and sections that load on scroll too
+ardia browse form --all --scroll                                       # hidden fields and sections that load on scroll too
 ardia browse links /docs/                                              # links whose URL contains /docs/
 ardia browse get text h1
 ardia browse get attr a.download href

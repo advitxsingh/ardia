@@ -73,7 +73,7 @@ ardia browse <command> [args] [options]
 
 `--humanize`, `--no-humanize` and `--no-changes` in the usage lines below are the [options for every ardia browse command](#options-for-every-ardia-browse-command).
 
-Give `--timeout` a unit, such as `1500ms`, `30s` or `2m`. Without one, a number up to 600 is seconds, and a larger one is still read as milliseconds, with a note on stderr. `wait` and `read` take plain milliseconds, and `read-urls` plain seconds.
+Give `--timeout` a unit, such as `1500ms`, `30s` or `2m`. Without one, a number up to 600 is seconds, and a larger one is still read as milliseconds, with a note on stderr. `wait` and `read` take plain milliseconds, and `read-urls` takes plain seconds from 1 to 60. These three take no unit.
 
 Aliases: `goto`, `navigate` and `visit` are `open`; `refresh` is `reload`; `evaluate` and `js` are `eval`; `snap` is `snapshot`; `shot` is `screenshot`; `key` is `press`; `quit` and `exit` are `close`. A mistyped command or flag names the closest one.
 
@@ -92,7 +92,7 @@ ardia browse here [--read] [--all]
 
 ### ardia browse open
 
-Opens a URL in the session's background tab (the first `open` makes the tab; later ones navigate it) and prints the page it landed on, with a note when it was redirected. A URL without a scheme gets `https://` (`http://` for `localhost`).
+Opens a URL in the session's background tab (the first `open` makes the tab; later ones navigate it) and prints the page it landed on. When it was redirected, a note says so on stderr. A URL without a scheme gets `https://` (`http://` for `localhost`).
 
 ```text
 ardia browse open [url] [--read] [--with-snapshot] [--lean] [--instant-motion] [--enable react-devtools] [--init-script <path>] [--capture-console] [--label name] [--here] [--profile name]
@@ -240,14 +240,14 @@ ardia browse query <sel> [--fields name=<sel>,price=<sel>,url=<sel>@href] [--fie
 Lists every visible field on the page (or inside a selector): role, label, type, value, state, validation message and a ref. Secret fields show as `••••`. Up to 200 fields.
 
 ```text
-ardia browse form [<sel>] [-s <sel>] [--all] [--no-scroll]
+ardia browse form [<sel>] [-s <sel>] [--all] [--scroll]
 ```
 
 | Argument or option | Description |
 | --- | --- |
 | `-s <sel>` | Only inside this element |
-| `--all` | Include hidden fields, and scroll a tall form to find sections that load late. The scroll position is restored |
-| `--no-scroll` | With `--all`, don't scroll |
+| `--all` | Include hidden fields |
+| `--scroll` | With `--all`, scroll a tall form to find sections that load late, then restore the scroll position |
 
 ### ardia browse find
 
@@ -563,7 +563,7 @@ ardia browse pdf <path> [--format <size>] [--landscape]
 
 | Argument or option | Description |
 | --- | --- |
-| `--format <size>` | Paper size: `letter`, `legal`, `tabloid`, `ledger` or `a0` to `a6` |
+| `--format <size>` | Paper size: `letter`, `legal`, `tabloid`, `ledger` or `a0` to `a6`. Another name is ignored, with a note on stderr |
 | `--landscape` | Turn the page sideways, even when its CSS sets a size |
 
 ### ardia browse record
@@ -1160,7 +1160,7 @@ ardia mcp status [--client CLIENT] [--json]
 | --- | --- |
 | `--read-only` | Offer only `browser_profiles` and `browser_read`, which change nothing |
 | `--agent NAME`, `--title TEXT` | The agent's name and the task's title, sent to Ardia |
-| `--idle-timeout MS` | Start `browser_repl` fresh after this long without a call, in milliseconds (default 30 minutes) |
+| `--idle-timeout MS` | Clear `browser_repl`'s variables after this long without a call, in milliseconds (off by default) |
 | `--socket PATH` | Use a daemon that's already running |
 
 ## ardia notes
