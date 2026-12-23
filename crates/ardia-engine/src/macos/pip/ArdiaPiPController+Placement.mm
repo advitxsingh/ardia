@@ -22,7 +22,8 @@ BOOL WhereTheThrowMathsMayPutIt(ArdiaPiPController *controller, NSRect rect) {
   SEL constrain = @selector(constrainFrameRect:toScreen:), zoomed = @selector(isZoomed);
   ardia_runtime::ReplaceMethod(frameless, zoomed, ^id(IMP original) {
     return ^BOOL(NSWindow *window) {
-      return ![[ArdiaPiPController forWindow:window] moving] && ((BOOL (*)(id, SEL))original)(window, zoomed);
+      return ![[ArdiaPiPController forWindow:window] moving] && ![ArdiaPiPZoom resizing:window] &&
+             ((BOOL (*)(id, SEL))original)(window, zoomed);
     };
   });
   ardia_runtime::ReplaceMethod(frameless, constrain, ^id(IMP original) {

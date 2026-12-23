@@ -196,6 +196,8 @@ typedef NS_ENUM(NSInteger, ArdiaPiPEdge) { ArdiaPiPEdgeNone = 0, ArdiaPiPEdgeLef
 + (BOOL)beginEdgeResize:(NSWindow *)window event:(NSEvent *)event;
 + (BOOL)continueEdgeResize:(NSEvent *)event;
 + (BOOL)edgeResizing;
++ (BOOL)resizing:(NSWindow *)window;
++ (void)forgetScreens;
 + (void)devPinch:(NSWindow *)window args:(NSArray<NSString *> *)args;
 + (NSDictionary *)devPinchStats:(NSWindow *)window;
 + (NSString *)devStandInWindow:(NSWindow *)window;
@@ -207,6 +209,7 @@ typedef NS_ENUM(NSInteger, ArdiaPiPEdge) { ArdiaPiPEdgeNone = 0, ArdiaPiPEdgeLef
 - (NSInteger)standInNumber;
 - (NSInteger)pinchSession;
 - (NSRect)shownFrame;
+- (std::vector<ardia_pip_throw::Screen>)screens;
 - (void)notePinchUnfocused:(BOOL)unfocused fromOtherApp:(BOOL)fromOtherApp;
 @end
 
@@ -252,5 +255,6 @@ BOOL FollowsPinchesFromOtherApps();
 ardia_pip_throw::Rect ThrowRect(NSRect r);
 int ScreenIndex(NSScreen *screen);
 std::vector<ardia_pip_throw::Screen> ThrowScreens();
+BOOL StillConnected(const std::vector<ardia_pip_throw::Screen> &kept);
 
 }

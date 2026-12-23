@@ -214,7 +214,11 @@ static void CheckLittleLinkWindow() {
 
 static BOOL ChromeFramelessWindow(id, SEL, NSWindow *window) { return window && window == gChromeWindow; }
 
+static int gReads, gPulls;
+static CGFloat gDock;
+
 static NSRect PulledOntoScreen(NSRect rect, NSScreen *screen) {
+  gPulls++;
   const NSRect visible = screen.visibleFrame;
   rect.origin.x = MIN(MAX(NSMinX(rect), NSMinX(visible)), NSMaxX(visible) - NSWidth(rect));
   rect.origin.y = MIN(MAX(NSMinY(rect), NSMinY(visible)), NSMaxY(visible) - NSHeight(rect));
@@ -382,6 +386,24 @@ static void SwipeUpBy(int points) {
   CFRelease(scroll);
 }
 
+static IMP StartCountingReads() {
+  gReads = 0, gDock = 0;
+  Method method = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
+  const IMP original = method_getImplementation(method);
+  method_setImplementation(method, imp_implementationWithBlock(^NSRect(NSScreen *screen) {
+    if (NSThread.isMainThread) gReads++;
+    NSRect answer = ((NSRect (*)(id, SEL))original)(screen, @selector(visibleFrame));
+    answer.origin.y += gDock;
+    answer.size.height -= gDock;
+    return answer;
+  }));
+  return original;
+}
+
+static void StopCountingReads(IMP original) {
+  imp_removeBlock(method_setImplementation(class_getInstanceMethod(NSScreen.class, @selector(visibleFrame)), original));
+}
+
 static void CheckMovingAsksForTheScreensOnce() {
   NSScreen *lowest = NSScreen.screens.firstObject;
   for (NSScreen *screen in NSScreen.screens)
@@ -392,18 +414,8 @@ static void CheckMovingAsksForTheScreensOnce() {
   ArdiaCoreTab *tab = (ArdiaCoreTab *)[ACFakeTab new];
   ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @YES, @"kind" : @"video"});
 
-  Method method = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
-  const IMP original = method_getImplementation(method);
-  __block int reads = 0, moves = 0, readsInMoves = 0;
-  __block CGFloat dock = 0;
-  const IMP counting = imp_implementationWithBlock(^NSRect(NSScreen *screen) {
-    if (NSThread.isMainThread) reads++;
-    NSRect answer = ((NSRect (*)(id, SEL))original)(screen, @selector(visibleFrame));
-    answer.origin.y += dock;
-    answer.size.height -= dock;
-    return answer;
-  });
-  method_setImplementation(method, counting);
+  const IMP original = StartCountingReads();
+  __block int moves = 0, readsInMoves = 0;
   __weak NSWindow *moved = window;
   void (^askLikeChrome)(void) = ^{
     [moved constrainFrameRect:moved.frame toScreen:moved.screen];
@@ -411,28 +423,28 @@ static void CheckMovingAsksForTheScreensOnce() {
   };
   id asking = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidMoveNotification object:window queue:nil usingBlock:^(NSNotification *) {
     moves++;
-    const int before = reads;
+    const int before = gReads;
     askLikeChrome();
-    readsInMoves += reads - before;
+    readsInMoves += gReads - before;
   }];
 
   Expect(SendScroll(window, kCGScrollPhaseBegan), "a swipe on the video moves it");
-  reads = moves = 0;
+  gReads = moves = 0;
   for (int step = 0; step < 4; step++) SwipeUpBy(-5);
-  Expect(moves >= 4 && reads == screens, "a swipe reads each screen once, however many steps it takes");
+  Expect(moves >= 4 && gReads == screens, "a swipe reads each screen once, however many steps it takes");
 
-  dock = 60;
+  gDock = 60;
   [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
-  reads = 0;
+  gReads = 0;
   SwipeUpBy(-5);
-  Expect(reads == screens, "the step after a Dock change reads each screen again");
+  Expect(gReads == screens, "the step after a Dock change reads each screen again");
   for (int step = 0; step < 40; step++) SwipeUpBy(-stride);
-  Expect(reads == screens && fabs(NSMinY(window.frame) - NSMinY(visible) - dock) <= 1, "the swipe stops above the Dock that came back under it");
+  Expect(gReads == screens && fabs(NSMinY(window.frame) - NSMinY(visible) - gDock) <= 1, "the swipe stops above the Dock that came back under it");
 
   SendScroll(window, kCGScrollPhaseCancelled);
-  reads = 0;
+  gReads = 0;
   askLikeChrome();
-  Expect(reads == screens + 1, "a PiP at rest still asks macOS where it may be and whether it is zoomed");
+  Expect(gReads == screens + 1, "a PiP at rest still asks macOS where it may be and whether it is zoomed");
 
   moves = readsInMoves = 0;
   const NSRect target = NSOffsetRect(window.frame, 0, 100);
@@ -442,9 +454,63 @@ static void CheckMovingAsksForTheScreensOnce() {
   Expect(NSEqualRects(window.frame, target) && moves > 0 && readsInMoves <= screens, "a slide never asks macOS again for each frame it moves");
 
   [NSNotificationCenter.defaultCenter removeObserver:asking];
-  method_setImplementation(method, original);
-  imp_removeBlock(counting);
+  StopCountingReads(original);
   ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @NO, @"kind" : @"video", @"closedBy" : @"user"});
+  [window close];
+}
+
+static void CheckResizingAsksForTheScreensOnce(BOOL video) {
+  const NSRect visible = NSScreen.screens.firstObject.visibleFrame;
+  const int screens = (int)NSScreen.screens.count;
+  const NSPoint centre = NSMakePoint(floor(NSMidX(visible)), floor(NSMidY(visible)));
+  const NSRect tall = NSMakeRect(centre.x - 90, centre.y - 160, 180, 320);
+  NSWindow *window = video ? VideoWindow(tall) : DocumentWindow();
+  [window setFrame:tall display:NO];
+  ArdiaCoreTab *tab = (ArdiaCoreTab *)[ACFakeTab new];
+  NSString *kind = video ? @"video" : @"document";
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @YES, @"kind" : kind});
+  Expect(([ArdiaPiPController forWindow:window] != nil) == video, "only a video window has a controller");
+
+  const IMP original = StartCountingReads();
+  __block int resizes = 0;
+  NSMutableArray *asking = [NSMutableArray array];
+  for (NSNotificationName name in @[ NSWindowDidMoveNotification, NSWindowDidResizeNotification ])
+    [asking addObject:[NSNotificationCenter.defaultCenter addObserverForName:name object:window queue:nil usingBlock:^(NSNotification *note) {
+      if ([note.name isEqual:NSWindowDidResizeNotification]) resizes++;
+      (void)[(NSWindow *)note.object isZoomed];
+    }]];
+  int (^ownReads)(void) = ^{
+    const int own = gReads - gPulls;
+    gReads = gPulls = 0;
+    return own;
+  };
+
+  ArdiaPiPZoom *zoom = [ArdiaPiPZoom forWindow:window];
+  ownReads();
+  [zoom pinchBegan];
+  for (int step = 0; step < 4; step++) [zoom pinchBy:1.05 at:centre];
+  Expect(resizes >= 4 && ownReads() == screens, video ? "resizing a video reads each screen once, however many steps it takes"
+                                                      : "pinching a document reads each screen once, however many steps it takes");
+
+  gDock = 60;
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+  ownReads();
+  [zoom pinchBy:100 at:centre];
+  Expect(ownReads() == screens && fabs(NSHeight(window.frame) - NSHeight(visible) + gDock) < 3, "the step after a Dock change reads again and stops at the new height");
+
+  [zoom pinchEnded];
+  ownReads();
+  (void)window.isZoomed;
+  Expect(ownReads() == 1, "a PiP whose pinch ended asks macOS again whether it is zoomed");
+  [zoom pinchBy:0.9 at:centre];
+  [NSThread sleepForTimeInterval:1.1];
+  ownReads();
+  (void)window.isZoomed;
+  Expect(ownReads() == 1, "a resize that never ends stops counting as one after a second");
+
+  for (id observer in asking) [NSNotificationCenter.defaultCenter removeObserver:observer];
+  StopCountingReads(original);
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @NO, @"kind" : kind, @"closedBy" : @"user"});
   [window close];
 }
 
@@ -663,6 +729,8 @@ int main() {
     [window close];
     CheckFingersRestingOnVideo();
     CheckMovingAsksForTheScreensOnce();
+    CheckResizingAsksForTheScreensOnce(NO);
+    CheckResizingAsksForTheScreensOnce(YES);
     CheckResizingKeepsWindowEdge();
     CheckTuckedWindowKeepsItsPlace();
     CheckScreenChangeSkipsVisibleFrame();

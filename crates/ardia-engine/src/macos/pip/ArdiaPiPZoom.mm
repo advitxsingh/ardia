@@ -40,6 +40,7 @@ using namespace ardia_pip;
   NSRect _pinchTarget;
   NSRect _shown;
   CFTimeInterval _tickedAt;
+  CFTimeInterval _resizedAt;
   double _standInWidth;
   CGFloat _hiddenAlpha;
   std::vector<double> _appliedAt;
@@ -184,13 +185,13 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   const int sx = kSides[_resizeDirection][0], sy = kSides[_resizeDirection][1];
   const double aspect = NSWidth(start) / MAX(NSHeight(start), 1);
   const double byX = sx * (pointer.x - _resizeFrom.x), byY = sy * (pointer.y - _resizeFrom.y) * aspect;
+  const ardia_pip_zoom::Rect visible = [self visible];
   double low, high;
-  ardia_pip_zoom::WidthLimits(aspect, [self minSize], [self maxSize], [self visible], &low, &high);
+  ardia_pip_zoom::WidthLimits(aspect, [self minSize], [self maxSize], visible, &low, &high);
   const double width = std::round(std::clamp(NSWidth(start) + (sx && sy ? ardia_pip_zoom::CornerGrowth(byX, byY, aspect) : sx ? byX : byY), low, high));
   const double height = std::round(width / aspect);
   double x = sx > 0 ? NSMinX(start) : sx < 0 ? NSMaxX(start) - width : NSMidX(start) - width / 2;
   double y = sy > 0 ? NSMinY(start) : sy < 0 ? NSMaxY(start) - height : NSMidY(start) - height / 2;
-  const ardia_pip_zoom::Rect visible = [self visible];
   x = ardia_pip_zoom::KeptWithin(x, width, NSMinX(start), NSWidth(start), visible.x, visible.maxX());
   y = ardia_pip_zoom::KeptWithin(y, height, NSMinY(start), NSHeight(start), visible.y, visible.maxY());
   const NSRect next = NSMakeRect(std::round(x), std::round(y), width, height);
@@ -202,6 +203,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
 
 - (void)pinchBegan {
   _pinchSession++;
+  _resizedAt = 0;
   _follow = ardia_pip_zoom::kPinchFollow;
   [_ease invalidate], _ease = nil, _target = 0;
   if (_standIn && _handingOff) {
@@ -219,7 +221,8 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   id context = [source valueForKey:@"contextId"];
   if (!controller || !source || !hostClass || ![context unsignedIntValue] || !source.superlayer.superlayer) return;
   [controller stopMotion];
-  const NSRect stage = NSUnionRect(ScreenFor(window.frame).visibleFrame, window.frame);
+  const ardia_pip_zoom::Rect visible = [self visible];
+  const NSRect stage = NSUnionRect(NSMakeRect(visible.x, visible.y, visible.w, visible.h), window.frame);
   NSPanel *panel = [[NSPanel alloc] initWithContentRect:stage
                                               styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                 backing:NSBackingStoreBuffered
@@ -369,12 +372,16 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
 }
 
 - (void)pinchEnded {
-  if (!_standIn || _handingOff) return;
+  if (!_standIn || _handingOff) return (void)(_resizedAt = 0);
   NSWindow *window = _window;
   const NSRect target = _pinchTarget;
   _shown = target;
   [self place:target];
-  if (!NSEqualRects(window.frame, target)) [window setFrame:target display:YES];
+  if (!NSEqualRects(window.frame, target)) {
+    (void)[self visible];
+    [window setFrame:target display:YES];
+  }
+  _resizedAt = 0;
   _last = window.frame;
   _width = NSWidth(target);
   _handingOff = YES;
@@ -396,6 +403,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
 }
 
 - (void)cancelStandIn {
+  _resizedAt = 0;
   _standInStamp = nil;
   if (gEdgeResizing == self) gEdgeResizing = nil;
   _handingOff = NO;
@@ -494,9 +502,32 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   return {size.width > 0 ? size.width : CGFLOAT_MAX, size.height > 0 ? size.height : CGFLOAT_MAX};
 }
 
+static std::vector<ardia_pip_throw::Screen> gKeptScreens;
+
++ (void)forgetScreens {
+  gKeptScreens.clear();
+}
+
++ (BOOL)resizing:(NSWindow *)window {
+  return [(ArdiaPiPZoom *)objc_getAssociatedObject(window, kZoomKey) resizing];
+}
+
+- (BOOL)resizing {
+  return CACurrentMediaTime() - _resizedAt < ardia_pip_zoom::kPinchStall;
+}
+
+- (std::vector<ardia_pip_throw::Screen>)screens {
+  if (![self resizing] || !StillConnected(gKeptScreens)) gKeptScreens = ThrowScreens();
+  return gKeptScreens;
+}
+
 - (ardia_pip_zoom::Rect)visible {
-  NSRect visible = ScreenFor(_window.frame).visibleFrame;
-  return {NSMinX(visible), NSMinY(visible), NSWidth(visible), NSHeight(visible)};
+  const auto screens = [self screens];
+  _resizedAt = CACurrentMediaTime();
+  NSScreen *screen = ScreenFor(_window.frame);
+  const int index = ScreenIndex(screen);
+  const auto visible = index >= 0 && index < (int)screens.size() ? screens[index].visible : ThrowRect(screen.visibleFrame);
+  return {visible.x, visible.y, visible.w, visible.h};
 }
 
 - (void)step:(double)factor {
@@ -508,6 +539,7 @@ static __weak ArdiaPiPZoom *gEdgeResizing;
   _width = result.width;
   NSRect next = NSMakeRect(result.frame.x, result.frame.y, result.frame.w, result.frame.h);
   if (!NSEqualRects(next, frame)) [window setFrame:next display:YES];
+  _resizedAt = CACurrentMediaTime();
   _last = window.frame;
 }
 

@@ -200,6 +200,12 @@ void InstallZoomMonitor() {
     [center addObserverForName:NSApplicationDidHideNotification object:NSApp queue:nil usingBlock:^(NSNotification *) {
       [ArdiaPiPZoom dropStandInOn:nil];
     }];
+    [center addObserverForName:NSApplicationDidChangeScreenParametersNotification object:NSApp queue:nil usingBlock:^(NSNotification *) {
+      [ArdiaPiPZoom forgetScreens];
+    }];
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceActiveSpaceDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *) {
+      [ArdiaPiPZoom forgetScreens];
+    }];
     [center addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *) {
       RefreshPinchesFromOtherApps();
     }];

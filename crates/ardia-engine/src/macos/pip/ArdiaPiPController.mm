@@ -168,10 +168,6 @@ std::vector<ardia_pip_throw::Screen> ThrowScreens() {
   return screens;
 }
 
-}
-
-namespace {
-
 BOOL StillConnected(const std::vector<ardia_pip_throw::Screen> &kept) {
   NSArray<NSScreen *> *live = NSScreen.screens;
   if (kept.size() != live.count) return NO;
@@ -181,6 +177,10 @@ BOOL StillConnected(const std::vector<ardia_pip_throw::Screen> &kept) {
   }
   return YES;
 }
+
+}
+
+namespace {
 
 NSString *CornerName(int corner) {
   switch (corner) {
@@ -450,6 +450,7 @@ NSString *CornerName(int corner) {
 }
 
 - (std::vector<ardia_pip_throw::Screen>)screens {
+  if (![self moving] && [ArdiaPiPZoom resizing:_window]) return [[ArdiaPiPZoom forWindow:_window] screens];
   if (![self moving] || !StillConnected(_keptScreens)) _keptScreens = ThrowScreens();
   return _keptScreens;
 }
