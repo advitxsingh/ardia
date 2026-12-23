@@ -754,6 +754,9 @@ public final class SyncCoordinator {
     use(nil)
     try? await damaged.session.setAside(reason: "reset")
     await cycleTask?.value
+    view = nil
+    runtime.setSyncView(nil)
+    onViewChanged?(nil)
     health = .needsReset
   }
 

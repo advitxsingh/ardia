@@ -364,6 +364,7 @@ struct SyncSecretsTests {
     #expect(pairing.ghosts == [old.deviceId])
     #expect(sync.folderProblem == nil)
     #expect(sync.health != .needsReset && sync.health != .folderProblem)
+    #expect(sync.session?.deviceId == pairing.deviceId)
     #expect(items[material] == nil)
     let aside = try FileManager.default.contentsOfDirectory(at: scratch.paths.sync, includingPropertiesForKeys: nil)
       .filter { $0.lastPathComponent.hasPrefix("sync-state.nns.aside-") }
