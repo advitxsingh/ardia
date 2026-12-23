@@ -425,6 +425,21 @@ test("search suggestions are asked for only where typing is waited out and the s
     "both senders wait for a pause in typing");
 });
 
+test("automatic clean-up waits for the coordinator to apply pending engine reports (#14147)", () => {
+  const cleanup = production(read(`${app}/auto_clean_up.rs`));
+  const start = block(cleanup, /pub fn start\([^{]+\{([\s\S]*?)\n\}/, "start");
+  assert.match(start, /start_on\(app,/);
+  const startOn = block(cleanup, /fn start_on\([^{]+\{([\s\S]*?)\n\}/, "start_on");
+  assert.match(startOn, /coordinator\.post\(move \|_\| shared\.sweep\(\)\)/);
+  const run = block(cleanup, /fn run\([^{]+\{([\s\S]*?)\n    \}/, "timer loop");
+  assert.doesNotMatch(run, /\.sweep\(/, "the timer thread only dispatches the sweep");
+  const pump = block(production(read(`${app}/coordinator/pump.rs`)), /pub fn pump\(&self\) -> PumpReport \{([\s\S]*?)\n    \}/, "pump");
+  const jobsDrain = pump.indexOf("self.jobs.lock().drain(..)");
+  const feedTake = pump.indexOf("self.feed.take_counted()");
+  assert.ok(jobsDrain !== -1 && feedTake !== -1 && jobsDrain < feedTake,
+    "pump must snapshot posted jobs before taking engine events so reports queued before a job are applied first");
+});
+
 test("every close Ardia dispatches says who picked the tab, and an automatic one asks the shared answer first (#13211)", () => {
   const picked = {
     "app_link_tabs.rs": 1,
@@ -844,6 +859,20 @@ test("macOS screen rates are read in one place, whose worker never asks for the 
   const versions = (text, list) => text.match(list)[1].split(",").map(Number);
   assert.deepEqual(versions(read(rates), /SCREENS_OFF_MAIN_TESTED: \[isize; \d\] = \[([\d, ]+)\]/), versions(patch, /kMacOSVersionsWithScreensOffMainTested\[\] = \{([\d, ]+)\}/));
   assert.equal(quoted(read(rates).match(/ASK_DIRECTLY_SWITCH: &str = .+;/)[0])[0].slice(2), patch.match(/HasSwitch\(\s*\+?\s*"([\w-]+)"\)/)[1]);
+});
+
+test("macOS cancels drawable prefetch before attaching a Metal display link", () => {
+  let callers = 0;
+  for (const path of rust("third_party/gpui/gpui_macos/src")) {
+    for (const { name, body, test } of rustFns(maskLiterals(production(read(path))))) {
+      const attach = body.search(/\bMetalFrameSource\s*::\s*new\s*\(/);
+      if (test || attach < 0) continue;
+      callers++;
+      assert.ok(/\bdrawable_acquisition\s*\.\s*cancel_prefetch\s*\(\s*\)/.test(body.slice(0, attach)),
+        `${path}::${name} must call drawable_acquisition.cancel_prefetch() before MetalFrameSource::new()`);
+    }
+  }
+  assert.ok(callers > 0, "expected a production caller of MetalFrameSource::new()");
 });
 
 test("drag pointer input and drag cancels wake a frame the platform still owes", () => {
@@ -2116,7 +2145,7 @@ test("site permission writes invalidate cached frame autoplay decisions", () => 
 });
 
 test("state_download forwards Chromium's last interrupt reason to the failure allowlist", () => {
-  const functions = rustFns(maskLiterals(production(read(`${app}/events_pump.rs`))));
+  const functions = rustFns(maskLiterals(production(read(`${app}/events_pump/downloads.rs`))));
   const convert = functions.find(({ name }) => name === "state_download");
   assert.ok(convert);
   assert.match(convert.body, /\bfailure_reason:\s*download_failure_reason\(\s*state,\s*item\.error\.as_deref\(\)\s*,?\s*\)/);
@@ -3625,6 +3654,56 @@ test("a caught GPU call catches every kind of error, since any other kind ends t
 
 test("Rust files stay within 600 production lines and structs within three bool fields", () => {
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
+});
+
+function viewsByAppearance(sources) {
+  const builtLook = /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/g;
+  const codes = sources.map((text) => blankLiterals(production(text)));
+  const inherent = new Map();
+  for (const code of codes) {
+    for (const match of code.matchAll(/\bimpl(?:<[^{}]*?>)?\s+(\w+)(?:<(?:(?!\sfor\s)[^{}])*>)?\s*(?:where\b[^{}]*)?\{/g)) {
+      const body = code.slice(match.index, closingBrace(code, match.index) + 1);
+      inherent.set(match[1], (inherent.get(match[1]) ?? "") + body);
+    }
+  }
+  const keepsLook = (code, match) => {
+    const open = structBodyStart(code, match.index + match[0].length);
+    return open >= 0 && /[\s{]\w+\s*:\s*(?:crate::look::)?Look\s*[,}]/.test(code.slice(open, closingBrace(code, open) + 1));
+  };
+  const views = codes.flatMap((code) => [...code.matchAll(/\bstruct (\w+)/g)].filter((match) => keepsLook(code, match)).map(([, name]) => name))
+    .filter((name) => (inherent.get(name) ?? "").search(builtLook) >= 0);
+  const follows = (name) => {
+    const code = inherent.get(name);
+    const reaches = (body, found, seen = new Set()) => found(body) || matches(body, new RegExp(`\\b(?:this|view|self|Self|${name})\\s*(?:\\.|::)\\s*(\\w+)`, "g")).some((callee) => {
+      if (seen.has(callee)) return false;
+      seen.add(callee);
+      return reaches(functionBody(code, callee) ?? "", found, seen);
+    });
+    const refreshes = (body) => /\blook\s*\.\s*refresh\(/.test(body);
+    const observes = (body) => [...body.matchAll(/\bobserve_window_appearance\(/g)]
+      .some((match) => reaches(body.slice(match.index, closingParen(body, match.index + match[0].length - 1)), refreshes));
+    const constructors = [...code.matchAll(builtLook)].map((match) => code.slice(code.lastIndexOf("fn ", match.index)))
+      .filter((from) => !/\bself\b/.test(from.slice(0, from.indexOf("{"))));
+    return constructors.length > 0 && constructors.every((from) => reaches(from.slice(0, closingBrace(from, 0) + 1), observes));
+  };
+  return { views, stale: views.filter((name) => !follows(name)) };
+}
+
+test("every view that keeps a Look refreshes it when the system switches between light and dark (#14783)", () => {
+  const view = (handler) => [
+    "struct Card { look: Look }\nimpl Card { fn new() { let look = Look::new(&state, \"\", window.appearance()); Self::follow(window, cx); } fn sync(&mut self) { self.look.refresh(&state); } }",
+    `impl Card { fn follow() { cx.observe_window_appearance(window, |view, window, cx| ${handler}).detach(); } }`,
+  ];
+  assert.deepEqual(viewsByAppearance(view("view.sync(window, cx)")), { views: ["Card"], stale: [] });
+  assert.deepEqual(viewsByAppearance(view("cx.notify()")).stale, ["Card"]);
+  const uncalled = view("view.sync(window, cx)").map((text) => text.replace("Self::follow(window, cx);", ""));
+  assert.deepEqual(viewsByAppearance(uncalled).stale, ["Card"]);
+  const borrowed = (handler) => view(handler).map((text, at) => text.replace("struct Card", "struct Card<'a>").replace("impl Card", at ? "impl Card<'_>" : "impl<'a> Card<'a>"));
+  assert.deepEqual(viewsByAppearance(borrowed("view.sync(window, cx)")), { views: ["Card"], stale: [] });
+  assert.deepEqual(viewsByAppearance(borrowed("cx.notify()")).stale, ["Card"]);
+  const { views, stale } = viewsByAppearance(rust(ui).map(read));
+  assert.ok(views.length > 5, `found only ${views}`);
+  assert.deepEqual(stale, [], "observe_window_appearance must reach look.refresh, or the open window keeps its old colours");
 });
 
 test("the Rust ratchet catches new and growing files and structs at their exact boundaries", () => {
