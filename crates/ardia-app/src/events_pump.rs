@@ -26,6 +26,7 @@ use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
 
 mod activation;
+mod app_links;
 mod downloads;
 mod new_tab_home;
 mod recovery;
@@ -1286,17 +1287,7 @@ impl AppCoordinator {
             }
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
-            EngineEvent::ShowRequested { window, active } => {
-                let Some(window) = self.state_window(window) else {
-                    return;
-                };
-                let awaited = self.bridge.lock().engine_made_unshown.remove(&window);
-                if !awaited {
-                    ardia_telemetry::counts::count("show_requests_kept_focus");
-                } else if active {
-                    self.effect(ShellEffect::FocusWindow { window });
-                }
-            }
+            EngineEvent::ShowRequested { window, active } => self.on_show_requested(window, active),
             EngineEvent::PopupBlocked { tab, popup } => {
                 if let Some(tab) = self.state_tab(tab) {
                     let window = self.window_of(&tab);
@@ -1972,6 +1963,7 @@ impl AppCoordinator {
             log::debug!("{tab} arrived in {window}, which has no Ardia window");
             return;
         };
+        self.bridge.lock().app_links_unshown.remove(&state_window);
         if let Some(known) = self.state_tab(tab) {
             let state = self.store.snapshot();
             let needs_slot = {
@@ -2157,6 +2149,7 @@ impl AppCoordinator {
         let profile = info.profile;
         self.bind_listed_tab(&state_tab, tab, &state_window, info);
         self.warm_spare_renderer_after_insert(profile);
+        self.note_app_link(state_window, tab, opener, disposition, now);
     }
 
     fn opens_popup_window(
@@ -2742,6 +2735,7 @@ impl AppCoordinator {
             if let Some(gone) = state_window.as_ref() {
                 bridge.app_windows.remove(gone);
                 bridge.engine_made_unshown.remove(gone);
+                bridge.app_links_unshown.remove(gone);
                 bridge.engine_made.remove(gone);
                 bridge.engine_popups.remove(gone);
             }

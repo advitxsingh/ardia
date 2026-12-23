@@ -2934,6 +2934,69 @@ fn popups_window_focus_and_extension_install_prompts() {
         assert_eq!(focus_count(&h, &made_win), expected);
     }
 
+    let h = Harness::new();
+    let main = h.window();
+    let listed_page = h.live(&h.open(&main, "https://opener.example/"));
+    let ew = h.app.engine_window(&main).unwrap();
+    let unlisted = |url: &str| {
+        let page = h
+            .engine
+            .simulate_link_tab(ew, listed_page, "popup_window")
+            .unwrap();
+        h.pump();
+        h.engine.emit(EngineEvent::TabWillClose { tab: page });
+        h.pump();
+        h.engine.set_page(page, url, false).unwrap();
+        page
+    };
+    let app_page = unlisted("https://app.example/");
+    let devtools = unlisted("devtools://devtools/bundled/devtools_app.html");
+    let popup = h
+        .engine
+        .simulate_link_tab(ew, listed_page, "popup_window")
+        .unwrap();
+    h.engine
+        .set_page(popup, "https://popup.example/", false)
+        .unwrap();
+    h.pump();
+    let insert = |opener: EngineTabId, disposition: &str| {
+        let link = h.engine.simulate_link_tab(ew, opener, disposition).unwrap();
+        h.pump();
+        link
+    };
+    let shown = |active: bool| {
+        let _ = h.effects();
+        h.engine
+            .emit(EngineEvent::ShowRequested { window: ew, active });
+        h.pump();
+        focus_count(&h, &main)
+    };
+    insert(app_page, "foreground_tab");
+    assert_eq!((shown(true), shown(true)), (1, 0), "an app's link, once");
+    for (opener, disposition, why) in [
+        (listed_page, "foreground_tab", "a page Ardia lists"),
+        (popup, "foreground_tab", "a popup window"),
+        (devtools, "foreground_tab", "a page that isn't on the web"),
+        (app_page, "background_tab", "an app's background tab"),
+        (app_page, "popup_window", "an app's popup"),
+    ] {
+        insert(opener, disposition);
+        assert_eq!(shown(true), 0, "{why} doesn't bring the window forward");
+    }
+    insert(app_page, "foreground_tab");
+    assert_eq!((shown(false), shown(true)), (0, 0), "an inactive request");
+    insert(app_page, "foreground_tab");
+    insert(listed_page, "foreground_tab");
+    assert_eq!(shown(true), 0, "a later tab from a listed page");
+    let closed = insert(app_page, "foreground_tab");
+    h.engine.emit(EngineEvent::TabWillClose { tab: closed });
+    h.pump();
+    assert_eq!(shown(true), 0, "the app's link closed first");
+    insert(app_page, "foreground_tab");
+    let later = std::time::Instant::now() + Duration::from_secs(60);
+    h.app.set_clock(move || later);
+    assert_eq!(shown(true), 0, "a request long after the app's link");
+
     let ublock = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
     let store_url = format!("https://chromewebstore.google.com/detail/ublock/{ublock}");
     let h = Harness::new();

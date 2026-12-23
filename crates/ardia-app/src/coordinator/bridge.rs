@@ -384,6 +384,7 @@ pub struct Bridge {
     pub popups: HashMap<WindowId, crate::extensions::PopupEntry>,
     pub popup_tabs: HashMap<EngineTabId, WindowId>,
     pub engine_made_unshown: HashSet<WindowId>,
+    pub app_links_unshown: HashMap<WindowId, (EngineTabId, std::time::Instant)>,
     pub engine_made: HashSet<WindowId>,
     pub engine_popups: HashSet<WindowId>,
     pub opening_extension_popups: HashSet<WindowId>,

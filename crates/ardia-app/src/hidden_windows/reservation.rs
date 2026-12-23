@@ -8,6 +8,14 @@ use super::{
     admission::{self, Admission},
 };
 
+impl super::HiddenWindows {
+    pub(crate) fn holds_tab(&self, tab: ardia_engine::EngineTabId) -> bool {
+        self.windows
+            .values()
+            .any(|hidden| hidden.tabs.contains(&tab))
+    }
+}
+
 impl AppCoordinator {
     pub(crate) async fn reserve_hidden(
         &self,

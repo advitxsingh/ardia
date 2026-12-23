@@ -2777,6 +2777,9 @@ impl AppCoordinator {
             if let Some(engine_tab) = engine_tab {
                 bridge.resize_acks.forget(engine_tab);
                 bridge
+                    .app_links_unshown
+                    .retain(|_, (link, _)| *link != engine_tab);
+                bridge
                     .engine_active
                     .retain(|_, active| *active != engine_tab);
                 bridge
