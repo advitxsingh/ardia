@@ -280,6 +280,29 @@ test("getting a lost graphics device back never sleeps on the thread that draws 
   }
 });
 
+const gestureModePolls = (code) => [...maskLiterals(code).matchAll(/\brun_main_queue_until\s*\(/g)]
+  .map(({ index, 0: call }) => {
+    const open = index + call.length - 1;
+    return code.slice(open, open + expressionAt(maskLiterals(code), open).length);
+  })
+  .filter((wait) => /(?<!!\s*)\bin_gesture_mode\s*\(|\["gesture_mode"\]\s*(?:==\s*true|!=\s*false)/.test(wait));
+
+test("the gesture mode scanner reads only what a wait polls, and lets a wait for the mode to end through", () => {
+  const mode = 'state["frame_source"]["gesture_mode"]';
+  for (const poll of [
+    "|| in_gesture_mode(&*window)",
+    "|| { in_gesture_mode(&*window) }",
+    "move || in_gesture_mode(&*window)",
+    "|| ready.get() && in_gesture_mode(&*window)",
+    `|| { let state = window.debug_state(); ${mode} == true }`,
+  ]) assert.equal(gestureModePolls(`assert!(run_main_queue_until(${poll}));`).length, 1, poll);
+  for (const allowed of [
+    `run_main_queue_until(|| done.get()) && ${mode} == true`,
+    "run_main_queue_until(|| !in_gesture_mode(&*window))",
+    `run_main_queue_until(|| { let state = window.debug_state(); ${mode} == false && state["attached"] == (state["direct"] != true) })`,
+  ]) assert.deepEqual(gestureModePolls(allowed), [], allowed);
+});
+
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
@@ -291,9 +314,9 @@ test("macOS attached tests wait for a drawable before asserting a draw, and wait
       /assert!\(\s*[a-z_]+\.draw\(/,
       `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
     );
-    assert.doesNotMatch(
-      fns.map((fn) => fn.body).join("\n"),
-      /run_main_queue_until\(\s*\|\|\s*(?:in_gesture_mode\(|[^;]*?\["gesture_mode"\]\s*==\s*true)/,
+    assert.deepEqual(
+      gestureModePolls(withoutComments(read(path))),
+      [],
       `${path}: wait for gesture_entries; an idle window can enter and leave gesture mode within one turn of the run loop, so a poll for it can miss both`,
     );
   }
