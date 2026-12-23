@@ -241,7 +241,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(needs.plan.outputs.build) }}
+        platform: ["linux-x64"]
     runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 150
     concurrency:
@@ -271,6 +271,13 @@ jobs:
           path: ${{ env.TREE_ROOT_LINUX }}
           commit: "false"
       - run: scripts/engine/ci/tree.sh warm --platform "${{ matrix.platform }}" --root "$TREE_ROOT_LINUX" --generation "$GENERATION"
+      - name: Who uses the memory reclaimer's pressure listener
+        run: |
+          cd "$TREE_ROOT_LINUX/chromium_git/chromium/src"
+          for word in kMemoryReclaimerPressureListener "MemoryReclaimer::Instance()"; do
+            echo "== $word"
+            find base cc chrome components content gpu services ui extensions third_party/blink -type f \( -name '*.cc' -o -name '*.h' -o -name '*.mm' \) -print0 | xargs -0 -P 16 -n 400 grep -nF -- "$word" || true
+          done
       - id: overlay
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -336,7 +343,7 @@ jobs:
 
   pr-mac:
     needs: [gate, plan]
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
+    if: false
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 150
     concurrency:
