@@ -412,6 +412,9 @@ impl RenderOnce for Dialog {
         let layer = Self::layer(self.id)
             .child(
                 Self::backdrop("dialog-backdrop", p.scrim.opacity(appear))
+                    .when(!closes, |this| {
+                        this.on_any_mouse_down(|_, window, _| window.prevent_default())
+                    })
                     .when_some(dismiss.filter(|_| closes), |this, dismiss| {
                         this.on_click(move |_, window, cx| dismiss(window, cx))
                     }),

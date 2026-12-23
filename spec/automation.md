@@ -38,7 +38,8 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   ("Not signed by an identified developer" for anything else) and its path, control and direction characters stripped
   and lengths bounded, so a program can't pass itself off as `ardia` in the headline. Its buttons are Allow Once, Allow
   for 30 Minutes, Always Allow and Don't Allow; Return does nothing, Escape and the initial keyboard focus are Don't
-  Allow, so a keystroke meant for a page never lets a program in.
+  Allow, so a keystroke meant for a page never lets a program in. A click beside the question doesn't answer it, so
+  the click that brings a covered window forward never refuses a program.
   Approvals are keyed by Team ID + identifier for a program signed by an identified developer, `apple:` + identifier
   for one of macOS's own, and path + cdhash for anything else. That cdhash is checked against the running process
   (a `cdhash H"…"` requirement on the dynamic code), so a file swapped on disk can't borrow an approval; a program whose

@@ -58,11 +58,12 @@ pub fn present(
                 if window.has_active_prompt() {
                     return None;
                 }
-                let answer = window.prompt(
+                let answer = ardia_ui::alert::prompt_held_open(
                     gpui::PromptLevel::Warning,
                     TITLE,
                     Some(&message),
                     &buttons,
+                    window,
                     cx,
                 );
                 Some((answer, handle, window.active_prompt_id()))

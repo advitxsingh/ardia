@@ -1,3 +1,4 @@
+use futures::channel::oneshot;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, IntoElement, PromptResponse, Render,
     SharedString, Window, div, prelude::*,
@@ -12,9 +13,11 @@ use crate::scale::px;
 
 pub fn install_prompt_builder(cx: &mut App) {
     cx.set_prompt_builder(|level, title, detail, actions, handle, window, cx| {
+        let held_open = cx.has_global::<HeldOpen>();
         let view = cx.new(|cx| WindowPrompt {
             focus: cx.focus_handle(),
             focus_on_open: true,
+            held_open,
             title: title.into(),
             detail: detail.map(SharedString::from),
             level,
@@ -24,9 +27,28 @@ pub fn install_prompt_builder(cx: &mut App) {
     });
 }
 
+struct HeldOpen;
+
+impl gpui::Global for HeldOpen {}
+
+pub fn prompt_held_open(
+    level: gpui::PromptLevel,
+    title: &str,
+    detail: Option<&str>,
+    actions: &[gpui::PromptButton],
+    window: &mut Window,
+    cx: &mut App,
+) -> oneshot::Receiver<usize> {
+    cx.set_global(HeldOpen);
+    let answer = window.prompt(level, title, detail, actions, cx);
+    cx.remove_global::<HeldOpen>();
+    answer
+}
+
 struct WindowPrompt {
     focus: FocusHandle,
     focus_on_open: bool,
+    held_open: bool,
     title: SharedString,
     detail: Option<SharedString>,
     level: gpui::PromptLevel,
@@ -91,6 +113,7 @@ impl Render for WindowPrompt {
             .max_width(available)
             .when(narrow, |dialog| dialog.pad(space::L))
             .when(compact, |dialog| dialog.pad(space::S))
+            .backdrop_closes(!self.held_open)
             .when_some(dismiss, |dialog, index| {
                 let cancel = move |_: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                     cx.emit(PromptResponse(index));

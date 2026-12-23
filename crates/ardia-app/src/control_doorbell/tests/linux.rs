@@ -437,6 +437,32 @@ fn a_programs_question_never_pushes_another_question_away(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn a_click_beside_a_programs_question_is_no_answer(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let bench = Bench::new(cx);
+    cx.update(ardia_ui::alert::install_prompt_builder);
+    let waiting = bench.connect(1);
+    bench.until(cx, "no question", |bench, cx| bench.drawn(cx).is_some());
+    let shown = bench.drawn(cx);
+    let mut window = gpui::VisualTestContext::from_window(bench.window, cx);
+    window.run_until_parked();
+    let beside = gpui::point(gpui::px(20.), gpui::px(300.));
+    for button in [gpui::MouseButton::Left, gpui::MouseButton::Right] {
+        window.simulate_mouse_down(beside, button, gpui::Modifiers::none());
+        window.simulate_mouse_up(beside, button, gpui::Modifiers::none());
+        window.run_until_parked();
+        assert_eq!(
+            bench.drawn(cx),
+            shown,
+            "a {button:?} click beside the question answered it"
+        );
+    }
+    window.simulate_keystrokes("escape");
+    assert_eq!(bench.refused(cx, waiting), Some(Outcome::Deny));
+}
+
+#[gpui::test]
 fn a_program_that_gives_up_takes_its_question_with_it(cx: &mut gpui::TestAppContext) {
     let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     let _scope = crate::control_scope::ControlScope::isolated();

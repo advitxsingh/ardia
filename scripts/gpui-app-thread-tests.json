@@ -15,6 +15,7 @@
       "launch_actions_wait_for_config_json_read_at_launch"
     ],
     "crates/ardia-app/src/control_doorbell/tests/linux.rs": [
+      "a_click_beside_a_programs_question_is_no_answer",
       "a_program_that_gives_up_takes_its_question_with_it",
       "a_programs_question_never_pushes_another_question_away",
       "a_question_ends_at_once_with_its_window_and_never_moves_to_the_next",

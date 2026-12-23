@@ -1,5 +1,5 @@
 mod prompt;
-pub use prompt::install_prompt_builder;
+pub use prompt::{install_prompt_builder, prompt_held_open};
 mod text_prompt;
 pub use text_prompt::{TextPromptView, prompt_text};
 
