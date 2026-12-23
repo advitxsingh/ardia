@@ -2666,6 +2666,13 @@ Mac leaves `source` out too when it doesn't know.
 
 ### A second launch beside a running Ardia
 
+If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an
+already running Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only`
+marker before invoking that mode. In `BasicStartupComplete` the engine checks the original arguments and
+uses the existing `ardia.lock` and control socket protocol. It always exits there, including if the browser
+quit. No renderer starts and no sandbox switch is added. An older engine, a missing socket, files or additional
+switches leave the sandbox refusal in place.
+
 When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
 normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:
 links, a new window, `--incognito`, `chrome://` pages and the rest. That singleton only recognises a running owner

@@ -310,6 +310,39 @@ void Earlier(const std::string& directory) {
   assert(pacer.events.empty());
 }
 
+void WebLinksOnly(const std::string& directory) {
+  ScriptedPacer pacer;
+  const auto send = [&](Strings args) {
+    return hand_off::HandOffWebLinksOnly(directory, args, {"token", false}, pacer).verdict;
+  };
+  const Strings valid = {"ardia", "--ardia-hand-off-only", "https://a/", "http://b/"};
+  assert(send(valid) == hand_off::Verdict::kFailed);
+  assert(access((directory + "/ardia.lock").c_str(), F_OK) != 0);
+  hand_off::Descriptor running = HoldExclusive(directory + "/ardia.lock", Mine());
+  Server server(directory + "/ArdiaControl.sock", 8);
+  server.answer = Opens;
+  pacer.on_poll = [&] { server.Pump(); };
+  for (const Strings& args : std::vector<Strings>{{}, {"ardia"}, {"ardia", "--ardia-hand-off-only"},
+                                                 {"ardia", "--incognito", "https://a/"}}) {
+    assert(send(args) == hand_off::Verdict::kFailed);
+  }
+  for (const std::string& bad : Strings{"--new-window", "file:///a", "javascript:1", "https://a/\n", "http://",
+                                        "https://" + std::string(32768, 'a')}) {
+    Strings mixed = valid;
+    mixed.push_back(bad);
+    assert(send(mixed) == hand_off::Verdict::kFailed);
+  }
+  Strings too_many = valid;
+  too_many.resize(67, "https://a/");
+  assert(send(too_many) == hand_off::Verdict::kFailed);
+  assert(pacer.events.empty());
+  assert(send(valid) == hand_off::Verdict::kHandedOff);
+  assert((server.lines == Strings{hand_off::OpenUrlsRequest(1, {"https://a/", "http://b/"}, {"token", false})}));
+  running = hand_off::Descriptor();
+  assert(send(valid) == hand_off::Verdict::kFailed);
+  assert(server.lines.size() == 1);
+}
+
 void EarlierReleasesFirst(const std::string& directory) {
   const std::string path = directory + "/ardia.lock";
   hand_off::Descriptor earlier = HoldExclusive(path, Mine());
@@ -2365,6 +2398,8 @@ int main(int argc, char** argv) {
     EngineLockRefused(directory);
   } else if (scenario == "earlier") {
     Earlier(directory);
+  } else if (scenario == "web-links-only") {
+    WebLinksOnly(directory);
   } else if (scenario == "earlier-releases-first") {
     EarlierReleasesFirst(directory);
   } else if (scenario == "earlier-quits") {

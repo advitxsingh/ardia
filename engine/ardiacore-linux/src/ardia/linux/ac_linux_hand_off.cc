@@ -22,6 +22,7 @@ extern const char kHandOffSentinel[] __attribute__((used, retain)) = "Ardia hand
 
 namespace {
 
+constexpr char kWebLinksOnly[] __attribute__((used, retain)) = "--ardia-hand-off-only";
 constexpr size_t kMessageLimit = 512;
 constexpr uint32_t kReplacement = 0xfffd;
 constexpr std::string_view kDeleted = " (deleted)";
@@ -1615,6 +1616,28 @@ Outcome HandOffAfterSingleton(const Launch& launch,
     return Failed("The Ardia that was using " + launch.data_dir + " quit before it took this launch. Open Ardia again.");
   }
   return outcome;
+}
+
+Outcome HandOffWebLinksOnly(const std::string& data_dir,
+                            const std::vector<std::string>& argv,
+                            ardia::linux_open_urls::Activation activation,
+                            Pacer& pacer) {
+  if (argv.size() < 3 || argv.size() > ardia::linux_open_urls::kLaunchUrls + 2 || argv[1] != kWebLinksOnly) {
+    return Failed("Expected only web links for the running Ardia.");
+  }
+  const std::vector<std::string> urls(argv.begin() + 2, argv.end());
+  for (const std::string& url : urls) {
+    const std::string_view prefix = url.starts_with("https://") ? "https://" : "http://";
+    if (!url.starts_with(prefix) || url.size() == prefix.size() || !ardia::linux_open_urls::ShellTakesUrl(url)) {
+      return Failed("Only HTTP and HTTPS links can be handed to the running Ardia.");
+    }
+  }
+  const Launch launch{data_dir, argv, [&urls] { return urls; }, std::move(activation)};
+  Outcome result = HandOffToEarlier(launch, pacer, [] {}, false);
+  if (result.verdict == Verdict::kContinue) {
+    return Failed("No running Ardia took the links. Open Ardia first and try again.");
+  }
+  return result;
 }
 
 Outcome HandOffToEarlier(const Launch& launch,
