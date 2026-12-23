@@ -2052,7 +2052,13 @@ mod tests {
     fn a_prompt_drawn_without_the_window_covers_the_page_when_the_window_redraws(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::tests::ambient_frames::step;
+        use crate::tests::support::{FRAME, SteppedClock};
+        let _clock = SteppedClock::start();
         let browser = renaming_a_folder(cx);
+        for _ in 0..30 {
+            step(&browser, cx, FRAME);
+        }
         for _ in 0..2 {
             let drawn = browser.view(cx, |view| view.root_renders());
             cx.update_window(browser.handle.into(), |_, window, cx| {
