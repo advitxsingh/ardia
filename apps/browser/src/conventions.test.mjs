@@ -1613,6 +1613,14 @@ if (ARGS.includes("--expired")) {
     assert.ok(files.length > 5);
     assert.deepEqual(files.filter((path) => named(readFileSync(REPO + path, "utf8"))).map((path) => `${path}: use ScratchDefaults from ArdiaTestSupport`), []);
   });
+  test("the phone apps take sync health from the sync call's own result, because its events arrive late (#15490)", () => {
+    const listens = (text) => /(?:\.sync|\bCoreEvent\.Sync)(?:StatusChanged|NeedsAttention)\b/.test(text);
+    for (const text of ["case .syncStatusChanged(let status, _, let pending):", "case .syncNeedsAttention(.chainMissing): break", "is CoreEvent.SyncStatusChanged -> Unit"]) assert.ok(listens(text), text);
+    for (const text of ["case .syncViewChanged: nil", "let attention: SyncAttention", "is CoreEvent.TabsChanged -> Unit"]) assert.ok(!listens(text), text);
+    const files = git(["ls-files", "-z", "--", "apps/iphone/*/Sources/*.swift", "apps/iphone/App/*.swift", "apps/android/app/src/main/*.kt"]).toString().split("\0").filter((path) => path && existsSync(REPO + path));
+    assert.ok(files.some((path) => path.endsWith("/SyncCoordinator.swift")) && files.some((path) => path.endsWith("/AndroidSync.kt")));
+    assert.deepEqual(files.filter((path) => listens(readFileSync(REPO + path, "utf8"))), ["apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/CoreMapping.swift"], "set sync health in runCycle, from what cycle() returned");
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);

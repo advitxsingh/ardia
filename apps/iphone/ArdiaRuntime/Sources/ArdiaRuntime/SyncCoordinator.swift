@@ -57,7 +57,6 @@ public final class SyncCoordinator {
   @ObservationIgnored private var folderSettling: Task<Void, Never>?
   @ObservationIgnored private var isForeground = false
   @ObservationIgnored private var fetchedDue: [String] = []
-  @ObservationIgnored private var events: Task<Void, Never>?
   @ObservationIgnored private var retiring: Task<Void, Never>?
   @ObservationIgnored private var legacyInboxReplay: Task<LegacyInboxReplay, Never>?
   @ObservationIgnored private var legacyInboxFinished = false
@@ -89,7 +88,6 @@ public final class SyncCoordinator {
   public var deviceName: String { pairing?.deviceName ?? defaultDeviceName }
 
   public func start() async {
-    if events == nil { listenForEvents() }
     let generation = stopGeneration
     while session == nil, !Task.isCancelled, generation == stopGeneration {
       if let connecting {
@@ -111,16 +109,6 @@ public final class SyncCoordinator {
     if session == nil { await start() }
     guard session != nil, !Task.isCancelled else { return false }
     return await cycleNow(deadline: deadline)
-  }
-
-  private func listenForEvents() {
-    let stream = runtime.mobileEvents()
-    events = Task { [weak self] in
-      for await event in stream {
-        guard let self else { return }
-        self.handle(event)
-      }
-    }
   }
 
   private func performStart() async {
@@ -739,17 +727,6 @@ public final class SyncCoordinator {
     if let syncedAtMs { lastSyncedAtMs = syncedAtMs }
     runtime.setSyncView(view)
     onViewChanged?(view)
-  }
-
-  private func handle(_ event: MobileEvent) {
-    switch event {
-    case .syncNeedsAttention(.stateUnreadable): health = .needsReset
-    case .syncNeedsAttention(.chainMissing): health = .chainMissing
-    case .syncStatusChanged(let status, _, let pending):
-      self.pending = pending
-      if status == .unavailable, case .ok = health { health = .offline }
-    default: break
-    }
   }
 
   public func checkPhrase(_ text: String) -> PhraseCheck {

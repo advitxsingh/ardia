@@ -12,7 +12,6 @@ import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
 import com.ardia.mobile.CachedSyncView
 import com.ardia.mobile.ChainStatus
-import com.ardia.mobile.CoreEvent
 import com.ardia.mobile.CoreException
 import com.ardia.mobile.FolderCheck
 import com.ardia.mobile.HistoryRemoval
@@ -23,7 +22,6 @@ import com.ardia.mobile.OpenRequest
 import com.ardia.mobile.PhraseCheck
 import com.ardia.mobile.Received
 import com.ardia.mobile.ReceivedTab
-import com.ardia.mobile.SyncAttention
 import com.ardia.mobile.SyncCode
 import com.ardia.mobile.SyncCycle
 import com.ardia.mobile.SyncSession
@@ -34,7 +32,6 @@ import com.ardia.mobile.TabOrigin
 import com.ardia.mobile.UrlKind
 import com.ardia.mobile.UrlSource
 import com.ardia.mobile.cleanTitle
-import com.ardia.mobile.kit.asFlow
 import com.ardia.mobile.phraseCheck
 import com.ardia.mobile.syncCheckFolder
 import com.ardia.mobile.syncEntropyOf
@@ -143,7 +140,6 @@ class AndroidSync(
     private var startsHeld = false
     private var retiring: Job? = null
     private var foregroundTimer: Job? = null
-    private var events: Job? = null
     private var fetchedDue: List<String> = emptyList()
 
     val deviceName: String get() = stateFlow.value.pairing?.deviceName ?: defaultName
@@ -447,7 +443,6 @@ class AndroidSync(
     }
 
     private suspend fun performStart() {
-        listen()
         val read = io { loadPairing() }
         pairingUnread = read == SyncPairingRead.Unavailable
         if (pairingUnread) {
@@ -542,25 +537,6 @@ class AndroidSync(
             return SyncPairingRead.None
         }
         return read
-    }
-
-    private fun listen() {
-        if (events != null) return
-        events = scope.launch {
-            store.core.events().asFlow().collect { event ->
-                when (event) {
-                    is CoreEvent.SyncNeedsAttention -> when (event.reason) {
-                        SyncAttention.STATE_UNREADABLE -> showHealth(SyncHealth.NeedsReset)
-                        SyncAttention.CHAIN_MISSING -> stateFlow.update { it.copy(health = SyncHealth.ChainMissing) }
-                    }
-                    is CoreEvent.SyncStatusChanged -> stateFlow.update { current ->
-                        val health = if (event.status == ChainStatus.UNAVAILABLE && current.health is SyncHealth.Ok) SyncHealth.Offline else current.health
-                        current.copy(pending = event.pending, health = health)
-                    }
-                    else -> Unit
-                }
-            }
-        }
     }
 
     private suspend fun stateStore(): LocalStore? {
