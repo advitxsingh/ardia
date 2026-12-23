@@ -17,13 +17,15 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+mod numbering;
 mod unchanged;
+
+use numbering::{backup_seq, next_seq};
 
 pub const SESSION: &str = "session.json";
 const RECOVERY_SESSION: &str = "session-recovery.json";
 pub const DAILY_BACKUP: &str = "session-backup-";
 pub const MIGRATION_BACKUP: &str = "session-premigration-";
-const MAX_BACKUP_SEQ: u64 = 9_999_999_999_999_999;
 pub const DAILY_BACKUPS_KEPT: usize = 7;
 pub const MIGRATION_BACKUPS_KEPT: usize = 3;
 pub const BACKUP_EVERY_MS: Millis = 24 * 60 * 60 * 1000;
@@ -499,12 +501,6 @@ fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> std::io::Resul
         }))
 }
 
-fn backup_seq(prefix: &str, name: &str) -> Option<u64> {
-    let digits = name.strip_prefix(prefix)?.strip_suffix(".json")?;
-    let plain = (1..=16).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
-    plain.then(|| digits.parse().ok()).flatten()
-}
-
 fn plausible(at: Millis, now: Millis) -> bool {
     at <= now.saturating_add(BACKUP_EVERY_MS)
 }
@@ -536,16 +532,6 @@ fn backups(dir: &DataDir, prefixes: &[&str], now: Millis) -> std::io::Result<Bac
     parsed.sort_by_key(|b| std::cmp::Reverse((plausible(b.at, now), b.at, b.seq)));
     malformed.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
     Ok(Backups { parsed, malformed })
-}
-
-fn next_seq(used: &HashSet<u64>) -> u64 {
-    let after_newest = used.iter().max().map_or(1, |m| m.saturating_add(1));
-    if after_newest <= MAX_BACKUP_SEQ {
-        return after_newest;
-    }
-    (1..=MAX_BACKUP_SEQ)
-        .find(|seq| !used.contains(seq))
-        .unwrap_or(after_newest)
 }
 
 enum Found {
@@ -762,11 +748,6 @@ impl SessionFiles {
 
     pub fn keeps_aside(&self) -> bool {
         self.keep_aside
-    }
-
-    fn used_seqs(&self, prefix: &str) -> std::io::Result<HashSet<u64>> {
-        let names = self.dir.try_list(prefix)?;
-        Ok(names.iter().filter_map(|n| backup_seq(prefix, n)).collect())
     }
 
     fn create_backup(
