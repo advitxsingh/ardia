@@ -2233,11 +2233,12 @@
         return found;
       };
       const shadowMedia = () => shadowMediaIn(document, 0, []);
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
+      const pageMedia = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()];
+      const anyProgressed = () => pageMedia().some(progressed);
       const NETWORK_LOADING = 2;
       const loadingFile = (m) => m.networkState === NETWORK_LOADING && !!m.currentSrc && !m.currentSrc.startsWith("blob:");
       const frameShown = () => innerWidth > 1 && innerHeight > 1;
-      const keysHoldItBack = (stage) => stage !== "createMediaKeys" || (frameShown() && ![...attempted, ...document.querySelectorAll("video, audio")].some(loadingFile));
+      const keysHoldItBack = (stage) => stage !== "createMediaKeys" || (frameShown() && !pageMedia().some(loadingFile));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
       let pendingOffer = 0;
       let pendingOfferAddress = "";

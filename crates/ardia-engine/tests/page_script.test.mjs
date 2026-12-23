@@ -1213,6 +1213,17 @@ test("an ordinary file that loads slowly after refused keys stays quiet, a strea
   }
 });
 
+test("an ordinary file that loads slowly inside an open shadow root stays quiet too", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = Object.assign(shownVideo(env), { networkState: 2, currentSrc });
+    env.setPageHosts([shadowHostOf([video])]);
+    await refuseWidevineKeys(env);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
 test("a page reports refused keys once", async () => {
   const env = loadPageScript();
   env.setPageMedia([shownVideo(env)]);
