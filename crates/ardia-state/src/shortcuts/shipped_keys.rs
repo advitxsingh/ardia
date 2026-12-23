@@ -62,6 +62,14 @@ fn shipped() -> Shipped {
     serde_json::from_str(include_str!("shipped_keys.json")).expect("shipped_keys.json reads")
 }
 
+fn label(key: &Shortcut, platform: Platform) -> String {
+    let text = key.format(platform);
+    if key.modifiers.function && !platform.is_mac() {
+        return format!("Fn+{text}");
+    }
+    text
+}
+
 fn default_keys() -> Keys {
     let profiles: Vec<ProfileId> = (1..=PROFILE_SHORTCUTS)
         .map(|n| ProfileId::new(format!("profile-{n}")))
@@ -70,7 +78,7 @@ fn default_keys() -> Keys {
         let mut keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for source in default_sources(platform, &profiles) {
             for key in source.keys {
-                let commands = keys.entry(key.format(platform)).or_default();
+                let commands = keys.entry(label(&key, platform)).or_default();
                 if !commands.contains(&source.id) {
                     commands.push(source.id.clone());
                 }
@@ -98,16 +106,26 @@ fn text_field_keys() -> TextFieldKeys {
             for key in [
                 Key::Char('l'),
                 Key::Char('2'),
-                Key::Space,
-                Key::Enter,
-                Key::Tab,
-                Key::Backspace,
+                Key::Char('ö'),
+                Key::Up,
+                Key::Down,
                 Key::Left,
+                Key::Right,
+                Key::PageUp,
+                Key::PageDown,
+                Key::Home,
+                Key::End,
+                Key::ForwardDelete,
+                Key::Backspace,
+                Key::Tab,
+                Key::Enter,
+                Key::Escape,
+                Key::Space,
                 Key::Function(5),
             ] {
                 let shortcut = Shortcut::new(key, modifiers);
                 if shortcut.text_field_takes_first(platform) {
-                    typed.insert(shortcut.format(platform));
+                    typed.insert(label(&shortcut, platform));
                 }
             }
         }
@@ -119,10 +137,21 @@ fn text_field_keys() -> TextFieldKeys {
 }
 
 fn problems(shipped: &Shipped, keys: &Keys, text_fields: &TextFieldKeys) -> Vec<String> {
+    let allowed = &shipped.allowed;
+    let named = (allowed.keys.iter().map(|change| &change.os))
+        .chain(allowed.text_fields_first.iter().map(|change| &change.os))
+        .chain(allowed.results.iter().map(|change| &change.os));
+    let mut found: Vec<String> = named
+        .filter(|os| PLATFORMS.iter().all(|(known, _)| known != os))
+        .map(|os| format!("allowed names {os}, which isn't mac, windows or linux"))
+        .collect();
+    if !found.is_empty() {
+        return found;
+    }
     let mut expected = shipped.clone();
-    let mut found = Vec::new();
     let mut said = |what: String, owner_said: &str| {
-        if owner_said.trim().is_empty() {
+        let (time, place) = owner_said.split_once(", ").unwrap_or_default();
+        if time.trim().is_empty() || place.trim().is_empty() {
             found.push(format!("{what}: {NEEDS_A_YES}"));
         }
     };
@@ -147,6 +176,13 @@ fn problems(shipped: &Shipped, keys: &Keys, text_fields: &TextFieldKeys) -> Vec<
             Some(&change.command)
         );
         assert!(!change.now.is_empty(), "{} {}", change.os, change.key);
+        assert_eq!(
+            keys[&change.os].get(&change.key),
+            Some(&change.command),
+            "{} {} no longer runs what its allowed result is about",
+            change.os,
+            change.key
+        );
     }
     for (os, _) in PLATFORMS {
         let (was, now) = (&expected.keys[os], &keys[os]);
@@ -207,4 +243,55 @@ fn every_kind_of_key_change_is_refused() {
     });
     list.allowed.text_fields_first[0].owner_said.clear();
     refused(&list, &|_, _| {});
+}
+
+#[test]
+fn an_allowed_change_names_a_real_system_and_where_the_owner_said_yes() {
+    let (keys, typed) = (default_keys(), text_field_keys());
+    let refused = |change: &dyn Fn(&mut Allowed)| {
+        let mut list = shipped();
+        change(&mut list.allowed);
+        let found = problems(&list, &keys, &typed);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found[0].clone()
+    };
+    let unknown = "allowed names linxu, which isn't mac, windows or linux";
+    assert_eq!(
+        refused(&|allowed| allowed.keys[0].os = "linxu".into()),
+        unknown
+    );
+    assert_eq!(
+        refused(&|allowed| allowed.text_fields_first[0].os = "linxu".into()),
+        unknown
+    );
+    assert_eq!(
+        refused(&|allowed| allowed.results[0].os = "linxu".into()),
+        unknown
+    );
+    for without_place in ["", "2026-12-22 16:55 IST", "2026-12-22 16:55 IST, "] {
+        let found = refused(&|allowed| allowed.keys[0].owner_said = without_place.into());
+        assert!(found.ends_with(NEEDS_A_YES), "{found}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "no longer runs what its allowed result is about")]
+fn an_allowed_result_is_about_the_command_its_key_runs_now() {
+    let list = shipped();
+    let mut keys = default_keys();
+    let change = &list.allowed.results[0];
+    let shipped_keys = keys.get_mut(&change.os).unwrap();
+    shipped_keys.insert(change.key.clone(), "newWindow".into());
+    problems(&list, &keys, &text_field_keys());
+}
+
+#[test]
+fn the_function_key_is_part_of_every_label() {
+    let mut key = Shortcut::new(Key::Char('t'), Modifiers::COMMAND);
+    for (_, platform) in PLATFORMS {
+        key.modifiers.function = false;
+        let plain = label(&key, platform);
+        key.modifiers.function = true;
+        assert_ne!(label(&key, platform), plain);
+    }
 }

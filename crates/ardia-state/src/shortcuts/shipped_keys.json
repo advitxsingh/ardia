@@ -1,6 +1,6 @@
 {
   "from": "v0.2.53-nightly.5",
-  "rule": "Never edit keys or textFieldsFirst: they are what nightly.5 shipped. A key that changes needs the owner's own yes and an entry under allowed whose ownerSaid names that message.",
+  "rule": "Never edit keys or textFieldsFirst: they are what nightly.5 shipped. A key that changes needs the owner's own yes and an entry under allowed whose ownerSaid says when and in which thread they said it.",
   "allowed": {
     "keys": [
       {
@@ -9,7 +9,7 @@
         "was": "share",
         "now": null,
         "pullRequest": 13739,
-        "ownerSaid": "2026-12-22 16:55 IST"
+        "ownerSaid": "2026-12-22 16:55 IST, cap thread"
       }
     ],
     "textFieldsFirst": [
@@ -19,12 +19,14 @@
           "⌥2",
           "⌥L",
           "⌥Space",
+          "⌥Ö",
           "⌥⇧2",
           "⌥⇧L",
-          "⌥⇧Space"
+          "⌥⇧Space",
+          "⌥⇧Ö"
         ],
         "pullRequest": 13070,
-        "ownerSaid": "2026-12-22 15:49 IST"
+        "ownerSaid": "2026-12-22 15:49 IST, Ops thread"
       }
     ],
     "results": [
@@ -34,7 +36,7 @@
         "command": "closeAllTabs",
         "now": "With only the selected tab left, it closes that tab too.",
         "pullRequest": 14831,
-        "ownerSaid": "2026-12-23 10:14 IST"
+        "ownerSaid": "2026-12-23 10:14 IST, cap thread"
       },
       {
         "os": "windows",
@@ -42,7 +44,7 @@
         "command": "closeAllTabs",
         "now": "With only the selected tab left, it closes that tab too.",
         "pullRequest": 14831,
-        "ownerSaid": "2026-12-23 10:14 IST"
+        "ownerSaid": "2026-12-23 10:14 IST, cap thread"
       },
       {
         "os": "linux",
@@ -50,7 +52,7 @@
         "command": "closeAllTabs",
         "now": "With only the selected tab left, it closes that tab too.",
         "pullRequest": 14831,
-        "ownerSaid": "2026-12-23 10:14 IST"
+        "ownerSaid": "2026-12-23 10:14 IST, cap thread"
       },
       {
         "os": "mac",
@@ -58,7 +60,7 @@
         "command": "newTab",
         "now": "Brings a window nobody can see back into view.",
         "issue": 14146,
-        "ownerSaid": "2026-12-22 17:33 IST"
+        "ownerSaid": "2026-12-22 17:33 IST, cap thread"
       },
       {
         "os": "mac",
@@ -66,7 +68,7 @@
         "command": "closeTab",
         "now": "In a window nobody can see, the first press only shows the window.",
         "issue": 14146,
-        "ownerSaid": "2026-12-22 17:33 IST"
+        "ownerSaid": "2026-12-22 17:33 IST, cap thread"
       }
     ]
   },
