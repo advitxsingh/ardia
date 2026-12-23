@@ -99,11 +99,10 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
         fun newCall(request: Request): Call {
             if (isEnded) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
             val call = client.value.newCall(request)
-            synchronized(this) {
-                if (ended) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-                calls += call
-            }
-            return call
+            val belongs = synchronized(this) { !ended && calls.add(call) }
+            if (belongs) return call
+            shutDown(client.value)
+            throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
         }
 
         fun finished(call: Call) {

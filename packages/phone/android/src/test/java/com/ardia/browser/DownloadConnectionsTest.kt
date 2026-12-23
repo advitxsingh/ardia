@@ -12,7 +12,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -212,10 +214,20 @@ class DownloadConnectionsTest {
         val served = server { ok }
         val settingUp = CountDownLatch(1)
         val setUp = CountDownLatch(1)
+        val inUse = CountDownLatch(1)
+        val checked = CountDownLatch(1)
+        val dispatcher = Dispatcher()
+        val leftOver = OkHttpClient.Builder().dispatcher(dispatcher).addInterceptor { chain ->
+            inUse.countDown()
+            checked.await(30, TimeUnit.SECONDS)
+            chain.proceed(chain.request())
+        }.build().newCall(Request.Builder().url(served.url + "/left-over").build())
+        thread { runCatching { leftOver.execute().close() } }
+        assertTrue(inUse.await(5, TimeUnit.SECONDS))
         val slow = HttpDownloadTransport(timeoutMillis = 10_000) {
             settingUp.countDown()
             setUp.await(30, TimeUnit.SECONDS)
-            OkHttpClient.Builder()
+            OkHttpClient.Builder().dispatcher(dispatcher)
         }
         val outcome = AtomicReference<Result<DownloadResponse>?>()
         val worker = thread { outcome.set(runCatching { slow.open(served.url + "/held", emptyMap(), slow.newCall("session-a")) }) }
@@ -228,6 +240,9 @@ class DownloadConnectionsTest {
             setUp.countDown()
         }
         worker.join(5_000)
+        val shutDown = leftOver.isCanceled()
+        checked.countDown()
+        assertTrue("the connection that came too late was never shut down", shutDown)
         val error = outcome.get()?.exceptionOrNull()
         assertTrue("$error", error is DownloadRefused && error.failure == DownloadFailure.PrivateSessionEnded)
         assertEquals(0, served.requestsTo("/held"))
