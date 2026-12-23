@@ -359,13 +359,7 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
         .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
-        .filter(|spec| {
-            !incognito
-                || !matches!(
-                    spec.command,
-                    Command::ToggleAdaptiveDarkModeForSite | Command::TogglePinnedRow
-                )
-        })
+        .filter(|spec| !(incognito && spec.command.does_nothing_in_private_windows()))
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
         .flat_map(|spec| {
             let base = spec.command.id();
@@ -2185,12 +2179,38 @@ mod tests {
         assert!(actions.iter().all(|a| !a.id.starts_with("std:")));
         assert!(!actions.iter().any(|a| a.id == "selectTab"));
         let private = base_actions(Platform::current(), true);
-        for command in [
+        assert!(private.iter().any(|a| a.id == "newTab"));
+        let listed = |rows: &[CommandAction], command: Command| {
+            let variant = format!("{}:", command.id());
+            rows.iter()
+                .any(|a| a.id == command.id() || a.id.starts_with(&variant))
+        };
+        let normal = base_actions(Platform::current(), false);
+        let left_out = [
+            Command::SetBookmarksBar,
+            Command::ToggleBookmarksBar,
             Command::ToggleAdaptiveDarkModeForSite,
+            Command::OpenProfileMenu,
+            Command::SwitchProfile,
+            Command::NextProfile,
+            Command::PreviousProfile,
             Command::TogglePinnedRow,
-        ] {
-            assert!(actions.iter().any(|a| a.id == command.id()));
-            assert!(!private.iter().any(|a| a.id == command.id()));
+            Command::MergeAllWindows,
+            Command::MoveTabToProfile,
+            Command::MoveTabToWindow,
+        ];
+        for &command in Command::ALL {
+            let id = command.id();
+            let in_private = listed(&private, command);
+            assert!(
+                !(in_private && command.refused_in_private_windows()),
+                "{id}"
+            );
+            let expected = listed(&normal, command) && !left_out.contains(&command);
+            assert_eq!(in_private, expected, "{id}");
+        }
+        for command in left_out {
+            assert!(listed(&normal, command), "{}", command.id());
         }
     }
 

@@ -263,15 +263,12 @@ impl BrowserWindowView {
             .is_some_and(|w| w.kind == WindowKind::Incognito);
         let settings = &self.state.settings;
         match command {
-            Command::SetBookmarksBar
-            | Command::ToggleBookmarksBar
-            | Command::ToggleAdaptiveDarkModeForSite => incognito,
+            _ if incognito && command.refused_in_private_windows() => true,
             Command::ToggleCompactToolbar => {
                 settings.minimalism_mode
                     || (self.state.tab_layout(self.window_id.as_str()) == TabLayout::Sidebar
                         && settings.address_bar == AddressBar::Sidebar)
             }
-            Command::OpenProfileMenu => incognito,
             _ => false,
         }
     }

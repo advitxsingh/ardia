@@ -54,6 +54,24 @@ impl Command {
     pub fn refusal(self) -> Option<&'static str> {
         self.refusal_on(Platform::current())
     }
+
+    pub fn refused_in_private_windows(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            SetBookmarksBar | ToggleBookmarksBar | ToggleAdaptiveDarkModeForSite | OpenProfileMenu
+        )
+    }
+
+    pub fn does_nothing_in_private_windows(self) -> bool {
+        use Command::*;
+        self.refused_in_private_windows()
+            || matches!(
+                self,
+                SwitchProfile | NextProfile | PreviousProfile | TogglePin | TogglePinnedRow
+            )
+            || matches!(self, MergeAllWindows | MoveTabToProfile | MoveTabToWindow)
+    }
 }
 
 pub fn refusal_of(id: &str) -> Option<String> {
