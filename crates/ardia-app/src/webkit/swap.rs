@@ -531,6 +531,7 @@ mod tests {
 
     #[test]
     fn a_page_being_replaced_opens_a_tab_and_ardia_stays_in_the_background() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = started_with_engine("swap-focus");
         let tab = opened(&app, "https://old.example/");
         let old_page = app.engine_tab(&tab).expect("a Chromium page");
