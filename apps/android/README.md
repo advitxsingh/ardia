@@ -62,6 +62,8 @@ These count migration outcomes and retries, so they do not measure unique phones
   signing certificate in the same Google project as the Mac client.
 - Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
   can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+- While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`.
+  An unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.

@@ -864,7 +864,8 @@ class AndroidSync(
                 return@io null
             }
             if (!vault.write(deviceId, entropy)) return@io null
-            val stopped = SyncStopping.load(directory)?.deviceIds ?: emptyList()
+            val stopping = SyncStopping.read(directory)
+            val stopped = stopping.list?.deviceIds ?: emptyList()
             val replaced = (previous?.let { listOf(it.deviceId) + it.ghosts } ?: emptyList()) + stopped
             val ghosts = SyncPairing.uniqueIds(replaced, excluding = deviceId)
             val pairing = SyncPairing(
@@ -889,7 +890,7 @@ class AndroidSync(
                 return@io null
             }
             for (id in stopped) if (id != deviceId) vault.delete(id)
-            SyncStopping.clear(directory)
+            stopping.clear()
             previous?.let { leave(it, pairing) }
             pairing
         }
@@ -1084,7 +1085,8 @@ class AndroidSync(
         if (treeUri.isEmpty()) return
         val stored = pairingStore.load()
         if (stored == SyncPairingRead.Unavailable || stored.pairing?.treeUri == treeUri) return
-        if (SyncStopping.load(directory)?.pending?.treeUri == treeUri) return
+        val stopping = SyncStopping.read(directory)
+        if (stopping.unread || stopping.list?.pending?.treeUri == treeUri) return
         if (previousApp().holdsFolder(treeUri)) return
         try {
             resolver.releasePersistableUriPermission(Uri.parse(treeUri), READ_AND_WRITE)

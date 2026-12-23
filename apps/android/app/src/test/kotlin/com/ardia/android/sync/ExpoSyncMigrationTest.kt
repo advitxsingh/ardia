@@ -329,6 +329,52 @@ class ExpoSyncMigrationTest {
     }
 
     @Test
+    fun stoppedDevicesThatCannotBeReadForAMomentAreNeverOverwrittenOrCleared() {
+        val main = File(native, "stopping.json")
+        val spare = File(native, "stopping-2.json")
+        fun stopped(id: String, vararg ghosts: String) = SyncPairing(id, "Phone", tree, null, "Docs", "x", ghosts = ghosts.toList())
+        fun hide(file: File) {
+            assertTrue(file.setReadable(false))
+            assertEquals(FileRead.Failed, DurableFile.read(file, SyncPairing.LARGEST))
+        }
+
+        assertTrue(SyncStopping.record(stopped("first", "old"), native))
+        val firstList = main.readBytes()
+        hide(main)
+        assertTrue(SyncStopping.record(stopped("second"), native))
+        assertTrue(SyncStopping.ghost(listOf("late"), native))
+        assertEquals(listOf("second", "late"), SyncStopping.load(native)?.deviceIds)
+        assertTrue(main.setReadable(true))
+        assertEquals("second", SyncStopping.load(native)?.pending?.deviceId)
+        assertEquals(listOf("second", "first", "old", "late"), SyncStopping.load(native)?.deviceIds)
+
+        val spareList = spare.readBytes()
+        hide(main)
+        hide(spare)
+        assertFalse(SyncStopping.record(stopped("third"), native))
+        assertFalse(SyncStopping.ghost(listOf("later"), native))
+        assertTrue(main.setReadable(true))
+        assertTrue(spare.setReadable(true))
+        assertArrayEquals(firstList, main.readBytes())
+        assertArrayEquals(spareList, spare.readBytes())
+
+        hide(main)
+        val readBeforeItCameBack = SyncStopping.read(native)
+        assertTrue(readBeforeItCameBack.unread)
+        assertTrue(main.setReadable(true))
+        assertTrue(readBeforeItCameBack.clear())
+        assertArrayEquals(firstList, main.readBytes())
+        assertFalse(spare.exists())
+
+        spare.writeBytes(spareList)
+        assertTrue(SyncStopping.record(stopped("third"), native))
+        assertFalse(spare.exists())
+        spare.writeBytes(spareList)
+        assertEquals("third", SyncStopping.load(native)?.pending?.deviceId)
+        assertEquals(listOf("third", "second", "first", "old", "late"), SyncStopping.load(native)?.deviceIds)
+    }
+
+    @Test
     fun choosingTheSameFolderAgainKeepsTheExpoIdentity() {
         val pairing = SyncPairing(deviceId, "Pixel 9", tree, "Ardia Sync", "Ardia Sync", ExpoSyncMigration.expoTreeIdentity(tree, "Ardia Sync"))
         val same = pairing.at(SyncLocation.Folder(SyncFolderPlace(tree, "Ardia Sync", "Ardia Sync")))

@@ -150,52 +150,78 @@ class SyncPairingStore(directory: File) {
 data class SyncStopping(val pending: SyncPairing?, val ghosts: List<String>) {
     val deviceIds: List<String> get() = listOfNotNull(pending?.deviceId) + ghosts
 
+    class Slots(val list: SyncStopping?, private val readable: List<File>, val unread: Boolean) {
+        fun save(next: SyncStopping): Boolean {
+            if (next.pending == null && next.ghosts.isEmpty()) return clear()
+            val target = readable.firstOrNull() ?: return false
+            if (!DurableFile.write(target, next.toJson().toString().toByteArray(Charsets.UTF_8))) return false
+            for (spare in readable.drop(1)) DurableFile.remove(spare)
+            return true
+        }
+
+        fun clear(): Boolean = readable.map { DurableFile.remove(it) }.all { it }
+    }
+
+    private fun toJson(): JSONObject = JSONObject()
+        .put("version", VERSION)
+        .put("pending", pending?.toJson() ?: JSONObject.NULL)
+        .put("ghosts", JSONArray(ghosts))
+
+    private fun joined(first: SyncStopping?): SyncStopping {
+        if (first == null) return this
+        val alreadyJoined = first.ghosts.any { it == pending?.deviceId }
+        return of(if (pending == null || alreadyJoined) first.pending else pending, first.deviceIds + deviceIds)
+    }
+
     companion object {
         private const val VERSION = 1
-        private const val NAME = "stopping.json"
-
-        private fun file(directory: File) = File(directory, NAME)
+        private val NAMES = listOf("stopping.json", "stopping-2.json")
 
         fun of(pending: SyncPairing?, ghosts: List<String>) = SyncStopping(pending, SyncPairing.uniqueIds(ghosts, excluding = pending?.deviceId))
 
-        fun load(directory: File): SyncStopping? {
-            val bytes = DurableFile.read(file(directory), SyncPairing.LARGEST).bytes ?: return null
-            return try {
-                val json = JSONObject(String(bytes, Charsets.UTF_8))
-                if (json.getInt("version") != VERSION) return null
-                val pending = json.optJSONObject("pending")?.let(SyncPairing::fromJson)
-                of(pending, SyncPairing.strings(json.optJSONArray("ghosts")))
-            } catch (error: JSONException) {
-                null
+        fun read(directory: File): Slots {
+            var list: SyncStopping? = null
+            val readable = ArrayList<File>()
+            for (name in NAMES) {
+                val file = File(directory, name)
+                val read = DurableFile.read(file, SyncPairing.LARGEST)
+                if (read == FileRead.Failed) continue
+                readable.add(file)
+                val stored = read.bytes?.let { parse(it) } ?: continue
+                list = stored.joined(list)
             }
+            return Slots(list, readable, unread = readable.size < NAMES.size)
         }
 
+        private fun parse(bytes: ByteArray): SyncStopping? = try {
+            val json = JSONObject(String(bytes, Charsets.UTF_8))
+            if (json.getInt("version") != VERSION) {
+                null
+            } else {
+                of(json.optJSONObject("pending")?.let(SyncPairing::fromJson), SyncPairing.strings(json.optJSONArray("ghosts")))
+            }
+        } catch (error: JSONException) {
+            null
+        }
+
+        fun load(directory: File): SyncStopping? = read(directory).list
+
         fun record(pairing: SyncPairing, directory: File): Boolean {
-            val previous = load(directory)
-            return of(pairing, (previous?.deviceIds ?: emptyList()) + pairing.ghosts).save(directory)
+            val slots = read(directory)
+            return slots.save(of(pairing, (slots.list?.deviceIds ?: emptyList()) + pairing.ghosts))
         }
 
         fun ghost(ids: List<String>, directory: File): Boolean {
             if (ids.isEmpty()) return true
-            val previous = load(directory)
-            return of(previous?.pending, (previous?.ghosts ?: emptyList()) + ids).save(directory)
+            val slots = read(directory)
+            return slots.save(of(slots.list?.pending, (slots.list?.ghosts ?: emptyList()) + ids))
         }
 
         fun landed(deviceId: String, directory: File): Boolean {
-            val previous = load(directory) ?: return true
+            val slots = read(directory)
+            val previous = slots.list ?: return true
             if (previous.pending?.deviceId != deviceId) return true
-            return of(null, previous.ghosts).save(directory)
+            return slots.save(of(null, previous.ghosts))
         }
-
-        fun clear(directory: File): Boolean = DurableFile.remove(file(directory))
-    }
-
-    fun save(directory: File): Boolean {
-        if (pending == null && ghosts.isEmpty()) return clear(directory)
-        val json = JSONObject()
-            .put("version", VERSION)
-            .put("pending", pending?.toJson() ?: JSONObject.NULL)
-            .put("ghosts", JSONArray(ghosts))
-        return DurableFile.write(file(directory), json.toString().toByteArray(Charsets.UTF_8))
     }
 }
