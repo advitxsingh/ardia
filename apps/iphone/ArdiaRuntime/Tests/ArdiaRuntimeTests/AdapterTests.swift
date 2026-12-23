@@ -424,9 +424,7 @@ struct AdapterTests {
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let settings = try #require(runtime.client?.settings)
-    let suite = UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     try settings.set(key: .readerSizeStep, value: .number(4))
     try settings.set(key: .readerSerif, value: .bool(true))
     try settings.set(key: .readerTheme, value: .text("sepia"))
