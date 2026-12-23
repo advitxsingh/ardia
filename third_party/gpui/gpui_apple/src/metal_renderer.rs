@@ -1880,7 +1880,8 @@ impl MetalRenderer {
         layer_opaque: bool,
         format: MTLPixelFormat,
     ) {
-        let chrome = self.chrome_transaction || self.chrome_surfaces.is_bound();
+        let chrome = self.deferred_present_ready.is_some()
+            && (self.chrome_transaction || self.chrome_surfaces.is_bound());
         let wait = transaction_schedule_wait(
             self.deferred_present_ready.is_some(),
             chrome,
