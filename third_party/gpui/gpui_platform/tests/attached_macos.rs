@@ -3068,7 +3068,7 @@ mod macos {
         );
         assert_eq!(*keys.borrow(), ["space"]);
 
-        let unbound = key_event(&host_window, c"\r", 36, true);
+        let unbound = key_event(&host_window, c"\x7f", 51, true);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
         assert!(!performed.as_bool());
         unsafe {
@@ -3076,7 +3076,7 @@ mod macos {
         }
         assert_eq!(
             *keys.borrow(),
-            ["space", "enter"],
+            ["space", "backspace"],
             "an unbound command key is offered to the keymap once"
         );
         assert!(

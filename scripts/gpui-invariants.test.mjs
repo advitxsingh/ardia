@@ -1528,9 +1528,10 @@ test("attached macOS tests never expect a key name that depends on the Mac's key
     const recorded = matches(body, /\bassert_eq!\s*\(([\s\S]*?)\);/g)
       .filter((args) => /\b(?:offered|keys)\s*\.\s*borrow\s*\(/.test(args))
       .flatMap((args) => matches(args, /("(?:\\.|[^"\\])*")/g).filter((literal) => /^"(?:\\.|[^"\\])"$/.test(literal)));
-    return [...layoutNamedKeys(body), ...recorded].map((letter) => `${name}: ${letter}`);
+    const pressed = matches(body, /\bkey_event\s*\(\s*[^,]*,\s*c("(?:[^"\\ ]|\\["'\\])")/gu);
+    return [...layoutNamedKeys(body), ...recorded, ...pressed].map((letter) => `${name}: ${letter}`);
   });
-  assert.deepEqual(letters, [], "GPUI names letters from the host layout; expect a named key such as space or enter, or count the keys");
+  assert.deepEqual(letters, [], "GPUI names letters from the host layout; press and expect a named key such as space or enter, or count the keys");
 });
 
 test("macOS harness pages never pace the steps a test waits on with a repeating page timer", () => {
