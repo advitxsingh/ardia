@@ -289,7 +289,7 @@ async fn a_shared_page_stays_in_the_outbox_until_its_tab_is_saved() {
     };
     disk.execute_batch(
         "CREATE TRIGGER refuse_tabs BEFORE INSERT ON tabs
-         BEGIN INSERT INTO missing VALUES (1); END;",
+         BEGIN SELECT abs(-9223372036854775807 - 1); END;",
     )
     .unwrap();
 
