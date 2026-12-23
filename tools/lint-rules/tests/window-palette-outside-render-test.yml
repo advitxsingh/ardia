@@ -1,0 +1,25 @@
+id: window-palette-outside-render
+valid:
+  - |
+    impl Render for V {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let p = super::window_palette(window, cx);
+            div().bg(p.panel)
+        }
+    }
+  - "pub fn window_palette(window: &Window, cx: &App) -> Palette { default_palette(window.appearance()) }"
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn painted(window: &Window, cx: &App) -> Palette { window_palette(window, cx) }
+    }
+invalid:
+  - |
+    pub fn prompt_text(window: &mut Window, cx: &mut App) {
+        window.defer(cx, move |window, cx| {
+            let p = super::window_palette(window, cx);
+            let view = cx.new(|cx| TextPromptView::new(p, cx));
+        });
+    }
+  - "fn new(window: &Window, cx: &App) -> V { V { p: crate::alert::window_palette(window, cx) } }"
+  - "fn open(window: &Window, cx: &App) -> V { V { p: window_palette(window, cx) } }"

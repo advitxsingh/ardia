@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::host::TextPrompt;
-use crate::look::{Palette, ui_font};
+use crate::look::ui_font;
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{ButtonKind, PushButton, text_field_box};
 use crate::primitives::sheets::{Dialog, dialog_title};
@@ -23,14 +23,12 @@ pub struct TextPromptView {
     confirm: SharedString,
     field: Entity<TextInput>,
     answer: Option<oneshot::Sender<Option<String>>>,
-    p: Palette,
     _field_events: Subscription,
 }
 
 impl TextPromptView {
     pub fn new(
         prompt: &TextPrompt,
-        p: Palette,
         answer: oneshot::Sender<Option<String>>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -38,7 +36,6 @@ impl TextPromptView {
         let label = SharedString::from(prompt.title.clone());
         let field = cx.new(|cx| {
             let mut field = TextInput::new(prompt.placeholder.clone(), cx);
-            field.set_style(InputStyle::palette(&p), cx);
             field.set_label(label);
             if !value.is_empty() {
                 field.set_text(value, true, cx);
@@ -56,7 +53,6 @@ impl TextPromptView {
             confirm: prompt.confirm.clone().into(),
             field,
             answer: Some(answer),
-            p,
             _field_events: field_events,
         }
     }
@@ -92,7 +88,9 @@ impl Focusable for TextPromptView {
 
 impl Render for TextPromptView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.p;
+        let p = super::window_palette(window, cx);
+        self.field
+            .update(cx, |field, cx| field.set_style(InputStyle::palette(&p), cx));
         let (width, _) = crate::scale::logical_size(window.viewport_size());
         let available = width * 0.9;
         let narrow = available < SheetSize::S.width();
@@ -177,8 +175,7 @@ pub fn prompt_text(
     let (answer, reply) = oneshot::channel();
     let prompt = prompt.clone();
     window.defer(cx, move |window, cx| {
-        let p = super::window_palette(window, cx);
-        let view = cx.new(|cx| TextPromptView::new(&prompt, p, answer, cx));
+        let view = cx.new(|cx| TextPromptView::new(&prompt, answer, cx));
         drop(window.prompt_with_view(view, cx));
     });
     reply
@@ -191,9 +188,10 @@ fn entered(typed: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{TestAppContext, VisualTestContext, WindowAppearance};
 
     use super::*;
+    use crate::alert::default_palette;
     use crate::primitives::text_input::bindings;
 
     struct Page;
@@ -283,5 +281,30 @@ mod tests {
         cx.simulate_input("  Projects  ");
         cx.simulate_keystrokes("enter");
         assert_eq!(answered(cx, reply), Some(Some("Projects".into())));
+    }
+
+    #[gpui::test]
+    fn an_open_prompt_follows_the_system_between_light_and_dark(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        let (answer, _reply) = oneshot::channel();
+        let view = cx.update(|window, cx| {
+            let view = cx.new(|cx| TextPromptView::new(&rename("Work"), answer, cx));
+            drop(window.prompt_with_view(view.clone(), cx));
+            view
+        });
+        let styled = |appearance| InputStyle::palette(&default_palette(appearance));
+        assert_ne!(
+            styled(WindowAppearance::Light),
+            styled(WindowAppearance::Dark)
+        );
+        for appearance in [
+            WindowAppearance::Light,
+            WindowAppearance::Dark,
+            WindowAppearance::Light,
+        ] {
+            cx.simulate_appearance_change(appearance);
+            let field = view.read_with(cx, |view, cx| *view.field().read(cx).style());
+            assert_eq!(field, styled(appearance));
+        }
     }
 }

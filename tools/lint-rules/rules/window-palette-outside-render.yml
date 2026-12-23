@@ -1,0 +1,26 @@
+id: window-palette-outside-render
+language: rust
+severity: error
+message: "reads the window's palette outside render, so a view that keeps it stays light or dark after the system switches"
+note: "Call window_palette(window, cx) in the view's render and style its fields there. The Rename Folder prompt kept the palette it opened with and stayed light in a dark window (#14885)."
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - crates/**/test_support.rs
+  - third_party/**
+rule:
+  all:
+    - kind: call_expression
+    - has:
+        field: function
+        regex: (^|::)window_palette$
+    - not:
+        inside:
+          stopBy: end
+          kind: function_item
+          has:
+            field: name
+            regex: ^render$
+    - not:
+        matches: in-test-code
