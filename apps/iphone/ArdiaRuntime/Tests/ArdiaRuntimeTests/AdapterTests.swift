@@ -4,6 +4,7 @@ import ArdiaDesign
 import ArdiaLibrary
 import ArdiaSettings
 import ArdiaShell
+import ArdiaTestSupport
 @testable import ArdiaWeb
 import Foundation
 import Testing
@@ -355,9 +356,7 @@ struct AdapterTests {
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let settings = try #require(runtime.client?.settings)
-    let suite = "ardia-talk-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let (on, voice, speed) = ("ArdiaTalkToMeOn", "ArdiaTalkToMeVoice", "ArdiaTalkToMeSpeed")
     let explicit = { Set(settings.all().filter(\.isExplicit).map(\.name)).intersection(["talkToMe.enabled", "talkToMe.voice", "talkToMe.speed"]) }
 
@@ -818,9 +817,7 @@ struct AdapterRuleTests {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
-    let suite = "ardia-page-menu-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let model = AppModel(core: runtime)
     let sites = SiteStore(defaults: defaults)
     var copied: [(text: String, isPrivate: Bool)] = []
