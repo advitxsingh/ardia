@@ -466,6 +466,29 @@ fn a_newer_state_file_keeps_its_id_and_choice() {
 }
 
 #[test]
+fn an_expected_end_is_clean_until_it_is_called_off() {
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().expect("dir");
+    sharing_doc(dir.path(), true);
+    let poster = Capture::new(200);
+    for (expected, previous) in [
+        (&[true][..], PreviousSession::Clean),
+        (&[true, false], PreviousSession::Unclean),
+        (&[true, false, true], PreviousSession::Clean),
+    ] {
+        start(dir.path(), poster.clone());
+        for end in expected {
+            let deadline = std::time::Instant::now() + SETTLE;
+            assert!(ardia_telemetry::expect_session_end(*end, deadline));
+        }
+        stop();
+        let session = start(dir.path(), poster.clone());
+        assert_eq!(session.previous, previous, "{expected:?}");
+        stop();
+    }
+}
+
+#[test]
 fn an_unclean_quit_is_reported_and_a_clean_one_is_not() {
     let _serial = SERIAL.lock();
     let dir = tempfile::tempdir().expect("dir");

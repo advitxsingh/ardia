@@ -3,6 +3,7 @@ use std::sync::Weak;
 use futures_lite::StreamExt;
 use oo7::zbus;
 
+use super::session_end::{save_for_an_announced_end, session_goes_on};
 use crate::coordinator::AppCoordinator;
 
 const MANAGER: &str = "org.gnome.SessionManager";
@@ -10,13 +11,22 @@ const MANAGER_PATH: &str = "/org/gnome/SessionManager";
 const CLIENT: &str = "org.gnome.SessionManager.ClientPrivate";
 const APP_ID: &str = "ardia";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Session {
+    Ends,
+    GoesOn,
+}
+
 pub(crate) fn save_first(app: Weak<AppCoordinator>) {
     let started = crate::counted::thread_under(
         "ardia-logout-announced",
         crate::counted::token(),
         move || {
-            let session_ends = || super::session_end::save_within_the_limit(&app);
-            if let Err(problem) = async_io::block_on(listen(None, session_ends)) {
+            let told = |session| match session {
+                Session::Ends => save_for_an_announced_end(&app),
+                Session::GoesOn => session_goes_on(&app),
+            };
+            if let Err(problem) = async_io::block_on(listen(None, told)) {
                 log::info!("the desktop doesn't announce a logout: {problem}");
             }
         },
@@ -26,27 +36,31 @@ pub(crate) fn save_first(app: Weak<AppCoordinator>) {
     }
 }
 
-async fn listen(bus: Option<&str>, session_ends: impl Fn()) -> zbus::Result<()> {
+async fn listen(bus: Option<&str>, told: impl Fn(Session)) -> zbus::Result<()> {
     let bus = match bus {
         Some(address) => zbus::connection::Builder::address(address)?.build().await?,
         None => zbus::Connection::session().await?,
     };
+    let manager = zbus::fdo::DBusProxy::new(&bus)
+        .await?
+        .get_name_owner(MANAGER.try_into()?)
+        .await?;
     let mut heard = zbus::MessageStream::from(&bus);
     let registered = bus
         .call_method(
-            Some(MANAGER),
+            Some(manager.as_str()),
             MANAGER_PATH,
             Some(MANAGER),
             "RegisterClient",
             &(APP_ID, ""),
         )
         .await?;
-    let manager = registered.header().sender().map(ToString::to_string);
     let client: zbus::zvariant::OwnedObjectPath = registered.body().deserialize()?;
+    let mut ends = false;
     while let Some(message) = heard.next().await {
         let message = message?;
         let header = message.header();
-        let meant_for_us = header.sender().map(|sender| sender.as_str()) == manager.as_deref()
+        let meant_for_us = header.sender().map(|sender| sender.as_str()) == Some(manager.as_str())
             && header.path().map(|path| path.as_str()) == Some(client.as_str())
             && header.interface().map(|interface| interface.as_str()) == Some(CLIENT);
         if !meant_for_us {
@@ -54,13 +68,22 @@ async fn listen(bus: Option<&str>, session_ends: impl Fn()) -> zbus::Result<()> 
         }
         match header.member().map(|member| member.as_str()) {
             Some("QueryEndSession") => {}
-            Some("EndSession") => session_ends(),
+            Some("EndSession") => {
+                ends = true;
+                told(Session::Ends);
+            }
+            Some("CancelEndSession") => {
+                if std::mem::take(&mut ends) {
+                    told(Session::GoesOn);
+                }
+                continue;
+            }
             _ => continue,
         }
         let ready = (true, "");
         let answered = bus
             .call_method(
-                Some(MANAGER),
+                Some(manager.as_str()),
                 client.as_str(),
                 Some(CLIENT),
                 "EndSessionResponse",
@@ -88,7 +111,7 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Seen {
         Registered(String),
-        Saved,
+        Told(Session),
         Answered(bool),
     }
 
@@ -118,8 +141,8 @@ mod tests {
             manage(manager.clone(), see.clone());
             let address = bus.address.clone();
             std::thread::spawn(move || {
-                let saves = || see.send(Seen::Saved).unwrap();
-                let _ = async_io::block_on(listen(Some(&address), saves));
+                let told = |session| see.send(Seen::Told(session)).unwrap();
+                let _ = async_io::block_on(listen(Some(&address), told));
             });
             let Seen::Registered(ardia) = seen.recv_timeout(GIVE_UP).unwrap() else {
                 panic!("Ardia registers first");
@@ -176,8 +199,22 @@ mod tests {
             assert_eq!(desktop.sees(), Seen::Answered(true));
         }
         desktop.says(&desktop.manager, OUR_CLIENT, "EndSession");
-        assert_eq!(desktop.sees(), Seen::Saved);
+        assert_eq!(desktop.sees(), Seen::Told(Session::Ends));
         assert_eq!(desktop.sees(), Seen::Answered(true));
+    }
+
+    #[test]
+    fn a_logout_called_off_after_its_end_was_announced_is_taken_back_once() {
+        let desktop = Desktop::with_ardia_listening();
+        for _ in 0..2 {
+            desktop.says(&desktop.manager, OUR_CLIENT, "EndSession");
+            assert_eq!(desktop.sees(), Seen::Told(Session::Ends));
+            assert_eq!(desktop.sees(), Seen::Answered(true));
+            for _ in 0..2 {
+                desktop.says(&desktop.manager, OUR_CLIENT, "CancelEndSession");
+            }
+            assert_eq!(desktop.sees(), Seen::Told(Session::GoesOn));
+        }
     }
 
     #[test]
@@ -194,7 +231,7 @@ mod tests {
     #[test]
     fn a_desktop_without_a_session_manager_ends_the_listening_at_once() {
         let bus = PrivateBus::start();
-        let ended = async_io::block_on(listen(Some(&bus.address), || panic!("nobody asked")));
+        let ended = async_io::block_on(listen(Some(&bus.address), |told| panic!("{told:?}")));
         assert!(ended.is_err());
     }
 }

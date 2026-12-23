@@ -12,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 use crate::coordinator::quit::saving::save_everything_by;
 
 const LIMIT: Duration = Duration::from_secs(2);
+const STILL_HERE: Duration = Duration::from_secs(10);
 const ASKED: u8 = 1;
 const ASKED_BY_ARDIA: u8 = 2;
 const SAVED: u8 = 3;
@@ -50,11 +51,7 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) 
         return false;
     }
     if saved {
-        if let Some(mut marked) = app.session_marked_ended.try_lock_until(deadline)
-            && !std::mem::replace(&mut *marked, true)
-        {
-            mark_ended(deadline);
-        }
+        mark_ended(deadline);
     } else {
         log::warn!("not everything was saved before the session ended");
     }
@@ -62,8 +59,25 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) 
     true
 }
 
-pub(crate) fn save_within_the_limit(app: &Weak<AppCoordinator>) {
-    save_within(LIMIT, app, mark_ended);
+pub(crate) fn save_for_an_announced_end(app: &Weak<AppCoordinator>) {
+    save_within(LIMIT, app, |deadline| {
+        ardia_telemetry::expect_session_end(true, deadline);
+    });
+    let app = app.clone();
+    crate::counted::schedule_under("ardia-session-end-late", STILL_HERE, move || {
+        pages_count_again(&app);
+    });
+}
+
+pub(crate) fn session_goes_on(app: &Weak<AppCoordinator>) {
+    pages_count_again(app);
+    ardia_telemetry::expect_session_end(false, Instant::now() + LIMIT);
+}
+
+fn pages_count_again(app: &Weak<AppCoordinator>) {
+    if let Some(app) = app.upgrade() {
+        app.session_ending.store(false, Ordering::Release);
+    }
 }
 
 fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark_ended: fn(Instant)) {
@@ -393,7 +407,7 @@ mod tests {
             }
             _ => open_tab(&app),
         }
-        let marked: fn(Instant) = |_| say("marked as ended");
+        let marked: fn(Instant) = |_| say("expected to end");
         match scenario {
             "announced first" => save_within(NEVER, &app.weak(), marked),
             "announced and stuck" => {
@@ -481,19 +495,20 @@ mod tests {
     }
 
     #[test]
-    fn a_logout_the_desktop_announced_first_is_saved_and_marked_once() {
+    fn a_logout_the_desktop_announced_first_is_marked_for_good_by_the_signal() {
         let ran = run_fresh("announced first");
         assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
         assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
-        let marks = ran.said.matches("SAID marked as ended").count();
-        assert_eq!(marks, 1, "{}", ran.said);
+        for said in ["SAID expected to end", "SAID marked as ended"] {
+            assert_eq!(ran.said.matches(said).count(), 1, "{}", ran.said);
+        }
     }
 
     #[test]
     fn a_stuck_save_holds_the_desktop_up_only_until_the_limit() {
         let ran = run_fresh("announced and stuck");
         assert_eq!(ran.code, Some(0), "{}", ran.said);
-        assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
+        assert!(!ran.said.contains("SAID expected to end"), "{}", ran.said);
     }
 
     #[test]
