@@ -2350,6 +2350,34 @@ mod linux_host {
         ];
         let fullscreen = [atom(engine, b"_NET_WM_STATE_FULLSCREEN")];
         let tiled = [1 << 6];
+        let (window, xid) = open_window(platform, 120);
+        host.pump_until(|| is_viewable(engine, xid), "the window to map");
+        place(engine, xid, [40, 60, 820, 620]);
+        host.pump_until(
+            || device_bounds(window.as_ref()) == [40, 60, 820, 620],
+            "the initial placement",
+        );
+        window.confirm_window_bounds();
+        place(engine, xid, [40, 60, 960, 630]);
+        engine
+            .change_property32(
+                xproto::PropMode::REPLACE,
+                xid,
+                atom(engine, b"_NET_WM_STATE"),
+                xproto::AtomEnum::ATOM,
+                &maximized,
+            )
+            .unwrap();
+        place(engine, xid, [0, 0, 1050, 800]);
+        host.pump_until(
+            || window.is_maximized() && device_bounds(window.as_ref()) == [0, 0, 1050, 800],
+            "a resize, maximize and configure queued together",
+        );
+        let scale = window.scale_factor();
+        let expected =
+            Bounds::new(point(px(40.), px(60.)), size(px(960.), px(630.))).map(|v| v / scale);
+        assert_eq!(window.window_bounds(), WindowBounds::Maximized(expected));
+        drop(window);
         let mut id = 120;
         for (atoms, wrap) in [
             (&maximized[..], WindowBounds::Maximized as fn(_) -> _),

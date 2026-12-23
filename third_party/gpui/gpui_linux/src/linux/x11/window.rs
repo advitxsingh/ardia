@@ -88,10 +88,11 @@ x11rb::atom_manager! {
     }
 }
 
-fn render_extent(
-    request: Result<Cookie<'_, Rc<XCBConnection>, xproto::GetGeometryReply>, ConnectionError>,
+fn query_render_extent(
+    xcb: &Rc<XCBConnection>,
+    x_window: xproto::Window,
 ) -> anyhow::Result<Size<DevicePixels>> {
-    let reply = get_reply(|| "X11 GetGeometry failed.", request)?;
+    let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
     Ok(Size {
         width: DevicePixels(reply.width as i32),
         height: DevicePixels(reply.height as i32),
@@ -276,6 +277,7 @@ pub struct X11WindowState {
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
+    reparented: bool,
     normal_bounds: Bounds<Pixels>,
     mode_change: Option<Bounds<Pixels>>,
     settled_managed_bounds: Option<Bounds<Pixels>>,
@@ -319,15 +321,16 @@ impl X11WindowState {
         }
     }
 
-    fn configured(&mut self, was_managed: bool) {
+    fn configured(&mut self) {
         if self.mode_change == Some(self.bounds) {
             return;
         }
-        let previous = self.mode_change.take();
-        if !self.managed_geometry() && (was_managed || previous.is_some()) {
-            self.confirm_normal_bounds();
-        } else if was_managed && let Some(previous) = previous {
-            self.normal_bounds = previous;
+        if let Some(previous) = self.mode_change.take() {
+            if self.managed_geometry() {
+                self.normal_bounds = previous;
+            } else {
+                self.confirm_normal_bounds();
+            }
         }
     }
 
@@ -836,7 +839,7 @@ impl X11WindowState {
                 let config = WgpuSurfaceConfig {
                     // Note: this has to be done after the GPU init, or otherwise
                     // the sizes are immediately invalidated.
-                    size: render_extent(xcb.get_geometry(x_window))?,
+                    size: query_render_extent(xcb, x_window)?,
                     // We set it to transparent by default, even if we have client-side
                     // decorations, since those seem to work on X11 even without `true` here.
                     // If the window appearance changes, then the renderer will get updated
@@ -903,6 +906,7 @@ impl X11WindowState {
                 x_screen_index,
                 visual_id: visual.id,
                 bounds: bounds.to_pixels(scale_factor),
+                reparented: false,
                 normal_bounds: bounds.to_pixels(scale_factor),
                 mode_change: None,
                 settled_managed_bounds: None,
@@ -1535,44 +1539,38 @@ impl X11WindowStatePtr {
         }
     }
 
-    pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
+    pub fn reparented(&self, parent: xproto::Window) {
         let mut state = self.state.borrow_mut();
-        let root = state.x_root_window;
+        state.reparented = parent != state.x_root_window;
+    }
+
+    pub fn set_bounds(&self, bounds: Bounds<i32>, synthetic: bool) -> anyhow::Result<()> {
+        let mut state = self.state.borrow_mut();
+        let extent = bounds.size.map(DevicePixels);
         let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
         let is_resize = bounds.size != state.bounds.size;
-        let origin_request = self.xcb.translate_coordinates(self.x_window, root, 0, 0);
-        let extent_request = self.xcb.get_geometry(self.x_window);
-        let was_managed = state.managed_geometry();
-        let wm_state = self.read_wm_properties(&mut state).log_err();
-        let gpu_size = render_extent(extent_request);
-        let origin_on_screen = get_reply(
-            || "X11 TranslateCoordinates to the root window failed.",
-            origin_request,
-        )
-        .and_then(|reply| {
-            anyhow::ensure!(
-                reply.same_screen,
-                "X11 window is not on its root window's screen."
-            );
-            Ok(Point::new(i32::from(reply.dst_x), i32::from(reply.dst_y)))
-        })
-        .log_err();
-        match origin_on_screen {
-            Some(origin) => {
-                state.bounds = Bounds {
-                    origin: origin.map(|f| px(f as f32 / state.scale_factor)),
-                    size: bounds.size,
-                };
-            }
-            None if is_resize => state.bounds.size = bounds.size,
-            None => state.bounds = bounds,
-        }
+        let translation = (state.reparented && !synthetic).then(|| {
+            self.xcb
+                .translate_coordinates(self.x_window, state.x_root_window, 0, 0)
+        });
+        let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
+        let origin = match translation {
+            None => bounds.origin,
+            Some(request) if extent == gpu_size => get_reply(
+                || "X11 TranslateCoordinates to the root window failed.",
+                request,
+            )
+            .log_err()
+            .filter(|reply| reply.same_screen)
+            .map(|reply| {
+                Point::new(reply.dst_x, reply.dst_y).map(|v| px(f32::from(v) / state.scale_factor))
+            })
+            .unwrap_or(state.bounds.origin),
+            Some(_) => state.bounds.origin,
+        };
+        state.bounds = Bounds::new(origin, bounds.size);
+        state.configured();
 
-        if wm_state.is_some() {
-            state.configured(was_managed);
-        }
-
-        let gpu_size = gpu_size?;
         if let Some(renderer) = &mut state.renderer {
             renderer.update_drawable_size(gpu_size);
         }
@@ -1584,7 +1582,7 @@ impl X11WindowStatePtr {
         }
         drop(state);
         self.notify_resize();
-        if !is_resize || wm_state == Some(true) {
+        if !is_resize {
             self.notify_moved();
         }
         crate::fast::popup_host::x11::moved(self);
