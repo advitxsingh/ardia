@@ -329,6 +329,7 @@ fn drain(
             }
         };
         store.add_shared_tab(&shared, now)?;
+        store.flush()?;
         store.outbox_mark_applied(&item.id, now)?;
         awaiting_persist.push(item.id);
         report.applied = report.applied.saturating_add(1);
