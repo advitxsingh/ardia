@@ -106,6 +106,7 @@ impl World {
                     .awaits_present
                     .set(!presented && window.awaits_presentation());
                 if presented {
+                    gpui_macos::wait_for_last_frame(&*window).expect("the frame renders");
                     drawing.presented.set(drawing.presented.get() + 1);
                 }
                 if drawing.awaits_present.get()
