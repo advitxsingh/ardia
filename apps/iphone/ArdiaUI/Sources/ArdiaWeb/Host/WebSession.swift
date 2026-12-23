@@ -448,7 +448,7 @@ public final class WebSession {
       if peek?.tab === tab { closePeek() }
       return
     }
-    model?.closeTab(id: tab.id)
+    model?.closeTab(id: tab.id, by: .app)
   }
 
   func openExternal(_ url: URL) {

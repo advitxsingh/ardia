@@ -214,8 +214,9 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
-- A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
-  Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
+- A link to an archived tab reads it on a worker, then shows it, or brings it back behind if the person has moved on
+  (#14666). Any touch or text edit since the link counts, even one that only scrolls: `PersonWatch` sees them on the
+  window. `AppModel` counts its own calls too, for VoiceOver, keys and Siri, unless the caller passes `by: .app`.
 - Archive Inactive Tabs runs at launch, when Ardia comes to the front and when the interval changes
   (`LiveServices.archiveInactiveTabs`). The default stays Never, so nobody's tabs are archived until they pick an
   interval (#13832).

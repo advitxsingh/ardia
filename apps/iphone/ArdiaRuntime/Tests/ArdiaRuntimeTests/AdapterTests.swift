@@ -113,9 +113,66 @@ struct AdapterTests {
     let archived = try #require(source.snapshot.tabs.first { $0.url == "https://archived.example/" })
     #expect(source.perform(.close(ids: [archived.id])))
     #expect(!source.snapshot.tabs.contains { $0.id == archived.id })
-    #expect(source.restoreClosed(id: archived.id))
+    #expect(!source.restoreClosed(id: archived.id, selecting: true))
+    #expect(await source.fetchClosed(id: archived.id.lowercased()) == archived.id)
+    #expect(source.restoreClosed(id: archived.id, selecting: true))
     #expect(model.tabs.selectedId == archived.id)
     #expect(source.snapshot.tabs.count == 2)
+    await runtime.close()
+  }
+
+  nonisolated struct EveryLinkSigned: LinkSigning {
+    func isSigned(_ components: URLComponents) -> Bool { true }
+  }
+
+  @Test("The same archived link twice shows the tab whichever read ends first", arguments: [[0, 1], [1, 0]])
+  func openTheSameArchivedLinkTwice(order: [Int]) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let held = ClearOnLeavingTests.HeldWork()
+    let model = AppModel(core: runtime, signer: EveryLinkSigned(), background: held)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    model.fetchArchivedTab = { id in await source.fetchClosed(id: id) }
+    model.restoreArchivedTab = { id, selecting in source.restoreClosed(id: id, selecting: selecting) }
+    let archived = try #require(try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2)
+    model.refreshTabs()
+    #expect(source.perform(.close(ids: [archived])))
+    let link = try #require(URL(string: "ardiarust://tab/\(archived)?sig=signed"))
+    model.receive(url: link)
+    model.receive(url: link)
+    for read in order { await held.work[read]() }
+    #expect(model.tabs.selectedId == archived)
+    #expect(model.shell.surface == .browsing)
+    #expect(model.tabs.tabs.count == 2)
+    await runtime.close()
+  }
+
+  @Test("An archived tab comes back behind when the person chose another Space while it was read")
+  func chooseAnotherSpaceWhileAnArchivedTabIsRead() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let held = ClearOnLeavingTests.HeldWork()
+    let model = AppModel(core: runtime, signer: EveryLinkSigned(), background: held)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    model.fetchArchivedTab = { id in await source.fetchClosed(id: id) }
+    model.restoreArchivedTab = { id, selecting in source.restoreClosed(id: id, selecting: selecting) }
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let archived = try #require(try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    let shown = try #require(try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2).selectedId)
+    model.refreshTabs()
+    #expect(source.perform(.close(ids: [archived])))
+    model.receive(url: try #require(URL(string: "ardiarust://tab/\(archived)?sig=signed")))
+    #expect(source.perform(.selectSpace(id: "work")))
+    let shell = model.shell
+    await held.finish()
+    #expect(source.snapshot.currentSpaceId == "work")
+    #expect(model.tabs.selectedId == shown)
+    #expect(model.shell == shell)
+    #expect(model.tabs.tabs.contains { $0.id == archived })
     await runtime.close()
   }
 
