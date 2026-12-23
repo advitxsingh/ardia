@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use ardia_state::TabId;
 use ardia_state::model::Millis;
+use ardia_state::tab_use::only_in_picture_in_picture;
+use ardia_state::tabs::Tab;
 use ardia_telemetry::Consent;
 
 use super::MENU_SLEEP_SETTLES_MS;
@@ -119,6 +121,16 @@ impl MenuSleeps {
 }
 
 impl AppCoordinator {
+    pub(super) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
+        let state = self.store().snapshot();
+        let tab = state.tab(listed.id.as_str()).map_or(listed, |now| now);
+        if only_in_picture_in_picture(&state, tab) {
+            KeptAwake::PictureInPicture
+        } else {
+            KeptAwake::PlayingOrSharing
+        }
+    }
+
     pub(crate) fn tell_menu_sleeps_kept_awake(&self) {
         let asks = self.bridge.lock().lifecycle.menu_sleeps.take_kept();
         if asks.is_empty() {

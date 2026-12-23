@@ -1969,7 +1969,7 @@ impl AppCoordinator {
     ) -> bool {
         let mut past_automatic = false;
         let kept_by = if self.tab_in_use(listed) {
-            Some(KeptAwake::PlayingOrSharing)
+            Some(self.why_in_use(listed))
         } else {
             match engine.sleep_if_hidden(engine_tab, 0.0) {
                 Ok(kept_by) if kept_by.is_empty() => None,
@@ -3465,6 +3465,22 @@ pub(crate) mod tests {
             None,
             "the reason goes out once"
         );
+        let picture_in_picture = |active| {
+            world.engine.emit(ardia_engine::EngineEvent::PipChanged {
+                tab: world.engine_tab(playing),
+                state: ardia_engine::PipState {
+                    active,
+                    ..ardia_engine::PipState::default()
+                },
+            });
+            world.pump();
+        };
+        picture_in_picture(true);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: Picture in Picture is open"]
+        );
+        picture_in_picture(false);
         let both = [playing, capturing];
         assert_eq!(world.sleep_from_menu(&both), ["2 tabs stayed awake"]);
         for tab in both {
