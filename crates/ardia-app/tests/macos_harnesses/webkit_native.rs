@@ -111,7 +111,9 @@ mod macos {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        let other_site = format!("Location: http://localhost:{}/pending\r\n", server.port);
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
+            "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
                 ("200 OK", "text/html", "", INDEX.as_bytes().to_vec())
             }
@@ -806,6 +808,71 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }
             let _: () = msg_send![&*window, close];
         }
+    }
+
+    fn one_run_loop_turn(_: Duration) {
+        unsafe {
+            let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+            let past: *mut AnyObject = msg_send![class!(NSDate), distantPast];
+            let mode = NSString::from_str("kCFRunLoopDefaultMode");
+            let _: bool = msg_send![run_loop, runMode: &*mode, beforeDate: past];
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    fn a_stop_while_a_redirect_changes_process_ends_the_load(
+        run: &mut Run,
+        tab: &TabId,
+        base: &str,
+        seen: &Seen,
+        server: &Server,
+    ) {
+        let home = services::page_url(tab).unwrap_or_default();
+        let changing = (0..5).any(|round| {
+            page::load(tab, &format!("{base}/to-other-site"));
+            let changing =
+                crate::common::wait_until(Duration::from_secs(3), one_run_loop_turn, || {
+                    services::page_loading(tab)
+                        && page::web_of(tab)
+                            .is_some_and(|web| unsafe { web.estimatedProgress() } >= 1.0)
+                });
+            if !changing {
+                eprintln!("redirect round {round} missed the change of process");
+                page::stop(tab);
+                drop(server.pending.lock().expect("pending request").take());
+                wait(5, || !services::page_loading(tab));
+            }
+            changing
+        });
+        run.check(
+            "a redirect to another site leaves its old process before the new one reports a start",
+            changing,
+        );
+        let before = seen.lock().map_or(0, |events| events.len());
+        page::stop(tab);
+        run.check(
+            "Stop ends a load whose redirect is changing process",
+            wait(5, || !services::page_loading(tab)),
+        );
+        run.check(
+            "a stopped redirect puts back the address of the page still showing",
+            wait(5, || {
+                seen.lock().is_ok_and(|events| {
+                    events.iter().skip(before).any(|(_, e)| {
+                        matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.url == home && n.committed_url == home)
+                    })
+                })
+            }) && services::page_url(tab).as_deref() == Some(home.as_str()),
+        );
+        drop(server.pending.lock().expect("pending request").take());
+        let documents = page::document_count(tab);
+        page::load(tab, &format!("{base}/theme"));
+        run.check(
+            "the next load after a stopped redirect finishes",
+            wait(10, || {
+                page::document_count(tab) > documents && !services::page_loading(tab)
+            }),
+        );
     }
 
     struct Backdrop {
@@ -1896,6 +1963,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::load(&tab, &format!("{base}/upload"));
         if wait(10, titled(&seen, "upload")) {
             uploads_reach_the_page(&mut run, &tab, &scratch, &base, &seen, &server);
+            a_stop_while_a_redirect_changes_process_ends_the_load(
+                &mut run, &tab, &base, &seen, &server,
+            );
         } else {
             run.check("the upload page loads", false);
         }

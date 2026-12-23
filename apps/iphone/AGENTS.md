@@ -99,6 +99,8 @@ node apps/browser/src/conventions.test.mjs
   xcframework fails the build with a message to run `build-core.sh`. On a machine without `rustc` it only warns.
 - Only arm64 slices are built. Intel simulators and `x86_64` are not supported, so always pass `ARCHS=arm64`.
 - `swift test` covers the `ArdiaUI` modules that build on macOS. Some views compile only for iOS (`#if os(iOS)`).
+- Tests keep their store in memory with `ScratchDefaults` (`ArdiaTestSupport`), because every `UserDefaults(suiteName:)` name leaves a plist in
+  the Mac's `~/Library/Preferences`.
 - `ArdiaRuntime` and `ArdiaCoreKit` link the static library, so their tests run only on an iOS simulator.
 - Sync changes must keep `packages/sync` (the TypeScript side, still used by Android) in step. Regenerate vectors with
   `node scripts/mobile/sync-vectors.mjs` and run the `packages/sync` tests.
@@ -132,6 +134,8 @@ Storage
   `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
   launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
   it is, and the next launch adds the old device ids unless sync was connected again before that.
+- Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
+  again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
