@@ -1,7 +1,11 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use ardia_state::Action;
+use ardia_state::commands::Command;
 use ardia_state::omnibox::suggest::Suggestion;
+use ardia_state::splits::SplitSide;
+use ardia_state::windows::WindowKind;
 use gpui::TestAppContext;
 use parking_lot::Mutex;
 
@@ -79,6 +83,37 @@ fn a_plugin_command_is_a_command_bar_row_that_runs_the_plugin(cx: &mut TestAppCo
         vec![(OWNER.to_owned(), COMMAND.to_owned())],
         "choosing the row runs the plugin's command"
     );
+}
+
+#[gpui::test]
+fn an_empty_split_pane_in_a_private_window_lists_only_private_commands(cx: &mut TestAppContext) {
+    let dark_mode = Command::ToggleAdaptiveDarkModeForSite;
+    let dark_mode_title = dark_mode.spec().command_bar_title(None);
+    for (kind, offered) in [(WindowKind::Main, true), (WindowKind::Incognito, false)] {
+        for (query, wanted) in [(TITLE, ACTION), (dark_mode_title.as_str(), dark_mode.id())] {
+            let browser = Browser::open_kind(cx, kind, |_| {});
+            listen(cx);
+            browser.act(
+                cx,
+                Action::OpenSplitPane {
+                    window: browser.window.clone(),
+                    side: SplitSide::Right,
+                    url: None,
+                },
+            );
+            browser.redraw(cx);
+            let empty = browser.active();
+            browser.typed(cx, query);
+            let is_wanted =
+                |item: &Suggestion| matches!(item, Suggestion::Action { id, .. } if id == wanted);
+            let (typed, listed) = browser.view(cx, |view| {
+                let pane = view.split_empty.panes.get(&empty).expect("the empty pane");
+                (pane.typed(), pane.panel.result.items.iter().any(is_wanted))
+            });
+            assert_eq!(typed, query);
+            assert_eq!(listed, offered, "{wanted} in a {kind:?} window");
+        }
+    }
 }
 
 #[gpui::test]
