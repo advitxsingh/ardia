@@ -108,6 +108,13 @@ fn deleting_a_row_offers_undo(cx: &mut TestAppContext) {
     browser.keys(cx, "backspace");
     assert_eq!(bar_titles(&browser), ["Beta", "Gamma", "Work"]);
     assert!(browser.bounds(cx, "bookmarks-undo").is_some());
+    super::toast_frames::assert_message(
+        &browser,
+        cx,
+        "1 item deleted",
+        gpui::accesskit::Role::Status,
+        gpui::accesskit::Live::Polite,
+    );
     browser.click(cx, "bookmarks-undo-action");
     assert_eq!(bar_titles(&browser), ["Alpha", "Beta", "Gamma", "Work"]);
 }

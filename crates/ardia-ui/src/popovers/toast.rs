@@ -15,12 +15,12 @@ use gpui::{
 use crate::msg::Msg;
 use crate::popovers::toast_keys::{self, keycap_chars};
 use crate::popovers::toast_motion::{self, IconMotion, Pose};
-use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::a11y::Accessible;
 use crate::primitives::icons::{Icon, IconElement, symbol_icon};
 use crate::primitives::presence::inert;
 use crate::primitives::toasts::{
-    TOAST_ICON, TOAST_ICON_BOX, chip_button, chip_button_focusable, toast_capsule,
-    toast_card_lines as sheet_toast, toast_glyph,
+    TOAST_ICON, TOAST_ICON_BOX, announced, chip_button, chip_button_focusable, chip_face,
+    toast_capsule, toast_card_lines as sheet_toast, toast_glyph,
 };
 use crate::primitives::tokens::{duration, opacity, space, toast_layout};
 use crate::sidebar::motion_clock;
@@ -731,11 +731,11 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool, leaving: bool) -> Vec<AnyEl
             let emit = c.emit.clone();
             let id = toast.id;
             let command = SharedString::from(action);
-            let element_id = if index == 0 {
+            let element_id = SharedString::from(if index == 0 {
                 format!("toast-action:{id}")
             } else {
                 format!("toast-action:{id}:{index}")
-            };
+            });
             let send = move |window: &mut Window, cx: &mut App| {
                 emit.send(
                     Msg::ToastAction {
@@ -751,22 +751,13 @@ fn chips(c: &Chrome, toast: &Toast, focusable: bool, leaving: bool) -> Vec<AnyEl
                 .filter(|_| two_buttons && focusable)
                 .and_then(|f| f.get(index));
             let chip = match focus {
-                Some(handle) => chip_button_focusable(
-                    SharedString::from(element_id),
-                    title,
-                    &p,
-                    handle,
-                    index as isize,
-                    send,
-                )
-                .into_any_element(),
-                None => chip_button(
-                    SharedString::from(element_id),
-                    title,
-                    &p,
-                    move |_, window, cx| send(window, cx),
-                )
-                .into_any_element(),
+                _ if leaving => chip_face(element_id, title, &p).into_any_element(),
+                Some(handle) => {
+                    chip_button_focusable(element_id, title, &p, handle, index as isize, send)
+                        .into_any_element()
+                }
+                None => chip_button(element_id, title, &p, move |_, window, cx| send(window, cx))
+                    .into_any_element(),
             };
             div()
                 .debug_selector(move || ["toast-action", "toast-faded"][leaving as usize].into())
@@ -1017,10 +1008,11 @@ fn toast_card(
                 )
             })
         })
-        .when_some(
-            keys.map(|keys| format!("{} {keys}", toast.message)),
-            |card, label| card.a11y_raw(Role::Status, label),
-        )
+        .when(opened.is_none() && departing.is_none(), |card| {
+            let keys = keys.map(|keys| format!(" {keys}")).unwrap_or_default();
+            let message = format!("{}{keys}", toast.message);
+            announced(card, toast.kind == ToastKind::Error, message)
+        })
         .when_some(opened, |card, tab| {
             let command = SharedString::from(format!("{NEW_TAB_ACTION}{tab}"));
             card.a11y_button(NEW_TAB_LABEL)

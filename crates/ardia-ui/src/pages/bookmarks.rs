@@ -1533,12 +1533,10 @@ fn undo_toast(ctx: &PageCtx, count: usize) -> AnyElement {
         .flex()
         .justify_center()
         .child(
-            crate::primitives::toasts::toast_card(
+            crate::primitives::toasts::status_card(
+                "bookmarks-undo",
                 &p,
                 format!("{} deleted", model::plural(count, "item")),
-                None,
-                None,
-                None,
                 vec![
                     div()
                         .debug_selector(|| "bookmarks-undo-action".into())
