@@ -439,22 +439,23 @@ public final class SyncCoordinator {
     return lastCycleSucceeded
   }
 
-  private func canReopenFolder(of current: SyncClient) -> Bool {
-    session === current && cycleTask == nil && starting == nil && !isConnecting && !isStopping
+  private func canReplace(_ current: SyncClient, on held: CoordinatedSyncFolder) -> Bool {
+    session === current && folder === held && cycleTask == nil && starting == nil && !isConnecting && !isStopping
+      && !Task.isCancelled
   }
 
   private func reopenFolder() async {
-    guard let session, canReopenFolder(of: session), let folder, let pairing,
-      let secret = try? secrets.startSecret(deviceId: pairing.deviceId),
+    guard let session, let folder, canReplace(session, on: folder),
+      let secret = try? secrets.startSecret(deviceId: session.deviceId),
       await Self.check(secret: secret, folder: folder) == .unavailable,
-      canReopenFolder(of: session)
+      canReplace(session, on: folder), let pairing
     else { return }
     guard let url = resolveFolder(pairing) else {
       health = .folderProblem
       return
     }
     let reopened = CoordinatedSyncFolder(root: url, subfolder: pairing.folderSubfolder)
-    guard await Self.check(secret: secret, folder: reopened) == .matches, canReopenFolder(of: session) else { return }
+    guard await Self.check(secret: secret, folder: reopened) == .matches, canReplace(session, on: folder) else { return }
     Self.log.info("sync.folder.reopened")
     replacedSession = session
     self.session = nil
