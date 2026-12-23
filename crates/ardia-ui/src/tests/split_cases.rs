@@ -396,6 +396,10 @@ fn lifted_previews_lead_like_the_row(cx: &mut TestAppContext, muted: bool, by_ed
     super::tab_speaker::step(&browser, cx, crate::sidebar::tab_badge_motion::BADGE_MS);
     let split = browser.state().split_of(first.as_str()).unwrap().id.clone();
     let speaker = selector("pane-mute", first.as_str());
+    let folder = browser
+        .state()
+        .group_of(first.as_str())
+        .map(|g| g.id.clone());
     let mut speaker_glyph = None;
     for (width, favicon, shows_speaker) in LEAD_BANDS {
         hover(&browser, cx, point(px(1.), px(400.)));
@@ -460,15 +464,21 @@ fn lifted_previews_lead_like_the_row(cx: &mut TestAppContext, muted: bool, by_ed
             (favicon, shows_speaker),
             "the preview at {width} pt leads like the row, muted: {muted}, by edge: {by_edge}"
         );
-        glide(&mut visual, from);
+        browser.keys(cx, "escape");
         release(&mut visual, from);
         super::support::settle_motion(&mut visual);
         super::tab_speaker::step(&browser, cx, 2_000);
         browser.settle_rows(cx);
         assert_eq!(
-            browser.bounds(cx, "drag-ghost-row-face"),
-            None,
-            "the preview from {width} pt has landed"
+            (
+                browser.bounds(cx, "drag-ghost-row-face"),
+                browser
+                    .state()
+                    .group_of(first.as_str())
+                    .map(|g| g.id.clone()),
+            ),
+            (None, folder.clone()),
+            "the drag from {width} pt is cancelled and the split stays where it was"
         );
     }
 }
