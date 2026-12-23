@@ -36,6 +36,12 @@ function block(source, inside) {
   return source.slice(source.lastIndexOf("\n{\n", at) + 1, end);
 }
 
+function section(source, from, to) {
+  const at = source.indexOf(from);
+  assert.notEqual(at, -1, `storage.js has ${from}`);
+  return source.slice(at, source.indexOf(to, at) + to.length);
+}
+
 function versionCheck(source) {
   const from = "const onVersionReady = async lastVersion => {\n";
   const at = source.indexOf(from);
@@ -70,7 +76,7 @@ function clock() {
   };
 }
 
-function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs = 0, version = "1.77.4.52", lastVersion = version } = {}) {
+function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs = 0, compileMs = () => 0, version = "1.77.4.52", lastVersion = version } = {}) {
   const time = clock();
   const later = (ms, value) => new Promise((done) => time.set(() => done(value), ms));
   const engine = () => ({
@@ -97,12 +103,19 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
       return true;
     },
   });
+  const compiled = {};
+  const lists = {};
+  const saves = [];
+  const compile = (text) => `1\n${text}`;
   const network = engine();
   const extended = engine();
   const µb = {
     hiddenSettings: { selfieDelayInSeconds: 3 },
-    systemSettings: { selfieMagic: 1 },
+    systemSettings: { selfieMagic: 1, compiledMagic: 1 },
     userSettings: {},
+    userFiltersPath: "user-filters",
+    compiledFormatChanged: false,
+    badLists: new Map(),
     inMemoryFilters: [],
     availableFilterLists: {},
     selectedFilterLists: chosen.slice(),
@@ -110,17 +123,16 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
     readyToFilter: false,
     loadRedirectResources: async () => true,
     getAvailableLists: () => later(catalogueMs, Object.fromEntries(µb.selectedFilterLists.map((key) => [key, { off: false }]))),
-    getCompiledFilterList(assetKey) {
-      const { ms = 0, error, fails } = arrives[assetKey] ?? {};
-      return later(ms).then(() => {
-        if (fails) throw new Error("can't be compiled");
-        return error ? { assetKey, content: "", error } : { assetKey, content: assetKey === "user-filters" ? "" : assetKey };
-      });
-    },
+    extractFilterListMetadata() {},
+    isTrustedList: () => false,
+    compileFilters: compile,
+    ardiaCompileInSlices: (text) => later(compileMs(text), compile(text)),
+    scheduleAssetUpdater() {},
     applyCompiledFilters(content) {
-      if (content === "") return;
-      network.fromCompiled(content);
-      extended.fromCompiled(content);
+      const list = content.replace(/^1\n/, "");
+      if (list === "") return;
+      network.fromCompiled(list);
+      extended.fromCompiled(list);
     },
   };
   const defer = {
@@ -146,11 +158,22 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
       storage: { set() {} },
     },
     io: {
-      toCache: async (key, value) => {
-        disk[key] = plain(value);
+      get(assetKey) {
+        const { ms = 0, error, fails } = arrives[assetKey] ?? {};
+        return later(ms).then(() => {
+          if (fails) throw new Error("can't be compiled");
+          return { assetKey, content: error || assetKey === "user-filters" ? "" : (lists[assetKey] ?? assetKey), error };
+        });
       },
-      fromCache: async (key) => (disk[key] === undefined ? "" : vm.runInContext(`(${JSON.stringify(disk[key])})`, context)),
-      remove: (pattern) => {
+      toCache: async (key, value) => {
+        if (key.startsWith("compiled/")) compiled[key] = value;
+        else disk[key] = plain(value);
+        if (key === KEYS[2]) saves.push(plain(value.active));
+        µb.assetObserver?.("after-asset-updated", { assetKey: key, content: value });
+      },
+      fromCache: async (key) => key.startsWith("compiled/") ? (compiled[key] ?? "") : (disk[key] === undefined ? "" : vm.runInContext(`(${JSON.stringify(disk[key])})`, context)),
+      remove: async (pattern) => {
+        if (typeof pattern === "string") return void delete compiled[pattern];
         for (const key of Object.keys(disk)) if (pattern.test(key)) delete disk[key];
       },
     },
@@ -170,9 +193,20 @@ function start(source, { disk = {}, chosen = CHOSEN, arrives = {}, catalogueMs =
     if (await µb.selfieManager.load() !== true) await µb.loadFilterLists();
     else µb.usedSaved = true;
     µb.readyToFilter = true;
+    µb.assetObserver = observe;
   };`;
-  vm.runInContext(`${block(source.storage, "const loadedListKeys = [];")}\n${block(source.storage, "µb.selfieManager = { load, create, destroy };")}\n${functions}`, context);
-  return { µb, disk, network, extended, time };
+  const lineup = [
+    section(source.storage, "const ardiaCompiling = new Map();", "\n};\n"),
+    section(source.storage, "µb.getCompiledFilterList = ", "\n};\n"),
+    section(source.storage, "µb.removeCompiledFilterList = ", "\n};\n"),
+    section(source.storage, "µb.assetObserver = ", "\n};\n").replace("µb.assetObserver = ", "const observe = "),
+  ].join("");
+  vm.runInContext(`${lineup}\n${block(source.storage, "const loadedListKeys = [];")}\n${block(source.storage, "µb.selfieManager = { load, create, destroy };")}\n${functions}`, context);
+  const update = (assetKey, content) => {
+    lists[assetKey] = content;
+    µb.assetObserver("after-asset-updated", { assetKey, content });
+  };
+  return { µb, disk, saves, network, extended, time, update };
 }
 
 async function nextStart(source, disk, options = {}) {
@@ -206,6 +240,7 @@ test("uBlock Origin that ends while it loads its lists again has every list at i
   await first.time.runTo(10_000);
   assert.deepEqual(Object.keys(first.disk).toSorted(), KEYS.toSorted(), "the complete engine is saved");
   arrives.easylist = { ms: 20_000 };
+  void first.µb.removeCompiledFilterList("easylist");
   void first.µb.loadFilterLists();
   await first.time.runTo(20_000);
   const next = await nextStart(source, first.disk);
@@ -293,4 +328,62 @@ test("a saved part that can't be read never becomes part of a new saved engine",
   assert.deepEqual(Object.keys(first.disk), [], "nothing is saved before the lists are loaded again");
   const next = await nextStart(source, first.disk);
   assert.deepEqual(next.extended.active.toSorted(), lists.toSorted());
+});
+
+test("an update saves no engine until the new lists are in it, even when it ends while one still compiles", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const first = start(source, { compileMs: (text) => (text.includes("first") ? 15_000 : 8_000) });
+  void first.µb.start();
+  await first.time.runTo(10_000);
+  first.saves.length = 0;
+  first.update("easylist", "easylist, first update");
+  await first.time.runTo(15_000);
+  first.update("easylist", "easylist, second update");
+  first.µb.assetObserver("after-assets-updated", { assetKeys: ["easylist"] });
+  await first.time.runTo(22_000);
+  assert.deepEqual([first.saves, Object.keys(first.disk)], [[], []], "the old engine is neither saved nor kept");
+  await first.time.runTo(60_000);
+  const updated = ["easylist, second update", CHOSEN[2]];
+  assert.deepEqual(first.saves.map((active) => active.toSorted()), [updated], "the new engine is saved once");
+  first.µb.assetObserver("after-asset-updated", { assetKey: "a list nobody chose" });
+  await first.time.runTo(70_000);
+  assert.equal(first.saves.length, 2, "dropping an unused list leaves the engine current, so it's saved again");
+  void first.µb.loadFilterLists();
+  await first.time.runTo(80_000);
+  assert.deepEqual(plain(first.network.active).toSorted(), updated, "the older compile never replaces the newer one");
+});
+
+test("lists that change while they load are loaded again before anyone is told they're in", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const arrives = {};
+  const first = start(source, { arrives });
+  void first.µb.start();
+  await first.time.runTo(10_000);
+  arrives[CHOSEN[2]] = { ms: 5_000 };
+  void first.µb.removeCompiledFilterList(CHOSEN[2]);
+  const told = [];
+  const load = () => void first.µb.loadFilterLists().then(() => told.push(plain(first.network.active).toSorted()));
+  load();
+  await first.time.runTo(11_000);
+  first.update("easylist", "easylist, updated");
+  await first.time.runTo(20_000);
+  assert.deepEqual([told, Object.keys(first.disk)], [[lists.toSorted()], []], "an engine without the update isn't saved");
+  void first.µb.removeCompiledFilterList(CHOSEN[2]);
+  load();
+  await first.time.runTo(21_000);
+  first.update("easylist", "easylist, updated again");
+  load();
+  await first.time.runTo(60_000);
+  const updated = ["easylist, updated again", CHOSEN[2]];
+  assert.deepEqual(told.slice(1), [updated, updated]);
+  first.saves.length = 0;
+  for (const at of [61_000, 62_000]) {
+    void first.µb.removeCompiledFilterList(CHOSEN[2]);
+    load();
+    await first.time.runTo(at);
+  }
+  await first.time.runTo(90_000);
+  assert.deepEqual(first.saves.map((active) => active.toSorted()), [updated], "only the finished engine is saved");
 });
