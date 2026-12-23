@@ -6192,6 +6192,28 @@ test("a Windows window releases its AccessKit adapter as WM_DESTROY begins", () 
     .replace("pub(crate) struct A11yActivationHandler {", "pub(crate) struct KeptAdapter {\n    adapter: accesskit_windows::Adapter,\n}\n\npub(crate) struct A11yActivationHandler {"))), assert.AssertionError);
 });
 
+function checkLostDeviceReleasedBeforeRebuild(source) {
+  const platform = production(source("third_party/gpui/gpui_windows/src/platform.rs"));
+  assert.match(platform, /Worker::release_device\(&mut fast_worker\);\s*if let Err\(err\) = handle_gpu_device_lost\(/,
+    "the VSync worker must drop its removal registration, and the lost device with it, before the windows are rebuilt");
+  assert.match(functionBody(platform, "handle_device_lost") ?? "", /drop\(current\);\s*crate::fast::device_recovery::release_lost_device\(self, directx_devices\);/,
+    "every window must release the lost device before the first one is rebuilt, or CreateSwapChainForHwnd keeps failing with E_ACCESSDENIED (#14796)");
+  const recovery = functionBody(platform, "handle_gpu_device_lost") ?? "";
+  const released = recovery.search(/SendMessageW\(\s*platform_window,\s*WM_GPUI_GPU_DEVICE_LOST/);
+  const rebuilt = recovery.search(/SendMessageW\(\s*window\.as_raw\(\),\s*WM_GPUI_GPU_DEVICE_LOST/);
+  assert.ok(released >= 0 && released < rebuilt, "the platform window must hear of a lost device before the windows do");
+}
+
+test("every Windows window releases a lost Direct3D device before any is rebuilt (#14796)", () => {
+  checkLostDeviceReleasedBeforeRebuild(read);
+  for (const line of [
+    "crate::fast::device_recovery::release_lost_device(self, directx_devices);",
+    "crate::fast::frame_schedule::Worker::release_device(&mut fast_worker);",
+  ]) {
+    assert.throws(() => checkLostDeviceReleasedBeforeRebuild((path) => read(path).replace(line, "")), assert.AssertionError);
+  }
+});
+
 test("every DirectWrite glyph run is placed by its bidi level, so right-to-left text runs from its end (#12818)", () => {
   const renderers = execFileSync("git", ["ls-files", "*.rs"], { cwd: root, encoding: "utf8" })
     .split("\n")
@@ -6433,6 +6455,23 @@ test("finding an X11 screen never waits for the X server", () => {
   assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
 });
 
+test("the window manager hears of every X11 focus move, so its next focus request isn't too old", () => {
+  const folder = "third_party/gpui/gpui_linux/src/linux/x11";
+  const views = production(read(`${folder}/native_views.rs`));
+  const others = ["client", "window", "clipboard", "xim_handler"].map((name) => production(read(`${folder}/${name}.rs`)));
+  const moves = (text) => (text.match(/\bset_input_focus\(/g) ?? []).length;
+  assert.deepEqual([moves(views), ...others.map(moves)], [1, 0, 0, 0, 0], "only X11NativeViews::move_focus sets the X focus");
+  assert.match(functionBody(views, "move_focus"), /set_input_focus\([\s\S]*self\.tell_window_manager_focus_moved\(\);/);
+  assert.match(functionBody(views, "tell_window_manager_focus_moved"), /PropMode::APPEND[\s\S]*self\.focus_moved/);
+  assert.match(others[0], /Event::XinputFocusIn\(event\) => \{[^}]*\.move_keys_off_window\(event\.time\);/, "an answer to the window's focus carries that event's time");
+  assert.equal((others[0].match(/move_keys_off_window\(/g) ?? []).length, 1);
+  const silent = (text) => (text.match(/\.focus_page\(/g) ?? []).length - (text.match(/\.focus_page\([^;]*;\s*window\.tell_window_manager_focus_moved\(\);/g) ?? []).length;
+  assert.equal(silent("host.focus_page(tab);\nwindow.tell_window_manager_focus_moved();\nlet took = host.focus_page(tab);\n"), 1);
+  const callers = rust(ui).filter((path) => /\.focus_page\(/.test(production(read(path))));
+  assert.ok(callers.length >= 3, `expected the browser window and Little Ardia to ask the engine for a page's focus, found ${callers}`);
+  assert.deepEqual(callers.filter((path) => silent(production(read(path))) > 0), [], "the engine moves the X focus on a connection of its own, so tell the window manager after each request");
+});
+
 test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {
   const folder = "third_party/gpui/gpui_linux/src/linux/x11";
   const client = read(`${folder}/client.rs`);
@@ -6492,4 +6531,23 @@ test("the app renames the very file in which Windows' launch guard counts starts
   assert.ok(counted, "launch_guard.cc names no file for its count");
   assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
   assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
+});
+
+test("every promisor stdin blob fetch disables negotiation and blob filtering", () => {
+  const fetchStdin = /(?:["']fetch["'][\s\S]{0,240}["']--stdin["']|\bgit\b[^\n]*\bfetch\b[^\n]*--stdin)/g;
+  const sites = [...files("engine", (path) => /\.(?:[cm]?js|py|sh)$/.test(path)), ...files("scripts", (path) => /\.(?:[cm]?js|py|sh)$/.test(path))]
+    .filter((path) => path !== "scripts/gpui-invariants.test.mjs");
+  const matched = [];
+  for (const path of sites) {
+    const text = read(path);
+    for (const hit of text.matchAll(fetchStdin)) {
+      matched.push(path);
+      const window = text.slice(Math.max(0, hit.index - 120), hit.index + hit[0].length + 40);
+      assert.ok(window.includes("fetch.negotiationAlgorithm=noop"), `${path} must set fetch.negotiationAlgorithm=noop`);
+      assert.ok(window.includes("--no-filter"), `${path} must pass --no-filter when fetching promisor blobs`);
+      assert.ok(!window.includes("--filter=blob:none"), `${path} must not pass --filter=blob:none when fetching promisor blobs`);
+    }
+  }
+  assert.ok(matched.includes("engine/engine-key.test.mjs"), matched.join(", "));
+  assert.ok(matched.includes("scripts/ci/gpui-plan.py"), matched.join(", "));
 });
