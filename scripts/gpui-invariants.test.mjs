@@ -564,6 +564,8 @@ test("Linux hands a window move to the window manager only after a held drag pas
   const waylandHeld = block(wayland, /fn start_held_window_move\(&self\) \{([\s\S]*?)\n    \}/, "WaylandWindow::start_held_window_move");
   assert.match(waylandHeld, /self\.0\.begin_window_move\(client\.held_window_move_press\(\)\);/);
   assert.match(waylandClient, /state\.fast_move_press = Some\(serial\);/);
+  const waylandMoveStart = block(waylandClient, /fn window_move_start\(&self\) -> WindowMoveStart \{([\s\S]*?)\n    \}/, "WaylandClientStatePtr::window_move_start");
+  assert.match(waylandMoveStart, /if state\.lifting_touch \{\s*return WindowMoveStart::Deferred;\s*\}\s*match state\.fast_move_gate\.request\(\)/, "a tap presses the title bar only once its touch is over, so it must never start a move (#14791)");
   assert.match(waylandClient, /if let Some\(press\) = start_move \{\s*window\.begin_window_move\(Some\(press\)\);\s*\}/);
   assert.doesNotMatch(waylandClient, /\} else \{\s*state\.fast_move_gate\.released\(\);/, "another button's press must not drop a held left drag's pending move");
 });
@@ -1506,6 +1508,18 @@ test("hosted input waits for events without fixed sleeps", () => {
   assert.ok(!fixed, `use pump_until to wait for the event, found ${fixed?.[0]}`);
   assert.match(route, /set_focused_native_view\(None\);[^}]*\bpump_until\([^;]*control_states\(\)/,
     "wait for the modifier callback after GPUI takes focus");
+});
+
+test("hosted input never presses a key whose name depends on the Mac's keyboard layout", () => {
+  const source = withoutComments(read("crates/ardia-app/tests/macos_harnesses/hosted_input.rs"));
+  const letters = matches(source, /\bkeystroke\s*\.\s*key\s*(?:\.\s*as_str\s*\(\s*\)\s*)?[!=]=\s*("(?:\\.|[^"\\])")/g);
+  assert.deepEqual(letters, [], "GPUI names letters from the host layout; compare with a named key such as space or enter");
+  const code = maskLiterals(source).replace(/\bfn\s+CGEventCreateKeyboardEvent\b/g, "");
+  const presses = [...code.matchAll(/\bCGEventCreateKeyboardEvent\b(?:\s*\(\s*[^,]*,\s*([^,]*?)\s*,)?/g)].map((match) => match[1]);
+  assert.deepEqual(presses, ["key as u16"],
+    "the host layout translates a CGEvent's key code; press through key_event_with_modifiers with explicit characters");
+  assert.deepEqual(matches(code, /\benum\s+FixedKey\s*\{([^}]*)\}/g).map((keys) => keys.replace(/\s+/g, "")), ["Tab=48,Control=59,"],
+    "a FixedKey is one every layout has in the same place");
 });
 
 test("macOS harness pages never pace the steps a test waits on with a repeating page timer", () => {
@@ -4735,6 +4749,24 @@ test("native popovers receive the shared style fields and use role-based corners
   }
 });
 
+test("native popovers grow under their arrow only where macOS grows the content with them", () => {
+  const swift = "crates/ardia-app/swift/popovers";
+  const controls = withoutComments(read(swift + "/Controls.swift"));
+  const popovers = withoutComments(read(swift + "/Popovers.swift"));
+  assert.match(
+    controls,
+    /static var fillsUnderArrow: Bool \{\s*if #available\(macOS 26\.0, \*\) \{ return true \}\s*return false\s*\}/,
+    "below macOS 26 a full-size popover is wider and taller than its content, which then sits in the lower left corner",
+  );
+  assert.match(
+    controls,
+    /static func fill\(glass: Bool\) -> NSColor \{\s*usesGlass\(glass\) \? \.clear : \.windowBackgroundColor\s*\}/,
+    "without glass a popover keeps its own background on every macOS",
+  );
+  const uses = matches(popovers + controls, /hasFullSizeContent\s*=\s*([^\s}]+)/g);
+  assert.deepEqual(uses, ["PopoverContent.fillsUnderArrow"], "fillsUnderArrow alone decides about full-size popovers");
+});
+
 test("badge corners count conditional activation on the same element only", () => {
   const found = designFindings([
     "div().rounded(px(radius::badge())).when(enabled, |this| this.on_click(handler));",
@@ -5360,6 +5392,11 @@ test("quit hands the theme's folder watcher over instead of waiting for it", () 
   assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
 });
 
+test("a theme that stops being watched while config.json is read hands its settings to nobody (#14341)", () => {
+  const body = functionBody(production(read(`${app}/config_theme.rs`)), "reconcile_held") ?? "";
+  assert.match(body, /\bself\.named\([^;]*\);\s*if self\.stopped\(\) \{\s*return false;\s*\}[\s\S]*\bself\.read_settings\(/, "reconcile_held looks at stopped() again between named() and read_settings()");
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -5953,6 +5990,30 @@ test("the freeze watcher counts awake time, never the raw clock", () => {
     assert.deepEqual(raw(text), [], `${path} uses record::turn_now_ns, which leaves out time the machine slept`);
     assert.equal(raw(text.replace("turn_now_ns()", "now_ns()")).length, 1);
   }
+});
+
+const rawTimingProblems = (record, frames, cadence) => {
+  const problems = [...production(record).matchAll(/SPANS\[[^\]]+\]\.record\((\w+)\)/g)].filter(([, length]) => length !== "awake").map(([use]) => use);
+  for (const awake of ["let us = awake_between_ns(ns_at(start), ns_at(end)) / 1_000;", "let us = awake_between_ns(started, end_ns) / 1_000;", "offer_culprit(Culprit::Span(span), awake.as_micros() as u64);"]) {
+    if (!production(record).includes(awake)) problems.push(`record.rs no longer has ${awake}`);
+  }
+  if (!/let frame_counted =\s*slept_ns == 0 &&/.test(production(frames))) problems.push("record_frame counts a frame the machine slept in");
+  if (!/if slept_between_ns\(at_ns, stamp\) != 0 \{\s*\*stream = Stream::default\(\);\s*return;/.test(production(cadence))) problems.push("submit_frame keeps a frame the machine slept in");
+  return problems;
+};
+
+test("span, key, command and frame timings leave out the time the machine slept", () => {
+  const dir = "crates/ardia-profile/src/record";
+  const sources = [`${dir}.rs`, `${dir}/frames.rs`, `${dir}/cadence.rs`].map(read);
+  assert.deepEqual(rawTimingProblems(...sources), []);
+  const broken = (index, from, to) => {
+    assert.ok(sources[index].includes(from), from);
+    return rawTimingProblems(...sources.map((text, at) => (at === index ? text.replace(from, to) : text))).length;
+  };
+  assert.equal(broken(0, "SPANS[span as usize].record(awake)", "SPANS[span as usize].record(elapsed)"), 1);
+  assert.equal(broken(0, "let us = awake_between_ns(started, end_ns) / 1_000;", "let us = end_ns.saturating_sub(started) / 1_000;"), 1);
+  assert.equal(broken(1, "slept_ns == 0 && ", ""), 1);
+  assert.equal(broken(2, "slept_between_ns(at_ns, stamp) != 0", "false"), 1);
 });
 
 test("private windows register dead-click watching, not only regular ones", () => {
@@ -6622,17 +6683,17 @@ test("X11 pointer icons are read from disk by a worker, never inside mouse handl
   assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
 });
 
-const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+const writesStateUnchecked = /\b(?:\w+_)?store(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
 
 test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
   const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
     .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
     .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
   assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
-  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);", "self.browser_store.replace(next);", "c.browser_store().replace_settled(next);"]) {
     assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
   }
-  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)", "restore.replace(a, b)"]) {
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
 });

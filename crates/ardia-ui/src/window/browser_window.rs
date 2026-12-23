@@ -1779,6 +1779,10 @@ impl BrowserWindowView {
                 }
             }
             Msg::PeekHover(hovered) => self.sidebar_peek_hover(hovered, window, cx),
+            Msg::PeekPressAway(press) => self.sidebar_peek_press_away(press, window),
+            Msg::PeekPressAwayEnded(release) => {
+                self.sidebar_peek_press_away_ended(release, window, cx)
+            }
             Msg::SidebarWidth(width) => {
                 if self.ui.sidebar_drag.is_none() && self.peek.target() > 0.5 {
                     ardia_telemetry::counts::count("sidebar_peek_resizes");

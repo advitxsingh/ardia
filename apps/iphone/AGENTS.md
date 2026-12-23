@@ -122,6 +122,8 @@ Storage
   Coming back stops a clear that is still running, so it never deletes what the new visit opens, and the next exit
   finishes it. A video in Picture in Picture holds the clear off until the next exit or launch. A new store of tab or
   history data must be added to `LiveServices.forgetStoredBrowsing`.
+- Talk to Me's old `UserDefaults` copy stays until a later launch finds the Rust value saved, and follows changes until
+  then, because store writes are queued and one can be lost (#14812).
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
@@ -214,9 +216,12 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
-- A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
-  Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
-- Archive Inactive Tabs is saved but never runs (#13832). Its default has to become Never (#11137) before it does.
+- A link to an archived tab reads it on a worker, then shows it, or brings it back behind if the person has moved on
+  (#14666). Any touch or text edit since the link counts, even one that only scrolls: `PersonWatch` sees them on the
+  window. `AppModel` counts its own calls too, for VoiceOver, keys and Siri, unless the caller passes `by: .app`.
+- Archive Inactive Tabs runs at launch, when Ardia comes to the front and when the interval changes
+  (`LiveServices.archiveInactiveTabs`). The default stays Never, so nobody's tabs are archived until they pick an
+  interval (#13832).
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent
   WebKit from pausing inline video before the page went hidden (#4751). When Ardia resigns active, the isolated
