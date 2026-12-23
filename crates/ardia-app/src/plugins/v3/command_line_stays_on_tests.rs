@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -60,6 +61,13 @@ fn build_at(version: &str, body: &str) -> Vec<u8> {
     ]))
 }
 
+fn copy_unless_gone(from: &Path, to: &Path) {
+    if let Err(problem) = std::fs::copy(from, to) {
+        let gone = problem.kind() == ErrorKind::NotFound && matches!(from.try_exists(), Ok(false));
+        assert!(gone, "couldn't copy {}: {problem}", from.display());
+    }
+}
+
 fn copy_folder(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -70,7 +78,7 @@ fn copy_folder(from: &Path, to: &Path) {
         } else if kind.is_symlink() {
             std::os::unix::fs::symlink(std::fs::read_link(entry.path()).unwrap(), target).unwrap();
         } else if kind.is_file() {
-            std::fs::copy(entry.path(), target).unwrap();
+            copy_unless_gone(&entry.path(), &target);
         }
     }
     std::fs::set_permissions(to, std::fs::metadata(from).unwrap().permissions()).unwrap();
