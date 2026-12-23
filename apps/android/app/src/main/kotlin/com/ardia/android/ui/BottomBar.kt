@@ -117,6 +117,9 @@ fun barFill(): Color = MaterialTheme.colorScheme.surfaceContainer.let { fill -> 
 fun barFieldFill(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
 
 @Composable
+fun barIconInk(): Color = MaterialTheme.colorScheme.onSurfaceVariant
+
+@Composable
 fun newTabPlate(): Modifier = LocalBarLook.current.plusTint?.let { Modifier.background(it, CircleShape) } ?: Modifier
 
 @Composable

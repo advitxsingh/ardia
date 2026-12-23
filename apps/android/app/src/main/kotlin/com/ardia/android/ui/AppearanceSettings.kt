@@ -221,7 +221,7 @@ internal fun AppearancePreviewCard(choice: ThemeChoice) {
                     Modifier.size(32.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Symbol(ArdiaSymbols.chevronLeft, size = 14.dp, tint = barInk)
+                    Symbol(ArdiaSymbols.chevronLeft, size = 14.dp, tint = barIconInk())
                 }
                 Row(
                     Modifier
@@ -235,13 +235,13 @@ internal fun AppearancePreviewCard(choice: ThemeChoice) {
                 ) {
                     Symbol(ArdiaSymbols.lockFill, size = 11.dp, tint = barInk.copy(alpha = 0.8f))
                     Text("ardia.dev", modifier = Modifier.weight(1f), style = MaterialType.bodySmall, color = barInk, maxLines = 1)
-                    Symbol(ArdiaSymbols.ellipsis, size = 12.dp, tint = barInk.copy(alpha = 0.8f))
+                    Symbol(ArdiaSymbols.ellipsis, size = 12.dp, tint = barIconInk())
                 }
                 Box(
                     Modifier.size(32.dp).then(newTabPlate()),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Symbol(ArdiaSymbols.plus, size = 14.dp, tint = barInk)
+                    Symbol(ArdiaSymbols.plus, size = 14.dp, tint = barIconInk())
                 }
             }
         }

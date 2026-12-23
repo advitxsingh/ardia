@@ -108,7 +108,7 @@ fun BarIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tint: Color = barIconInk(),
     size: Dp = Bar.icon,
     flipped: Boolean = false,
     width: Dp = Bar.touchTarget,
