@@ -552,10 +552,10 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
 }
 
 const AGENT_DOC_FILES = ["AGENTS.md", "**/AGENTS.md", ".agents/guides/*.md"];
-const DOC_REPO_PATH = /(?:^|[\s(=])((?:crates|scripts|apps|packages|engine|spec|infra|extras|assets|tools|\.agents|\.github|\.claude\/skills|third_party\/gpui)\/[^\s`'"(),:;]+)/g;
+const DOC_REPO_PATH = /(?:^|[\s(=])((?:crates|scripts|apps|packages|engine|spec|infra|extras|assets|tools|\.agents|\.github|\.claude\/skills|third_party(?!\/llvm-build))\/[^\s`'"(),:;]+)/g;
 const DOC_FENCE_OPEN = /^\s*(`{3,}|~{3,})(.*)$/;
 const DOC_GLOB_OR_PLACEHOLDER = /[*?<>{}$]|\.\.\.|\[[^\]/]+\]/;
-const UNTRACKED_DOC_PATHS = new Set(["scripts/.notary.env"]);
+const UNTRACKED_DOC_PATHS = new Set(["scripts/.notary.env", "assets/phonon/THIRD_PARTY_NOTICES.txt"]);
 
 function docRepoPaths(src) {
   const found = [];
@@ -1448,6 +1448,18 @@ if (ARGS.includes("--expired")) {
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
+  });
+  test("NOTICE names existing repository paths, a wrapped one included", () => {
+    const asDoc = (text) => ["NOTICE", text.replaceAll("`", "").replace(/\/\n\s+(\S+)/g, "/$1\n").replace(/^.+$/gm, "`$&`")];
+    assert.deepEqual(deadAgentDocPaths(REPO, [asDoc("- Kept (MIT, see third_party/bangs/LICENSE), and gone: apps/gone/\n  notices.json, https://example.com/apps/x")]), ["NOTICE:1 -> apps/gone/notices.json"]);
+    assert.deepEqual(deadAgentDocPaths(REPO, [asDoc(readFileSync(REPO + "NOTICE", "utf8"))]), [], "Point NOTICE at where each file moved, and restore any licence text that went with it");
+  });
+  test("the iPhone's Talk to Me notices are for the PhononCore release every iPhone package pins", () => {
+    const { revision, version } = JSON.parse(readFileSync(REPO + "apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json", "utf8"));
+    const resolved = git(["ls-files", "-z", "--", "apps/iphone/**/Package.resolved"]).toString().split("\0").filter(Boolean);
+    const pins = resolved.flatMap((path) => JSON.parse(readFileSync(REPO + path, "utf8")).pins.filter(({ identity }) => identity === "xn-ptts").map(({ state }) => `${path}: ${state.version} ${state.revision}`));
+    assert.ok(pins.some((pin) => pin.startsWith("apps/iphone/ArdiaUI/Package.resolved: ")));
+    assert.deepEqual(pins.filter((pin) => !pin.endsWith(`: ${version} ${revision}`)), [], `The notices are for ${version} ${revision}: run scripts/phonon/phonon-notices-ios`);
   });
   test("conventions hold, except what the baseline lists", (t) => {
     const baseline = JSON.parse(readFileSync(REPO + BASELINE_PATH, "utf8"));
