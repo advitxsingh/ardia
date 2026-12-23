@@ -809,19 +809,24 @@ pub fn import_status(reply: &Value) -> Option<String> {
     Some(format!("Imported {}.{skipped}", plural(saved, "password")))
 }
 
+pub const PASSWORDS_NOT_CONFIRMED: &str =
+    "Your passwords weren’t exported because Ardia couldn’t confirm it’s you.";
+
+fn folder_name(path: &str) -> String {
+    let folder = std::path::Path::new(path).parent();
+    let name = folder.and_then(std::path::Path::file_name);
+    name.map_or_default(|name| name.to_string_lossy().into_owned())
+}
+
 pub fn export_status(reply: &Value) -> String {
     match text(reply, "status").as_str() {
         "succeeded" => {
-            let path = text(reply, "path");
-            let folder = std::path::Path::new(&path)
-                .parent()
-                .and_then(|p| p.file_name())
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let folder = folder_name(&text(reply, "path"));
             format!("Saved to “{folder}”. Delete the file once you're done with it.")
         }
         "writeFailed" => "Couldn't write the file. Try another folder.".to_owned(),
         "inProgress" => "An export is already running.".to_owned(),
+        "reauthFailed" => PASSWORDS_NOT_CONFIRMED.to_owned(),
         _ => String::new(),
     }
 }
@@ -1091,11 +1096,7 @@ pub fn bookmarks_export_status(reply: &Value) -> Option<String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let folder = path
-        .parent()
-        .and_then(|p| p.file_name())
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let folder = folder_name(&text(reply, "path"));
     Some(format!("Saved “{name}” to “{folder}”."))
 }
 
@@ -1309,6 +1310,11 @@ mod tests {
             export_status(&json!({"status": "succeeded", "path": "/Users/me/Desktop/p.csv"})),
             "Saved to “Desktop”. Delete the file once you're done with it."
         );
+        assert_eq!(
+            export_status(&json!({"status": "reauthFailed"})),
+            PASSWORDS_NOT_CONFIRMED
+        );
+        assert_eq!(export_status(&json!({"status": "cancelled"})), "");
         assert_eq!(
             bookmarks_export_status(&json!({"path": "/Users/me/Documents/Bookmarks.html"}))
                 .as_deref(),
