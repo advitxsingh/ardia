@@ -1,0 +1,145 @@
+import Foundation
+import SwiftUI
+import Testing
+@testable import ArdiaShell
+
+struct BrowsingModeTests {
+  let core = PreviewCoreServices(
+    tabs: [
+      CoreTab(id: "regular", url: "https://example.com/", title: "Example", isPrivate: false, lastActiveMs: 1),
+      CoreTab(id: "private", url: "https://secret.example/", title: "Secret", isPrivate: true, lastActiveMs: 2),
+    ],
+    selectedId: "regular")
+
+  func model(on tab: String) -> AppModel {
+    let model = AppModel(core: core, signer: SignedWith(key: "secret"), toastClock: ManualClock())
+    model.selectTab(id: tab)
+    return model
+  }
+
+  func page() throws -> ValidatedUrl {
+    try core.validateExternalUrl("https://source.example/", source: .typed)
+  }
+
+  func handOverToBrowseForMe(_ model: AppModel, incognito: Bool) {
+    model.openSearch(SearchSession(anchor: nil, incognito: incognito))
+    model.handOverSearch(to: .browseForMe)
+  }
+
+  @Test(arguments: [("regular", true), ("private", false)])
+  func `a page opened from Browse for Me keeps the mode of its search`(tab: String, incognito: Bool) throws {
+    let model = model(on: tab)
+    handOverToBrowseForMe(model, incognito: incognito)
+    #expect(model.shell.search == nil)
+    #expect(model.shell.cover == .browseForMe)
+    #expect(model.isIncognito == incognito)
+    model.send(.dismissCover)
+    model.openPage(try page(), isPrivate: incognito)
+    model.send(.coverDismissed)
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test(arguments: [("regular", true), ("private", false)])
+  func `closing Browse for Me without opening a page goes back to the mode you were in`(tab: String, incognito: Bool) {
+    let model = model(on: tab)
+    handOverToBrowseForMe(model, incognito: incognito)
+    model.send(.dismissCover)
+    #expect(model.isIncognito == !incognito)
+  }
+
+  @Test func `an Incognito Browse for Me from the deck's regular side stays hidden in the app switcher`() {
+    let model = model(on: "regular")
+    model.send(.openDeck)
+    handOverToBrowseForMe(model, incognito: true)
+    #expect(model.hidesPrivateContent(in: .inactive))
+    model.send(.dismissCover)
+    #expect(!model.hidesPrivateContent(in: .inactive))
+  }
+
+  @Test func `Voice Search from the Home Screen gives the mode back when it closes or hands over`() throws {
+    let model = model(on: "private")
+    #expect(model.isIncognito)
+    let voice = try #require(URL(string: "ardiarust://voice?sig=secret"))
+    model.receive(url: voice)
+    #expect(model.shell.cover == .voiceSearch)
+    #expect(!model.isIncognito)
+    model.send(.presentCover(.browseForMe))
+    model.send(.coverDismissed)
+    #expect(model.shell.cover == .browseForMe)
+    #expect(!model.isIncognito)
+    model.send(.dismissCover)
+    #expect(model.isIncognito)
+  }
+
+  @Test func `a search that finishes closing under Voice Search leaves its mode alone`() throws {
+    let model = model(on: "private")
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    let closing = model.beginSearchClose()
+    model.receive(url: try #require(URL(string: "ardiarust://voice?sig=secret")))
+    model.finishSearchClose(closing)
+    #expect(model.shell.search == nil)
+    #expect(model.shell.cover == .voiceSearch)
+    #expect(!model.isIncognito)
+    model.send(.dismissCover)
+    #expect(model.isIncognito)
+  }
+
+  @Test(arguments: [("regular", "private", true), ("private", "regular", false)])
+  func `switching to a tab from a search in the other mode follows the tab`(tab: String, target: String, incognito: Bool) {
+    let model = model(on: tab)
+    model.openSearch(SearchSession(anchor: nil, incognito: !incognito))
+    model.selectTab(id: target)
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test(arguments: [true, false])
+  func `a page opened in the other mode from a search result sets that mode`(incognito: Bool) throws {
+    let model = model(on: "regular")
+    model.openSearch(SearchSession(anchor: nil, incognito: !incognito))
+    model.openPage(try page(), isPrivate: incognito)
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test(arguments: [true, false])
+  func `closing the last Incognito tab onto a regular page leaves Incognito`(throughTheModel: Bool) throws {
+    let model = model(on: "private")
+    #expect(model.isIncognito)
+    _ = try core.apply(.select(id: "regular"), nowMs: 3)
+    if throughTheModel {
+      model.closeTab(id: "private")
+    } else {
+      _ = try core.apply(.close(id: "private"), nowMs: 4)
+      model.refreshTabs()
+    }
+    #expect(model.selectedTab?.id == "regular")
+    #expect(!model.isIncognito)
+  }
+
+  @Test func `cancelling a search after its page closed goes back to the mode of the page now shown`() throws {
+    let model = model(on: "private")
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    _ = try core.apply(.select(id: "regular"), nowMs: 3)
+    model.closeTab(id: "private")
+    #expect(model.isIncognito)
+    model.send(.closeSearch)
+    #expect(!model.isIncognito)
+  }
+
+  @Test(arguments: [true, false])
+  func `a link opened in the background keeps the mode you chose`(incognito: Bool) throws {
+    let model = model(on: "regular")
+    model.isIncognito = incognito
+    model.openPageInBackground(try page(), isPrivate: false)
+    #expect(model.selectedTab?.id == "regular")
+    #expect(model.tabs.tabs.contains { $0.url == "https://source.example/" })
+    #expect(model.isIncognito == incognito)
+  }
+
+  @Test func `a cancelled search on the start page keeps the mode it was opened in`() {
+    let model = AppModel(core: PreviewCoreServices(), toastClock: ManualClock())
+    #expect(model.shell.surface == .start)
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    model.send(.closeSearch)
+    #expect(model.isIncognito)
+  }
+}
