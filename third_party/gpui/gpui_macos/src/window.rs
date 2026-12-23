@@ -2350,7 +2350,7 @@ impl MacWindow {
             && (scene.traffic_lights.is_some()
                 || native_view_layout.changes_composited_groups(&this)
                 || (link_callback && !supports_gesture_present));
-        this.renderer.set_chrome_transaction(chrome_transaction);
+        let chrome_transaction = this.renderer.set_chrome_transaction(chrome_transaction);
         if this.in_commit_frame
             && !material_changes
             && presentation == first_frame::Presentation::Normal
