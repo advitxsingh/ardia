@@ -386,6 +386,11 @@ of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `
 a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
 pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
 
+**A quiet Mac:** iCloud's `fileproviderd` can keep one core busy for minutes after a sync. Before each round, both gates
+wait up to 10 minutes until it has been still for a minute and say how long they waited (`quiet-mac.mjs`). A round it
+worked in for more than 5 s of processor time is marked **DISTURBED**, on screen and in `verdict.md`. The result doesn't
+change: repeat a disturbed round yourself if a row is close. `GATE_STILL_SECONDS=0` skips the wait and says so.
+
 ## The ratchet
 
 Wall-clock can't gate a release by itself: the same build moves ±20% between runs on a busy Mac, and a gate that cries
@@ -982,7 +987,7 @@ that was reported live still sends if it does end, so count `freeze_ongoing` = f
 dashboard's freeze count, freeze length and daily freezes do; its Freezes card keeps both, to show where a hang that
 never ended was stuck), `input_wait_ms`, `gc_ms`, `gc_count`, `heap_mb_floor`,
 `activity`, `js_activity` (main-thread freezes: the JS-only job alongside), `tabs_floor`, `windows`, `sync_on`, `layout`, `action_in_flight` (the journeys' pending new tab, switch,
-navigation or launch), `memory_pressure`, `thermal`, `on_battery`, `uptime`, `signature` (`sig_` and the FNV-1a, in hex, of the top three frames
+navigation or launch), `memory_pressure`, `thermal`, `on_battery` (left out until the battery has been read), `uptime`, `signature` (`sig_` and the FNV-1a, in hex, of the top three frames
 from our own images), `samples`, `leaf_samples`, `wait`, `cause`, `main_cpu_pct`, `machine_cpu_pct`, `page_ins`, `freeze_frames`, `freeze_late_frames` and `freeze_images` (`.agents/guides/symbolication.md`), and `freeze_system_cache` (the
 dyld shared cache UUID that `system` frames are offsets into, from its base, or null without a system frame). At most 5 a session and
 20 a UTC day, one per signature a day, counted in `freeze-sends.json` (the day, its send count and its signatures; apart from the 20-slot local ring, which wraps). The dashboard's Performance › Freezes card
