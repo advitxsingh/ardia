@@ -125,6 +125,21 @@ test("the size helper reads its list from a file, so neither side can wait for t
   assert.deepEqual(seen, { list: names.join("|") });
 });
 
+test("a full temporary volume costs the prune its size report, not the prune", { skip: !onMac && "the helper only runs on macOS" }, () => {
+  const out = path.join(fresh(), "debug", "build", "ui", "h", "out");
+  for (const generation of ["g1", "g2"]) write(path.join(out, object(generation)));
+  write(path.join(out, unit), `/t/${object("g2")}\0`);
+  const { TMPDIR } = process.env;
+  process.env.TMPDIR = path.join(root, "no-such-folder");
+  try {
+    assert.equal(pruneStaleObjects(out).files, 1);
+  } finally {
+    if (TMPDIR === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = TMPDIR;
+  }
+  assert.deepEqual(fs.readdirSync(out).sort(), [unit, object("g2")].sort());
+});
+
 test("the listing names each folder and deletes nothing", () => {
   const home = fresh();
   const dir = folder(home, "ardia-remote/target/wt");

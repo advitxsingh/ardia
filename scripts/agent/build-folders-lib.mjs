@@ -57,12 +57,15 @@ function openList(names) {
 export function measureBlocks(paths, { filesFrom = null, timeoutMs = MEASURE_TIMEOUT_MS } = {}) {
   const python = process.platform === "darwin" ? usablePython() : null;
   if (!python) return null;
-  const list = filesFrom && openList(filesFrom);
+  let list = null;
   try {
+    if (filesFrom) list = openList(filesFrom);
     const args = filesFrom ? ["--files-from-stdin"] : paths;
     const result = spawnSync(python, ["-I", UNIQUE_BLOCKS, ...args], { encoding: "utf8", stdio: [list ?? "ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
     if (result.error || result.status !== 0) return null;
     return JSON.parse(result.stdout);
+  } catch {
+    return null;
   } finally {
     if (list !== null) fs.closeSync(list);
   }
