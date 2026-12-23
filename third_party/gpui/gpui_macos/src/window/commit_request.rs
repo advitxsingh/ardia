@@ -11,6 +11,16 @@ pub(super) struct CommitRequest {
     observing: bool,
     yield_until: Option<Instant>,
     link_deadline: Option<Instant>,
+    committed_at: Option<Instant>,
+    without_link: bool,
+}
+
+fn refresh_seconds(interval: f64) -> f64 {
+    if (0.001..=0.1).contains(&interval) {
+        interval
+    } else {
+        1. / 60.
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +89,7 @@ impl CommitRequest {
 
     pub(super) fn display(&mut self) -> bool {
         self.pending = true;
+        self.without_link = false;
         !std::mem::replace(&mut self.observing, true)
     }
 
@@ -93,13 +104,26 @@ impl CommitRequest {
     }
 
     pub(super) fn yield_to_link(&mut self, now: Instant, interval: f64) {
-        let refresh = if (0.001..=0.1).contains(&interval) {
-            interval
-        } else {
-            1. / 60.
-        };
+        let refresh = refresh_seconds(interval);
         self.link_deadline
             .get_or_insert_with(|| now + Duration::from_secs_f64(refresh * 2.));
+    }
+
+    pub(super) fn display_without_link(&mut self, interval: f64) -> bool {
+        let without_link = self.without_link || !self.pending;
+        if !self.observing {
+            let refresh = Duration::from_secs_f64(refresh_seconds(interval));
+            self.link_deadline = self.committed_at.map(|last| last + refresh);
+        }
+        let schedule = self.display();
+        self.without_link = without_link;
+        schedule
+    }
+
+    pub(super) fn link_started(&mut self) {
+        if self.without_link {
+            self.hand_off_to_next_frame();
+        }
     }
 
     pub(super) fn retry_after_acquisition(&mut self, pending: bool, failures: u32) {
@@ -116,6 +140,7 @@ impl CommitRequest {
         let requested = std::mem::take(&mut self.require_presentation);
         if std::mem::take(&mut self.pending) {
             self.observing = false;
+            self.without_link = false;
             self.yield_until = None;
             self.link_deadline = None;
         }
@@ -137,6 +162,7 @@ impl CommitRequest {
             _ => {
                 self.yield_until = None;
                 self.observing = false;
+                self.committed_at = Some(now);
                 BeforeWaiting::Commit
             }
         }
@@ -272,6 +298,50 @@ mod tests {
         assert_eq!(commit.before_waiting(false, late), BeforeWaiting::Commit);
         assert!(commit.take());
         assert!(!commit.take());
+    }
+
+    #[test]
+    fn frames_without_a_link_commit_at_most_once_a_refresh() {
+        let refresh = Duration::from_micros(15_625);
+        let mut now = Instant::now();
+        let mut commit = CommitRequest::default();
+        assert!(commit.display_without_link(1. / 64.));
+        assert_eq!(commit.before_waiting(false, now), BeforeWaiting::Commit);
+        for acquisition_pending in [false, true, false] {
+            commit.take_for_layer(acquisition_pending);
+            assert!(commit.display_without_link(1. / 64.));
+            assert_eq!(
+                commit.before_waiting(false, now),
+                BeforeWaiting::YieldFor(refresh)
+            );
+            let deadline = commit.link_deadline();
+            assert!(!commit.display_without_link(1. / 32.));
+            assert_eq!(commit.link_deadline(), deadline, "the armed timer holds");
+            now += refresh;
+            assert_eq!(commit.before_waiting(false, now), BeforeWaiting::Commit);
+        }
+        commit.take();
+        assert!(commit.display_without_link(1. / 64.));
+        assert_eq!(
+            commit.before_waiting(false, now + refresh * 4),
+            BeforeWaiting::Commit,
+            "a change long after the last frame doesn't wait"
+        );
+    }
+
+    #[test]
+    fn a_link_that_starts_takes_back_only_the_commit_that_stood_in_for_it() {
+        let now = Instant::now();
+        let mut commit = CommitRequest::default();
+        assert!(commit.display_without_link(1. / 64.));
+        commit.link_started();
+        assert_eq!(commit.before_waiting(false, now), BeforeWaiting::Idle);
+        assert!(commit.display_without_link(1. / 64.));
+        assert!(!commit.request());
+        assert!(!commit.display_without_link(1. / 64.));
+        commit.link_started();
+        assert_eq!(commit.before_waiting(false, now), BeforeWaiting::Commit);
+        assert!(commit.take());
     }
 
     #[test]

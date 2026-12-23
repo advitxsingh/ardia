@@ -11,6 +11,7 @@ mod macos {
     mod layout_cycle;
     mod native_hits;
     mod parked_window;
+    mod refused_link;
 
     use gpui::{
         BackdropAppearance, BackdropGradient, BackdropGradients, BackdropLayerSpec, Bounds,
@@ -101,8 +102,13 @@ mod macos {
             a_first_frame_whose_link_cannot_start_is_served_when_its_drawable_lands();
             return;
         }
+        if std::env::args().any(|arg| arg == "--later-changes") {
+            refused_link::run();
+            return;
+        }
         if std::env::args().any(|arg| arg == "--cv-display-link") {
             cv_display_link_fallback_renders_and_handles_occlusion();
+            refused_link::run();
             a_frame_moves_the_traffic_lights_as_it_presents(113);
             return;
         }
@@ -246,6 +252,7 @@ mod macos {
         a_parked_window_awaits_no_presentation();
         a_parked_unseen_window_keeps_placing_its_pages();
         parked_window::run();
+        refused_link::run();
         own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
         a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
         a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();

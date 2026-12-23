@@ -87,6 +87,41 @@ pub(super) fn arm_without_link(state: &mut MacWindowState) {
     }
 }
 
+pub(super) fn start_without_link(
+    state: &mut MacWindowState,
+    window_state: &Rc<Mutex<MacWindowState>>,
+) {
+    if state.frame_source_running() || !owes_a_frame(state) {
+        serve_without_link(state, window_state);
+    } else if state.frame_demand.requested() && !state.draws_a_frame() && can_show_frames(state) {
+        arm_without_link(state);
+    }
+}
+
+pub(super) fn serve_without_link(
+    state: &mut MacWindowState,
+    window_state: &Rc<Mutex<MacWindowState>>,
+) {
+    if state.frame_source_running() {
+        state.commit_request.link_started();
+        return;
+    }
+    if state.closed.load(Ordering::Acquire)
+        || switched_off(state)
+        || state.draws_a_frame()
+        || !state.frame_demand.requested()
+        || !state.is_occlusion_visible()
+        || state.keeps_drawables_parked()
+        || !can_show_frames(state)
+    {
+        return;
+    }
+    let interval = state.cached_refresh_interval();
+    if state.commit_request.display_without_link(interval) {
+        schedule_commit_display(window_state);
+    }
+}
+
 pub(super) fn shown_without_link(window_state: &Rc<Mutex<MacWindowState>>) {
     let scheduled = {
         let mut lock = window_state.lock();

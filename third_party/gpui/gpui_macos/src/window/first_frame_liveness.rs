@@ -19,8 +19,9 @@ enum Event {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Arming {
-    OnPendingFetch,
-    OnOwedFrame,
+    PendingFetch,
+    OwedFrame,
+    WantedFrame,
 }
 
 const EVENTS: [Event; 13] = [
@@ -50,6 +51,7 @@ struct Window {
     screen: bool,
     link_works: bool,
     link_attached: bool,
+    link_mode: bool,
     demand: bool,
     commit_pending: bool,
     in_callback: bool,
@@ -60,7 +62,7 @@ struct Window {
 
 impl Window {
     fn first_frame_owed(fallback: bool, link_works: bool) -> Self {
-        Self::first_frame_owed_with(fallback, Arming::OnOwedFrame, link_works, false)
+        Self::first_frame_owed_with(fallback, Arming::WantedFrame, link_works, false)
     }
 
     fn first_frame_owed_with(fallback: bool, arming: Arming, link_works: bool, race: bool) -> Self {
@@ -74,6 +76,7 @@ impl Window {
             screen: true,
             link_works,
             link_attached: false,
+            link_mode: false,
             demand: false,
             commit_pending: false,
             in_callback: false,
@@ -93,6 +96,14 @@ impl Window {
         self.link_attached = self.can_run_link();
     }
 
+    fn start_link_or_serve(&mut self) {
+        self.link_mode = true;
+        self.start_link();
+        if !self.link_attached && self.fallback && self.arming == Arming::WantedFrame {
+            self.commit_pending |= self.visible && self.screen;
+        }
+    }
+
     fn draw(&mut self) -> bool {
         if !self.visible || self.fetch_out {
             return false;
@@ -109,21 +120,22 @@ impl Window {
 
     fn after_failed_frame(&mut self) {
         self.demand = true;
+        self.link_mode = true;
         self.start_link();
         if !self.fallback || self.link_attached {
             return;
         }
         match self.arming {
-            Arming::OnPendingFetch if self.fetch_out => self.service.arm(),
-            Arming::OnPendingFetch => {}
-            Arming::OnOwedFrame if self.owed => {
+            Arming::PendingFetch if self.fetch_out => self.service.arm(),
+            Arming::PendingFetch => {}
+            Arming::OwedFrame | Arming::WantedFrame if self.owed => {
                 self.service.arm();
                 let can_see = self.visible && self.screen;
                 if !self.fetch_out && self.service.landed(self.owed, can_see) == Landing::Serve {
                     self.commit_pending = true;
                 }
             }
-            Arming::OnOwedFrame => {}
+            Arming::OwedFrame | Arming::WantedFrame => {}
         }
     }
 
@@ -141,17 +153,18 @@ impl Window {
         if self.link_attached {
             return;
         }
-        self.commit_pending = true;
+        if self.link_mode {
+            self.start_link_or_serve();
+        } else {
+            self.commit_pending |= self.visible;
+        }
     }
 
     fn served_on_return(&mut self) {
         if !self.owed {
             return;
         }
-        self.start_link();
-        if !self.link_attached {
-            self.commit_pending = true;
-        }
+        self.start_link_or_serve();
     }
 
     fn shown_again(&mut self) {
@@ -359,14 +372,33 @@ fn a_frame_requested_while_a_modal_runs_inside_a_frame_is_served_when_it_returns
 }
 
 #[test]
+fn a_later_change_is_lost_without_a_link_unless_a_wanted_frame_is_served() {
+    use Event::{Invalidate, ModalCloses, ModalOpens};
+    for path in [
+        &[Invalidate][..],
+        &[ModalOpens, Invalidate, ModalCloses],
+        &[Invalidate, Event::BeforeWaiting, Invalidate],
+    ] {
+        for (arming, lost) in [(Arming::OwedFrame, true), (Arming::WantedFrame, false)] {
+            let mut window = Window::first_frame_owed_with(true, arming, false, false);
+            window.settle();
+            assert!(!window.owed);
+            path.iter().for_each(|event| window.step(*event));
+            window.settle();
+            assert_eq!(window.owed, lost, "{arming:?} after {path:?}");
+        }
+    }
+}
+
+#[test]
 fn a_fetch_that_lands_between_the_missed_frame_and_arming_is_served_at_once() {
-    let mut old = Window::first_frame_owed_with(true, Arming::OnPendingFetch, false, true);
+    let mut old = Window::first_frame_owed_with(true, Arming::PendingFetch, false, true);
     old.settle();
     assert!(
         old.owed,
         "arming only on a pending fetch misses a fetch that already landed"
     );
-    let mut fixed = Window::first_frame_owed_with(true, Arming::OnOwedFrame, false, true);
+    let mut fixed = Window::first_frame_owed_with(true, Arming::OwedFrame, false, true);
     fixed.settle();
     assert!(!fixed.owed, "arming on the owed frame serves it at once");
 }

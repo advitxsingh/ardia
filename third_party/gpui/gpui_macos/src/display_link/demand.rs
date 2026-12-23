@@ -27,6 +27,10 @@ impl FrameDemand {
         self.pending.get() || self.continuous_capture.get()
     }
 
+    pub(crate) fn requested(&self) -> bool {
+        self.pending.get()
+    }
+
     pub(crate) fn take(&self) -> bool {
         self.pending.replace(false) || self.continuous_capture.get()
     }

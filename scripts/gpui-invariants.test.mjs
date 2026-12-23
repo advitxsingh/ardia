@@ -792,6 +792,16 @@ test("macOS display notifications cannot interrupt a pending Metal frame", () =>
   assert.doesNotMatch(commit, /has_follow_up/, "a missed link deadline must reach the direct presenter");
 });
 
+test("a macOS window whose display link can't start still gets the frames it wants", () => {
+  const fns = rustFns(maskLiterals(production(read("third_party/gpui/gpui_macos/src/window.rs"))));
+  const starts = fns.filter((fn) => /\bself\.attach_display_link\s*\(/.test(fn.body));
+  assert.deepEqual(starts.map((fn) => fn.name).sort(), ["escalate_to_display_link", "start_display_link"]);
+  for (const { name, body } of starts) {
+    assert.match(body, /self\.attach_display_link\(window_state\);\s*fetch_landing::(?:start|serve)_without_link\(self, window_state\);/, name);
+  }
+  assert.match(fns.find((fn) => fn.name === "wake_frame").body, /source\.wake\(\)\.log_err\(\);\s*\}\s*fetch_landing::serve_without_link\(state, window_state\);/);
+});
+
 test("drag pointer input and drag cancels wake a frame the platform still owes", () => {
   const dispatch = rustFns(production(read("third_party/gpui/gpui/src/window.rs"))).find((fn) => fn.name === "dispatch_mouse_event").body;
   assert.match(dispatch, /let drag_frame_owed = cx\.active_drag\.is_some\(\)\s*&& \(event\.is::<MouseMoveEvent>\(\) \|\| event\.is::<MouseUpEvent>\(\)\)\s*&& self\.invalidator\.is_dirty\(\);/);
