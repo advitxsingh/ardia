@@ -32,7 +32,7 @@ impl StoppedLoad {
         self.owes_stop()
     }
 
-    pub fn owes_stop(&self) -> bool {
+    pub fn owes_stop(self) -> bool {
         self.stage == Stage::HandedOver && self.stopped
     }
 
@@ -50,7 +50,7 @@ impl StoppedLoad {
         lost
     }
 
-    pub fn dropped(&self) -> bool {
+    pub fn dropped(self) -> bool {
         self.stage == Stage::Dropped
     }
 }
