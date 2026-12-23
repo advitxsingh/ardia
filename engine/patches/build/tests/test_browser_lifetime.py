@@ -9,6 +9,8 @@ CORE = REPO / 'engine/ardiacore/src/ardia/core'
 DESKTOP = REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_profile_ops.cc'
 WINDOWS = REPO / 'scripts/windows/engine/src/ardia/win/private_sessions.cc'
 PATCH = REPO / 'engine/patches/chromium-private-profile-browser-lifetime.patch'
+QUIT_PATCH = REPO / 'engine/patches/chromium-quit-keeps-extension-filtering.patch'
+COMPILER = shutil.which('clang++') or shutil.which('g++')
 
 
 def section(source, start, end):
@@ -16,9 +18,9 @@ def section(source, start, end):
     return source[offset:source.index(end, offset + len(start))]
 
 
-def after_patch():
+def after_patch(patch=PATCH):
     return '\n'.join(
-        line[1:] for line in PATCH.read_text().splitlines()
+        line[1:] for line in patch.read_text().splitlines()
         if line.startswith((' ', '+')) and not line.startswith('+++')
     ) + '\n'
 
@@ -521,6 +523,85 @@ int main() {
             binary = Path(scratch) / 'lifetime'
             cpp.write_text(source)
             subprocess.run(['clang++', '-std=c++20', str(cpp), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    @unittest.skipUnless(COMPILER, 'requires a C++ compiler')
+    def test_extensions_filter_until_their_profile_closes(self):
+        patch = after_patch(QUIT_PATCH)
+        source = '\n'.join([
+            r"""
+#include <cassert>
+#include <map>
+#include <set>
+namespace extensions { struct ProcessMap; }
+struct Context {
+  extensions::ProcessMap* map = nullptr;
+  bool closing = false;
+  bool ShutdownStarted() const { return closing; }
+};
+namespace extensions {
+struct ProcessMap {
+  std::set<int> ids;
+  static ProcessMap* Get(Context* context) { return context->map; }
+  bool Contains(int id) const { return ids.contains(id); }
+};
+}
+struct Host {
+  Context* context;
+  int id;
+  bool ended = false;
+  Context* GetBrowserContext() { return context; }
+  int GetID() { return id; }
+  void FastShutdownIfPossible() { ended = true; }
+};
+bool ends_early(Context* context, int id) {
+  Host host{context, id};
+  for (Host* rph : {&host}) {
+""",
+            section(patch, '      const auto* process_map', '      rph->FastShutdownIfPossible('),
+            r"""
+    rph->FastShutdownIfPossible();
+  }
+  return host.ended;
+}
+struct BlockedRequest { Context* browser_context; };
+struct Router {
+  Context* browser_context_;
+  std::map<int, BlockedRequest> blocked;
+  bool sent = false;
+  void ClearBlockedRequest(int id) { blocked.erase(id); }
+  void LastSourceGone(int request_id) {
+    BlockedRequest* blocked_request = &blocked.at(request_id);
+""",
+            section(patch, '    if (browser_context_->ShutdownStarted()', '    ExecuteDeltas('),
+            r"""
+    blocked.erase(request_id);
+    sent = true;
+  }
+};
+bool sends(bool regular_closing, bool private_closing, bool from_private) {
+  Context regular{nullptr, regular_closing}, incognito{nullptr, private_closing};
+  Router router{&regular, {{1, {from_private ? &incognito : &regular}}}};
+  router.LastSourceGone(1);
+  assert(router.blocked.empty());
+  return router.sent;
+}
+int main() {
+  extensions::ProcessMap map{{7}};
+  Context with_extensions{&map}, without_extensions;
+  assert(!ends_early(&with_extensions, 7));
+  assert(ends_early(&with_extensions, 8));
+  assert(ends_early(&without_extensions, 7));
+  assert(sends(false, false, false) && sends(false, false, true));
+  assert(sends(false, true, false) && !sends(false, true, true));
+  assert(!sends(true, false, false) && !sends(true, false, true));
+}
+""",
+        ])
+        with tempfile.TemporaryDirectory(prefix='ardia-quit-filtering-') as scratch:
+            cpp, binary = Path(scratch, 'quit.cc'), Path(scratch, 'quit')
+            cpp.write_text(source)
+            subprocess.run([COMPILER, '-std=c++20', str(cpp), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
 

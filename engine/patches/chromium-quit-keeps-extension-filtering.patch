@@ -1,0 +1,46 @@
+--- a/chrome/browser/lifetime/BUILD.gn
++++ b/chrome/browser/lifetime/BUILD.gn
+@@ -97,6 +97,7 @@ source_set("impl") {
+     "//components/tracing:tracing_config",
+     "//content/public/browser",
+     "//content/public/common",
++    "//extensions/browser",
+     "//printing/buildflags",
+     "//rlz/buildflags",
+     "//services/network/public/mojom",
+--- a/chrome/browser/lifetime/browser_shutdown.cc
++++ b/chrome/browser/lifetime/browser_shutdown.cc
+@@ -43,6 +43,7 @@
+ #include "content/public/browser/storage_partition.h"
+ #include "content/public/browser/tracing_controller.h"
+ #include "content/public/common/content_switches.h"
++#include "extensions/browser/process_map.h"
+ #include "printing/buildflags/buildflags.h"
+ #include "rlz/buildflags/buildflags.h"
+ #include "services/network/public/mojom/cookie_manager.mojom.h"
+@@ -279,6 +280,11 @@ void OnShutdownStarting(ShutdownType type) {
+         ++renderer_count;
+       }
+ #endif  // BUILDFLAG(IS_CHROMEOS)
++      const auto* process_map =
++          extensions::ProcessMap::Get(rph->GetBrowserContext());
++      if (process_map && process_map->Contains(rph->GetID())) {
++        continue;
++      }
+       rph->FastShutdownIfPossible(
+           /*page_count=*/0,
+           /*skip_unload_handlers=*/fast_shutdown,
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.cc
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.cc
+@@ -3239,6 +3239,11 @@ void WebRequestEventRouter::DecrementBlockCount(
+     // source is decremented: each pending target holds exactly one blocking
+     // source until it is resolved.
+     DCHECK(blocked_request->pending_targets.empty());
++    if (browser_context_->ShutdownStarted() ||
++        blocked_request->browser_context->ShutdownStarted()) {
++      ClearBlockedRequest(request_id);
++      return;
++    }
+     ExecuteDeltas(blocked_request->browser_context, blocked_request->request,
+                   true);
+     // Note: `blocked_request` can be deleted here, depending on the outcome
