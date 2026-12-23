@@ -117,12 +117,12 @@ pub(crate) struct WatchHub {
 
 static WATCH_HUB: OnceLock<WatchHub> = OnceLock::new();
 
-fn ask_later(ask: impl FnOnce() + Send + 'static) {
+fn ask_later(ask: impl FnOnce() + Send + 'static) -> bool {
     #[cfg(test)]
     if crate::held_clock_tests::holds() {
-        return crate::held_clock_tests::hold(POWER_ASKED_AGAIN_AFTER, ask);
+        return crate::held_clock_tests::hold_unless_refused(POWER_ASKED_AGAIN_AFTER, ask);
     }
-    crate::counted::schedule_under("ardia-power-read", POWER_ASKED_AGAIN_AFTER, ask);
+    crate::counted::schedule_under("ardia-power-read", POWER_ASKED_AGAIN_AFTER, ask)
 }
 
 impl WatchHub {
@@ -174,10 +174,11 @@ impl WatchHub {
     }
 
     fn keep_asking_for_power(&'static self) {
-        ask_later(move || {
+        let waits = ask_later(move || {
             self.ask_for_power();
             self.keep_asking_for_power();
         });
+        self.repeat_waits.store(waits, Ordering::SeqCst);
     }
 
     pub(crate) fn ask_for_power(&'static self) {
@@ -198,12 +199,15 @@ impl WatchHub {
             self.power_being_read.store(false, Ordering::SeqCst);
             log::warn!("the battery state isn't read: {problem}");
             if !self.repeat_waits.swap(true, Ordering::SeqCst) {
-                ask_later(move || {
+                let waits = ask_later(move || {
                     self.repeat_waits.store(false, Ordering::SeqCst);
                     if self.power_asked.load(Ordering::SeqCst) {
                         self.ask_for_power();
                     }
                 });
+                if !waits {
+                    self.repeat_waits.store(false, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -685,6 +689,23 @@ mod tests {
             clock.advance(POWER_ASKED_AGAIN_AFTER);
             assert_eq!(notices.recv_timeout(GIVE_UP), Ok(READ_LATE));
             assert_eq!(clock.waiting(), usize::from(!notified));
+        }
+    }
+
+    #[test]
+    fn a_timer_that_cannot_start_leaves_the_next_request_its_repeat() {
+        for notified in [true, false] {
+            let clock = HeldClock::start();
+            clock.refuse_next();
+            let (hub, notices) = hub_whose_workers_fail(2, notified);
+            assert_eq!(clock.waiting(), 0);
+            let marked = hub.repeat_waits.load(Ordering::SeqCst);
+            assert!(!marked, "nothing waits, notified: {notified}");
+            hub.ask_for_power();
+            assert_eq!(clock.waiting(), 1, "notified: {notified}");
+            clock.advance(POWER_ASKED_AGAIN_AFTER);
+            assert_eq!(notices.recv_timeout(GIVE_UP), Ok(READ_LATE));
+            assert_eq!(clock.waiting(), 0, "notified: {notified}");
         }
     }
 
