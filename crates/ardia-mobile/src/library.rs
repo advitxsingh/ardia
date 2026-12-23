@@ -266,6 +266,10 @@ impl Settings {
         Ok(())
     }
 
+    pub fn persist(&self) -> CoreResult<()> {
+        Ok(self.inner.store.persist()?)
+    }
+
     #[must_use]
     pub fn all(&self) -> Vec<SettingEntry> {
         self.inner
