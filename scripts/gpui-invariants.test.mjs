@@ -2640,15 +2640,20 @@ test("the site letter rule rejects the raw address reads it targets", () => {
   assert.deepEqual(siteLetterCallers("fn f() {\n    let note = \"tile_letter_of(&tab.url)\";\n}\n#[cfg(test)]\nmod tests {\n    fn t() { tile_letter_of(\"\", \"\"); }\n}"), []);
 });
 
-const appLinkDropCallers = (source) => {
+const leftDocumentCallers = (source, drop) => {
   const code = maskLiterals(production(source));
   const fns = fnBodies(code);
-  return [...code.matchAll(/(?<!\bfn\s+)\bdrop_app_link_asks_of_left_document\s*\(/g)]
+  return [...code.matchAll(new RegExp(`(?<!\\bfn\\s+)\\b${drop}\\s*\\(`, "g"))]
     .map((match) => enclosingFn(fns, match.index))
     .filter((name, at, all) => all.indexOf(name) === at);
 };
+const appLinkDropCallers = (source) => leftDocumentCallers(source, "drop_app_link_asks_of_left_document");
 const appLinkDropOwners = {
   [`${app}/site_popups.rs`]: ["drop_prompts_of_left_document"],
+};
+const documentCommitHandlers = {
+  [`${app}/events_pump.rs`]: "apply_event",
+  [`${app}/webkit/tabs.rs`]: "on_webkit_event",
 };
 
 test("a tab drops the prompts of the document it leaves through drop_prompts_of_left_document, never the app-link drop alone", () => {
@@ -2659,6 +2664,9 @@ test("a tab drops the prompts of the document it leaves through drop_prompts_of_
   assert.deepEqual(offenders, [], "call drop_prompts_of_left_document on a commit so the tab's blocked pop-ups leave with its app-link asks (#9887)");
   assert.deepEqual(Object.entries(appLinkDropOwners).flatMap(([path, names]) =>
     names.filter((name) => !appLinkDropCallers(read(path)).includes(name)).map((name) => `${path}::${name}`)), [], "remove unused app-link drop owners");
+  assert.deepEqual(Object.entries(documentCommitHandlers)
+    .filter(([path, name]) => !leftDocumentCallers(read(path), "drop_prompts_of_left_document").includes(name))
+    .map(([path, name]) => `${path}::${name}`), [], "both engines' commit handlers call drop_prompts_of_left_document (#9887)");
 });
 
 test("the left-document prompt rule rejects a commit handler that drops only app-link asks", () => {

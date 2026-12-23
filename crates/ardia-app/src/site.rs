@@ -1493,6 +1493,48 @@ mod tests {
     }
 
     #[test]
+    fn more_pop_ups_than_a_list_keeps_still_open_it_when_the_settings_reply_lands() {
+        use ardia_engine::BlockedPopup;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        let tab = world.front.clone();
+        let page = world.engine_tab(&tab);
+        let window = world.app.window_of(&tab).expect("window");
+        let settle = || {
+            for _ in 0..5 {
+                world.pump();
+                world.app.poll_parked();
+            }
+        };
+        let gate = world.engine.gate();
+        gate.hold_services(&["ac_site_settings_get"]);
+        for n in 0..21 {
+            world.engine.emit(EngineEvent::PopupBlocked {
+                tab: page,
+                popup: BlockedPopup {
+                    id: format!("ad-{n}"),
+                    url: "https://many.example/ad".into(),
+                    origin: "https://many.example".into(),
+                },
+            });
+        }
+        settle();
+        gate.stop_holding();
+        gate.release_all();
+        settle();
+        assert_eq!(
+            world
+                .app
+                .store()
+                .snapshot()
+                .window(window.as_str())
+                .and_then(|w| w.chrome.popover.clone()),
+            Some(Popover::BlockedPopups),
+            "rows pushed out of a full list don't make it another list"
+        );
+    }
+
+    #[test]
     fn a_settings_lookup_begun_for_a_left_document_opens_nothing_for_the_next_one() {
         use ardia_engine::BlockedPopup;
         let _scope = crate::control_scope::ControlScope::isolated();

@@ -1300,7 +1300,7 @@ impl AppCoordinator {
             EngineEvent::PopupBlocked { tab, popup } => {
                 if let Some(tab) = self.state_tab(tab) {
                     let window = self.window_of(&tab);
-                    let (id, origin) = (popup.id.clone(), popup.origin.clone());
+                    let origin = popup.origin.clone();
                     let first = {
                         let mut bridge = self.bridge.lock();
                         let first = !bridge.prompts.has_blocked_popups(&tab);
@@ -1310,7 +1310,7 @@ impl AppCoordinator {
                     if let Some(window) = window {
                         self.touch(window);
                     }
-                    self.popup_was_blocked(&tab, &id, &origin, first);
+                    self.popup_was_blocked(&tab, &origin, first);
                 }
             }
             EngineEvent::DiscardedChanged {

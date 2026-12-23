@@ -158,7 +158,7 @@ impl AppCoordinator {
                     bridge.prompts.block_popup(
                         tab,
                         BlockedPopup {
-                            id: id.clone(),
+                            id,
                             url,
                             origin: origin.clone(),
                         },
@@ -166,7 +166,7 @@ impl AppCoordinator {
                     first
                 };
                 self.touch(listed.window_id.clone());
-                self.popup_was_blocked(tab, &id, &origin, first);
+                self.popup_was_blocked(tab, &origin, first);
             }
             PageEvent::Security(value) => {
                 let level = serde_json::from_value::<SecurityInfo>(value.clone())

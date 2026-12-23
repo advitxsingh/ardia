@@ -105,11 +105,18 @@ pub fn autofill_kind(kind: &str) -> AutofillKind {
     }
 }
 
+#[derive(Clone, Debug)]
+struct PopupList {
+    number: u64,
+    rows: ardia_engine::recent::Recent<String, BlockedPopup, 20>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PromptBook {
     by_tab: HashMap<TabId, Vec<PromptEntry>>,
     requests: HashMap<String, (TabId, RequestKind)>,
-    popups: HashMap<TabId, ardia_engine::recent::Recent<String, BlockedPopup, 20>>,
+    popups: HashMap<TabId, PopupList>,
+    popup_lists_started: u64,
     others: Vec<(PromptKey, Counted<EngineEvent>)>,
     answered_downloads: ardia_engine::recent::Ring<u64, ANSWERED_DOWNLOADS_KEPT>,
     quitting_downloads: HashSet<u64>,
@@ -304,8 +311,18 @@ impl PromptBook {
     }
 
     pub fn block_popup(&mut self, tab: &TabId, popup: BlockedPopup) {
-        let popups = self.popups.entry(tab.clone()).or_default();
-        popups.insert(popup.id.clone(), popup);
+        let list = self.popups.entry(tab.clone()).or_insert_with(|| {
+            self.popup_lists_started += 1;
+            PopupList {
+                number: self.popup_lists_started,
+                rows: Default::default(),
+            }
+        });
+        list.rows.insert(popup.id.clone(), popup);
+    }
+
+    pub(crate) fn popup_list(&self, tab: &TabId) -> Option<u64> {
+        self.popups.get(tab).map(|list| list.number)
     }
 
     pub(crate) fn keep_popup_tabs(&mut self, open: impl Fn(&TabId) -> bool) {
@@ -320,20 +337,18 @@ impl PromptBook {
         self.popups
             .get(tab)
             .into_iter()
-            .flat_map(|entries| entries.iter().map(|(_, popup)| popup.clone()))
+            .flat_map(|list| list.rows.iter().map(|(_, popup)| popup.clone()))
             .collect()
     }
 
     pub fn forget_popups(&mut self, tab: &TabId) -> bool {
-        self.popups
-            .remove(tab)
-            .is_some_and(|popups| !popups.is_empty())
+        self.popups.remove(tab).is_some()
     }
 
     pub fn take_popup(&mut self, tab: &TabId, popup_id: &str) -> Option<BlockedPopup> {
-        let popups = self.popups.get_mut(tab)?;
-        let popup = popups.remove(popup_id)?;
-        if popups.is_empty() {
+        let list = self.popups.get_mut(tab)?;
+        let popup = list.rows.remove(popup_id)?;
+        if list.rows.is_empty() {
             self.popups.remove(tab);
         }
         Some(popup)
