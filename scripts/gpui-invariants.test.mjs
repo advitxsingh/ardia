@@ -5699,6 +5699,31 @@ test("sync retention windows handle the full range of millisecond clocks", () =>
   }
 });
 
+const requestedFeatures = (manifest) => manifest.split(/^(?=\[)/m).flatMap((table) => {
+  const kind = table.match(/^\[(?:.+\.)?(dev-|build-)?dependencies\]/);
+  if (!kind) return [];
+  return [...table.matchAll(/^(ardia-[\w-]+)\s*=\s*\{[^}]*?features\s*=\s*\[([^\]]*)\]/gm)]
+    .flatMap(([, dependency, features]) => quoted(features).map((feature) => ({ dev: kind[1] === "dev-", key: `${dependency}/${feature}` })));
+});
+
+const testOnlyFeaturesMissing = (manifests, shared) => {
+  const requests = Object.entries(manifests).flatMap(([crate, text]) => requestedFeatures(text).map((request) => ({ crate, ...request })));
+  const known = new Set([...requests.filter(({ dev }) => !dev), ...requestedFeatures(shared)].map(({ key }) => key));
+  return requests.filter(({ key }) => !known.has(key)).map(({ crate, key }) => `${crate}: ${key}`).sort();
+};
+
+test("a feature one crate's tests turn on for another is in ardia-test-features, so a focused build reuses the warm snapshot", () => {
+  const shared = "crates/ardia-test-features/Cargo.toml";
+  const crates = readdirSync(join(root, "crates")).map((name) => `crates/${name}/Cargo.toml`).filter((path) => path !== shared && existsSync(join(root, path)));
+  const manifests = Object.fromEntries(crates.map((path) => [path, read(path)]));
+  assert.ok(requestedFeatures(manifests["crates/ardia-app/Cargo.toml"]).some(({ dev }) => dev), "the scan reads test features");
+  assert.deepEqual(testOnlyFeaturesMissing(manifests, read(shared)), [], `add these to the macOS and Windows dev-dependencies in ${shared}`);
+  const probe = '[dependencies]\nardia-b.workspace = true\n\n[dev-dependencies]\nardia-b = { workspace = true, features = ["probe"] }\n';
+  assert.deepEqual(testOnlyFeaturesMissing({ a: probe }, ""), ["a: ardia-b/probe"]);
+  assert.deepEqual(testOnlyFeaturesMissing({ a: probe }, "[target.'cfg(windows)'.dev-dependencies]\nardia-b = { workspace = true, features = [\"probe\"] }\n"), []);
+  assert.deepEqual(testOnlyFeaturesMissing({ a: probe, c: '[dependencies]\nardia-b = { workspace = true, features = ["probe"] }\n' }, ""), []);
+});
+
 test("ardia-webkit does not depend on ardia-import-readers", () => {
   const manifest = read("crates/ardia-webkit/Cargo.toml");
   assert.doesNotMatch(manifest, /\bardia-import-readers\b/, "crates/ardia-webkit/Cargo.toml must depend on ardia-fs directly, not ardia-import-readers");
