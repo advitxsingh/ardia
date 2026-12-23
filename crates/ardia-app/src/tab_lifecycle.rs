@@ -2319,7 +2319,7 @@ pub(crate) mod tests {
         settings.restore_tabs_unloaded = true;
         app.store().replace(state.clone());
         let try_reload = |system, index| {
-            app.bridge.lock().lifecycle.system = Some(system);
+            world.follow(system);
             app.wake_restored_tab(tab, index);
             app.store()
                 .snapshot()
@@ -4148,6 +4148,7 @@ pub(crate) mod tests {
         }
 
         fn saver(&self) -> Option<bool> {
+            self.pump();
             self.app.bridge.lock().lifecycle.battery_saver
         }
     }
@@ -4224,7 +4225,7 @@ pub(crate) mod tests {
         let (unread, saving, charged) = (UNREAD, SAVING, CHARGED);
         let world = World::new(0);
         world.pump();
-        world.app.bridge.lock().lifecycle.system = Some(unread);
+        world.follow(unread);
         let toasts = || world.toasts();
         let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
         world.app.lifecycle_tick_at(unread, None, t0);
