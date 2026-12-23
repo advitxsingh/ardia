@@ -3731,6 +3731,7 @@ impl PlatformWindow for MacWindow {
             lock.last_frame_at = std::time::Instant::now();
         }
         let schedules_commit = unparked && lock.commit_request.request();
+        lock.present_mode.detached();
         lock.stop_display_link();
         lock.start_display_link(&self.0);
         let armed = lock.frame_source_running() || lock.commit_request.is_pending();

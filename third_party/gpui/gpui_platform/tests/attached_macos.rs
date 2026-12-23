@@ -108,6 +108,7 @@ mod macos {
         }
         if std::env::args().any(|arg| arg == "--display-link-close") {
             hosted_window_will_close_stops_display_link_immediately();
+            recovery_draws_the_owed_frame_without_a_display_link();
             return;
         }
         if std::env::args().any(|arg| arg == "--material-onset") {
@@ -213,6 +214,7 @@ mod macos {
         a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration();
         hosted_window_can_be_replaced_at_once();
         hosted_window_will_close_stops_display_link_immediately();
+        recovery_draws_the_owed_frame_without_a_display_link();
         let fallback = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--cv-display-link")
             .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
@@ -2704,6 +2706,41 @@ mod macos {
         let state = window.debug_state();
         assert_eq!(state["frame_source"]["attached"], false, "{state}");
         assert_eq!(state["renderer"]["display_link_attached"], false);
+    }
+
+    fn recovery_draws_the_owed_frame_without_a_display_link() {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, 151, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        set_host_visible(&host, true);
+        if window.debug_state()["present_mode"]["direct_present"] != true {
+            return;
+        }
+        start_link_burst(&*window);
+        gpui_macos::refuse_display_links(&*window).expect("refuse the link");
+        let (draws, mut drew) = counter();
+        let weak = Rc::downgrade(&window);
+        window.on_request_frame(Box::new(move |_| {
+            if weak.upgrade().unwrap().draw(&first_frame_scene()) {
+                drew();
+            }
+        }));
+        window.schedule_frame();
+        run_main_queue(0.25);
+        assert_eq!(
+            draws.get(),
+            0,
+            "the window waits for a display link that brings no frame: {}",
+            window.debug_state()
+        );
+        assert!(window.recover_frame_source());
+        assert!(
+            run_main_queue_until(|| draws.get() > 0),
+            "the recovery draws the owed frame itself: {}",
+            window.debug_state()
+        );
+        set_host_visible(&host, false);
     }
 
     fn cv_display_link_fallback_renders_and_handles_occlusion() {
