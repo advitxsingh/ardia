@@ -51,7 +51,7 @@ public final class AppModel {
   @ObservationIgnored private var launchHasDestination = false
   @ObservationIgnored private var launchSearchWaiting = false
   @ObservationIgnored private var restoredSurface: Surface?
-  @ObservationIgnored private var modeBeforeDetour: Bool?
+  @ObservationIgnored private(set) var modeBeforeDetour: Bool?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
   @ObservationIgnored public var refreshSpaceScope: () -> Void = {}
@@ -307,14 +307,14 @@ public final class AppModel {
     switch received.link {
     case .search(let query):
       if let query, received.origin.actsForThePerson, searchNow(query) { return }
-      send(.openSearch(SearchSession(anchor: nil, query: query ?? "", incognito: isIncognito)))
+      openRegularSearch(query: query ?? "")
     case .voiceSearch:
       if canSearchByVoice() {
         send(.closeSearch)
         enterDetour(incognito: false)
         send(.presentCover(.voiceSearch))
       } else {
-        openSearch(SearchSession(anchor: nil, incognito: false))
+        openRegularSearch()
       }
     case .incognito:
       openSearch(SearchSession(anchor: nil, incognito: true))
@@ -343,6 +343,11 @@ public final class AppModel {
         self.send(.openDeck)
       }
     }
+  }
+
+  private func openRegularSearch(query: String = "") {
+    if let current = shell.search, current.incognito || isIncognito { _ = beginSearchClose() }
+    openSearch(SearchSession(anchor: nil, query: query, incognito: false))
   }
 
   @discardableResult

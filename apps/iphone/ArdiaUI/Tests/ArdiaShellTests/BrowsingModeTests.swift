@@ -61,6 +61,18 @@ struct BrowsingModeTests {
     #expect(!model.hidesPrivateContent(in: .inactive))
   }
 
+  @Test func `a plain search link over the deck's Incognito side keeps it hidden and gives Incognito back`() throws {
+    let model = model(on: "regular")
+    model.send(.openDeck)
+    model.isIncognito = true
+    model.receive(url: try #require(URL(string: "ardiarust://search")))
+    #expect(model.shell.search == SearchSession(anchor: nil, incognito: false))
+    #expect(!model.isIncognito)
+    #expect(model.hidesPrivateContent(in: .inactive))
+    model.send(.closeSearch)
+    #expect(model.isIncognito)
+  }
+
   @Test func `a regular Browse for Me stays visible in the app switcher`() {
     let model = model(on: "regular")
     handOverToBrowseForMe(model, incognito: false)

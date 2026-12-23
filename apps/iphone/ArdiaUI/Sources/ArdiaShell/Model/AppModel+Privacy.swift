@@ -6,7 +6,7 @@ extension AppModel {
     if shell.cover == .browseForMe, isIncognito { return true }
     switch shell.surface {
     case .browsing: return selectedTab?.isPrivate == true
-    case .deck: return isIncognito || selectedTab?.isPrivate == true
+    case .deck: return isIncognito || modeBeforeDetour == true || selectedTab?.isPrivate == true
     case .start: return isIncognito
     }
   }
