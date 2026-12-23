@@ -33,6 +33,7 @@ import {
   refusalErrors,
   repositoryUnmetNeeds,
   resolveWorkspaceCrates,
+  uncalledActionErrors,
   unreadSettingErrors,
   validateParity,
 } from "./parity-check.mjs";
@@ -45,6 +46,18 @@ test("repository feature-matrix.json matches desktop settings, commands, mobile 
   assert.ok(counts.commands > 0);
   assert.ok(counts.mobileSettings > 0);
   assert.ok(counts.mobileActions > 0);
+});
+
+test("a phone can't share a command whose core action it only matches on and never calls", () => {
+  const commands = { cleanUpTabs: { iphone: "shared", android: "shared", mobileAction: "RunAutoArchive" } };
+  const called = { iphone: "if case .day = interval { run(.runAutoArchive(interval: day)) }", android: "apply(TabAction.RunAutoArchive(day))" };
+  assert.deepEqual(uncalledActionErrors(commands, called), []);
+  const matched = { iphone: "case .archive(ids: _), .runAutoArchive: true\ncase let .runAutoArchive(interval, inUse): true", android: "is\n TabAction.RunAutoArchive -> true" };
+  assert.deepEqual(uncalledActionErrors(commands, matched), [
+    'Command "cleanUpTabs" is shared on iphone, but no iphone code calls RunAutoArchive',
+    'Command "cleanUpTabs" is shared on android, but no android code calls RunAutoArchive',
+  ]);
+  assert.deepEqual(uncalledActionErrors({ cleanUpTabs: { ...commands.cleanUpTabs, iphone: "tracked:#1", android: "tracked:#1" } }, matched), []);
 });
 
 test("validateParity rejects unregistered desktop settings and commands", () => {

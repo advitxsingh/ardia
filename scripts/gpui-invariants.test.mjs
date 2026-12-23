@@ -5360,6 +5360,11 @@ test("quit hands the theme's folder watcher over instead of waiting for it", () 
   assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
 });
 
+test("a theme that stops being watched while config.json is read hands its settings to nobody (#14341)", () => {
+  const body = functionBody(production(read(`${app}/config_theme.rs`)), "reconcile_held") ?? "";
+  assert.match(body, /\bself\.named\([^;]*\);\s*if self\.stopped\(\) \{\s*return false;\s*\}[\s\S]*\bself\.read_settings\(/, "reconcile_held looks at stopped() again between named() and read_settings()");
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -5893,6 +5898,38 @@ test("the hosted keyboard check rejects each way a window can drop typing or los
   assert.equal(broken("hosted", "[key, main]", "[main, key]").length, 1);
   assert.equal(broken("appHost", "self.wake();", "").length, 1);
   assert.equal(broken("observers", "this.host.window_activation_changed();\n                crate::keybindings", "crate::keybindings", "browser").length, 1);
+});
+
+const powerReadProblems = (files) => [...files].flatMap(([path, text]) => {
+  const source = production(text).split("#[cfg(test)]\n#[test]")[0];
+  if (path === "crates/ardia-app/src/system_state/mod.rs") {
+    const uses = source.match(/\bplatform::read\b/g) ?? [];
+    const queued = source.includes("hub.start_with(platform::start_notifications, platform::read);");
+    const onWorker = /thread_under\("ardia-power-read", counting, move \|\| \{\s*ardia_platform::scheduling::ThreadRole::Utility\.apply\(\);\s*self\.read_power_while_asked\(\);/.test(source)
+      && (source.match(/\bread_power_while_asked\(/g) ?? []).length === 2;
+    const callers = source.match(/\.refresh_with\(/g) ?? [];
+    return uses.length === 1 && queued && onWorker && callers.length === 1 ? [] : [`${path}: only the worker start_with spawns may read the power state`];
+  }
+  const bare = path.startsWith("crates/ardia-app/src/system_state/")
+    ? (path.endsWith("/macos.rs") ? source.replace(/refresh_with\(read\)/g, "") : source).match(/(?<!fn )\bread(?:\(\)|\))/g)
+    : source.match(/\bsystem_state::(?:platform::)?read\b/g);
+  return (bare ?? []).map((use) => `${path}: ${use} can wait for the battery driver on the caller's thread; use system_state::current_for`);
+});
+
+test("only a worker asks the battery driver for the power state", () => {
+  const files = new Map(rust("crates/ardia-app/src").map((path) => [path.replaceAll("\\", "/"), read(path)]));
+  assert.ok(files.has("crates/ardia-app/src/system_state/mod.rs"));
+  assert.deepEqual(powerReadProblems(files), []);
+  const broken = (path, from, to) => {
+    const text = files.get(path);
+    assert.ok(text.includes(from), `${path} has ${from}`);
+    return powerReadProblems(new Map([[path, text.replace(from, to)]]));
+  };
+  assert.equal(broken("crates/ardia-app/src/system_state/mod.rs", "WatchHub::new(read_memory_now())", "WatchHub::new(platform::read())").length, 1);
+  assert.equal(broken("crates/ardia-app/src/system_state/mod.rs", "let notified = register();", "let notified = register();\n            self.refresh_with(&reader);").length, 1);
+  assert.equal(broken("crates/ardia-app/src/system_state/windows.rs", "arm_memory_wait(wait, read_memory_pressure_only())", "arm_memory_wait(wait, read().memory_pressure)").length, 1);
+  assert.equal(broken("crates/ardia-app/src/system_state/windows.rs", "hub.ask_for_power();", "hub.refresh_with(read);").length, 1);
+  assert.equal(broken("crates/ardia-app/src/telemetry_events.rs", "crate::system_state::current_for(false)", "crate::system_state::read()").length, 1);
 });
 
 test("every parking queue the watchdog ages holds an ardia_profile gate for each waiter", () => {
@@ -6590,17 +6627,17 @@ test("X11 pointer icons are read from disk by a worker, never inside mouse handl
   assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
 });
 
-const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+const writesStateUnchecked = /\b(?:\w+_)?store(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
 
 test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
   const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
     .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
     .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
   assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
-  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);", "self.browser_store.replace(next);", "c.browser_store().replace_settled(next);"]) {
     assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
   }
-  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)", "restore.replace(a, b)"]) {
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
 });

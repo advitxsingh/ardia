@@ -160,6 +160,36 @@ export function unreadSettingErrors(settings, unread) {
   });
 }
 
+const PHONE_ACTION_CALLS = {
+  iphone: {
+    folder: "apps/iphone/ArdiaRuntime/Sources",
+    extension: ".swift",
+    call: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`),
+  },
+  android: {
+    folder: "apps/android/app/src/main",
+    extension: ".kt",
+    call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
+  },
+};
+
+export function uncalledActionErrors(commands, sources) {
+  return Object.entries(commands ?? {}).flatMap(([id, entry]) =>
+    Object.entries(PHONE_ACTION_CALLS)
+      .filter(([phone, { call }]) => entry.mobileAction && entry[phone] === "shared" && !call(entry.mobileAction).test(sources[phone]))
+      .map(([phone]) => `Command "${id}" is shared on ${phone}, but no ${phone} code calls ${entry.mobileAction}`),
+  );
+}
+
+function readPhoneSources(repoRoot) {
+  return Object.fromEntries(
+    Object.entries(PHONE_ACTION_CALLS).map(([phone, { folder, extension }]) => {
+      const files = readdirSync(resolve(repoRoot, folder), { recursive: true }).filter((file) => file.endsWith(extension));
+      return [phone, files.map((file) => readFileSync(resolve(repoRoot, folder, file), "utf8")).join("\n")];
+    }),
+  );
+}
+
 export function extractMobileSettings(source) {
   const start = source.indexOf("\nsettings! {");
   if (start === -1) {
@@ -861,6 +891,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
       }),
       ...refusalErrors(matrix.commands, extractCommandRefusals(desktopCommandsSource, availabilitySource)),
       ...unreadSettingErrors(matrix.settings, extractUnreadPhoneSettings(readFileSync(unreadSettingsPath, "utf8"))),
+      ...uncalledActionErrors(matrix.commands, readPhoneSources(repoRoot)),
       ...desktopStubs.errors,
     ],
     counts: {

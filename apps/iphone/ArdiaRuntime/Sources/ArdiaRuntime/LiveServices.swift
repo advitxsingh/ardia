@@ -43,6 +43,7 @@ public final class LiveServices {
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
   private var tabsInUseWatch: Task<Void, Never>?
+  private var archiveIntervalWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -156,6 +157,7 @@ public final class LiveServices {
     watchRecentTabs()
     watchChosenLook()
     watchTabsInUse()
+    watchArchiveInterval()
     web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
@@ -172,7 +174,7 @@ public final class LiveServices {
       clearNeverSaved: {},
       exportTabs: { [weak model] in
         guard let model else { return }
-        Self.share(text: model.tabs.tabs.filter { !$0.isPrivate && $0.hasPage }.map(\.url).joined(separator: "\n"))
+        Self.share(text: Self.exportedTabs(model.tabs.tabs, core: model.core))
       },
       nightShadeChanged: { [weak nightShade] in nightShade?.applyAll() },
       setNotifications: { [weak notifications] kind, on in notifications?.set(kind, on: on) }
@@ -195,6 +197,7 @@ public final class LiveServices {
       if let model, onboarding.needsOnboarding, !model.shell.isOnboarding {
         model.send(.beginOnboarding)
       }
+      if settings.bool(.autoOpenSearch) { model?.openSearchOnLaunch() }
       await sync.start()
       watchUnlistedIcons()
       SyncBackground.schedule()
@@ -235,6 +238,23 @@ public final class LiveServices {
         if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
       }
     }
+  }
+
+  private func watchArchiveInterval() {
+    let settings = settings
+    archiveIntervalWatch = Task { [weak self] in
+      var known = TabArchiveInterval.never
+      for await interval in Observations({ settings.choice(.autoArchiveInterval, as: TabArchiveInterval.self) }) where interval != known {
+        known = interval
+        self?.archiveInactiveTabs()
+      }
+    }
+  }
+
+  private func archiveInactiveTabs() {
+    guard let model, deckSource.archiveInactiveTabs() else { return }
+    web.sync(with: model.tabs)
+    if model.shell.surface == .deck { deck?.deck.refresh() }
   }
 
   private func watchChosenLook() {
@@ -286,6 +306,7 @@ public final class LiveServices {
     case .active:
       clearOnExit.becameActive()
       model?.ingestOutbox()
+      archiveInactiveTabs()
       Task { [notifications] in await notifications.refresh() }
       sync.sceneBecameActive()
       refreshDefaultBrowserStatus()
@@ -398,6 +419,10 @@ public final class LiveServices {
   @concurrent
   nonisolated static func save(_ snapshot: SystemSnapshot) async -> Bool {
     SnapshotStore.shared?.save(snapshot) ?? false
+  }
+
+  static func exportedTabs(_ tabs: [CoreTab], core: any CoreServices) -> String {
+    tabs.filter { !$0.isPrivate && $0.hasPage }.map { core.cleanUrl($0.url) }.joined(separator: "\n")
   }
 
   static func share(text: String) {
