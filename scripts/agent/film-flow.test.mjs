@@ -79,6 +79,7 @@ const EXPECTED_SCENARIOS = [
   "settings-rule-drag",
   "cmd-t-pinned",
   "close-second-window",
+  "restricted-port-race",
 ];
 
 process.env.ARDIA_FILM_PLATFORM = "darwin";
