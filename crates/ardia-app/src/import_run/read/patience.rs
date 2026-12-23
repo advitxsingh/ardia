@@ -170,7 +170,7 @@ impl<'a> Patience<'a> {
         }
     }
 
-    pub(super) fn if_there<T: Send + 'static>(
+    pub(crate) fn if_there<T: Send + 'static>(
         &self,
         part: &Part,
         at: &Path,
