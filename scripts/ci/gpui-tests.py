@@ -134,7 +134,11 @@ MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
 WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ENGINE_PROBES = "ardia-engine/integration/macos::"
-MACOS_PIP_BUILDS = ("macos::pip_auto_reopen::", "macos::pip_document_window::")
+MACOS_ENGINE_PROBE_WEIGHTS = (
+    ("macos::kept_panels::", 1400),
+    ("macos::pip_auto_reopen::", 600),
+    ("macos::pip_document_window::", 500),
+)
 MACOS_ISOLATED_TESTS = (
     MACOS_ENGINE_PROBES,
     "ardia-app/ardia_app/platform::messaging::tests::macos::launch_sync_writes_manifests_synchronously_before_returning_and_hits_warm_stamp",
@@ -142,9 +146,13 @@ MACOS_ISOLATED_TESTS = (
     "ardia-app/integration/dev_hot_tokens::",
     "ardia-app/integration/platform::dev_hot_tokens::",
     "ardia-app/integration/profile_move_decline::",
+    "gpui_apple/gpui_apple/metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome",
     "gpui_macos/gpui_macos/metal_prewarm::tests::first_",
     "gpui_macos/gpui_macos/window::layout_writes::",
 )
+MACOS_APPLE_SINGLETON_WEIGHTS = {
+    "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome": 1000,
+}
 LIBTEST_CHUNK_TESTS = 4
 LIBTEST_MACOS_CHUNK_TESTS = 24
 MACOS_INTEGRATION_CHUNK_TESTS = 8
@@ -178,35 +186,46 @@ MACOS_LIBTEST_WEIGHTS = (
 LIBTEST_RACE_CHUNK_TESTS = 1
 CONTROL_WRITE_ORDERINGS = "race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest"
 WINDOWS_RACE_WEIGHTS = {CONTROL_WRITE_ORDERINGS: 5400}
+WINDOWS_SINGLETON_WEIGHTS = {
+    "plugins::programs::tests::concurrent_readers_always_find_the_launcher_and_both_version_pointers": 720,
+    "platform::backend::notifications::toast::tests::runs_that_never_finish_are_stopped_at_the_deadline_with_their_output": 120,
+}
 LIBTEST_SINGLETON_WEIGHTS = (
     ("stateright_adapters::model::pinned_peers", 2000),
     (CONTROL_WRITE_ORDERINGS, 1420),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1410),
     ("race_lab::cold_init::class3_sync_cold_init", 1320),
-    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1150),
-    ("tests::top_apps_boundary::a_row_swept_across_balanced_", 1050),
+    ("tests::a11y_coverage::old_labels_in_onboarding_checkboxes", 1280),
     ("tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms", 1000),
-    ("tests::top_apps_boundary::a_row_swept_across_", 1000),
     ("store::writer_tests::stateright_store::stateright_store", 960),
     ("tests::peek_glass::command_t_on_a_new_tab_page_", 930),
+    ("tests::viewless_page_focus_walk::a_page_switched_to_gets_the_keyboard_once_nothing_covers_it", 910),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 880),
     ("groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks", 870),
-    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 740),
+    ("tests::top_apps_boundary::a_row_swept_across_balanced_", 860),
+    ("tests::keyboard_owner::no_three_moves_of_the_keyboard_leave_ardia_waiting_for_a_key_the_page_hears", 800),
+    ("tests::top_apps_boundary::a_row_swept_across_", 730),
     ("tests::peek_glass::chip_glass_and_its_shadow_cut_out_", 680),
     ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 650),
+    ("tests::command_bar_soak::new_tab_opens_the_bar_after_every_three_things_that_can_happen", 630),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip", 630),
+    ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 600),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_settles_from_below", 580),
     ("tests::top_apps_scale::top_apps_keep_their_columns_on_1x_and_3x_displays", 540),
+    ("tests::a11y_coverage::old_labels_in_onboarding_choices", 530),
     ("gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation", 520),
     ("adopt::tests::backup_manifest_scan_and_partial_limits_are_enforced", 500),
     ("store::a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost", 500),
+    ("tests::a11y_coverage::old_labels_in_live_folders", 490),
     ("tests::peek_glass::pinned_tiles_on_the_hover_sidebar_", 480),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_", 480),
     ("tests::top_app_popout::background_tile_in_top_strip", 460),
     ("tests::top_apps_scale::top_apps_keep_their_columns_at_every_fractional_scale", 450),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar", 440),
+    ("tests::command_bar_soak::new_tab_still_opens_the_bar_after_hours_of_use", 430),
     ("tests::profile_swipe_backdrop::raster_top_strip_light_colour", 410),
     ("stateright_sync", 410),
     ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 410),
-    ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 400),
     ("tests::motion_check::folds_keep_drawing_when_only_their_own_frame_requests_drive_them", 390),
     ("shutdown_exit::a_", 350),
     ("shutdown_exit::stalled_sync_", 350),
@@ -254,6 +273,12 @@ LIBTEST_SINGLETON_WEIGHTS = (
     ("extension_package::tests::missing_manifest_and_bad_locales_", 20),
     ("model_check::group_edits::nesting", 20),
 )
+LINUX_HARNESS_WEIGHTS = {
+    ("gpui_platform", "attached_linux"): 650,
+    ("ardia-app", "refusal_dialog_attached"): 650,
+    ("ardia-app-host", "fake_engine"): 650,
+    ("ardia-ui", "shots"): 1950,
+}
 WINDOWS_HARNESS_WEIGHTS = {
     ("gpui_platform", "attached_windows"): 720,
     ("ardia-app", "refusal_dialog_attached"): 120,
@@ -297,7 +322,8 @@ MACOS_ONLY_TEST_CRATES = frozenset({"gpui_macos", "gpui_apple", "ardia-webkit", 
 WINDOWS_ONLY_TEST_CRATES = frozenset({"gpui_windows", "ardia-platform"})
 LINUX_TESTS_MANIFEST = "manifest.json"
 LINUX_TESTS_ARCHIVE = "linux-tests.tar.zst"
-LINUX_ZSTD_WINDOW = "--long=30"
+LINUX_ZSTD_WINDOW = "--long=27"
+STICKY_PRUNE_CUTOFF_SECONDS = 43200
 WINDOWS_TESTS_MANIFEST = "manifest.json"
 WINDOWS_TESTS_ARCHIVE = "tests.tar.zst"
 ELF_MAGIC = b"\x7fELF"
@@ -826,7 +852,7 @@ def prune_sticky(root, *, budget=20 * 2**30, package_messages=()):
             prune_package_profiles(active, trees, linux=True)
             protected.update(trees)
     package_bases = {profile.parent for profile in protected}
-    cutoff = time.time() - 86400
+    cutoff = time.time() - STICKY_PRUNE_CUTOFF_SECONDS
     profiles = []
     for target in (root / "target", root / "target-zigbuild", root / "core-rs-target"):
         if not target.is_dir() or target.is_symlink():
@@ -1521,7 +1547,7 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     label = f"harness {selector or exe.name}"
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
-        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24", *command]
+        command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24 -noreset", *command]
     if not capture_output:
         print("+", *command, flush=True)
     returncode, output = run_logged(
@@ -1960,6 +1986,13 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             ("host_window::conformance", "native_bridge_conforms_for_absent_windows_and_current_capabilities"),
             ("popup_host::conformance", "native_host_matches_the_current_desktop"),
         })
+    if platform == "windows" and package == "ardia-app":
+        src_tests.update({
+            ("hosted_desktop::tests", "nothing_starts_after_a_quit_that_ran_out_of_time_to_save"),
+            ("hosted_desktop::tests", "what_starts_after_a_quit_starts_once_the_session_is_saved"),
+            ("windows_updates::at_quit::tests", "an_installer_start_that_never_answers_ends_the_wait_and_forbids_a_second_try"),
+            ("windows_updates::at_quit::tests", "an_installer_start_is_tried_a_second_way_only_after_a_real_refusal"),
+        })
     targets = {package.replace("-", "_"): (src_prefixes, src_tests)}
     tests_dir = crate_dir / "tests"
     if tests_dir.exists():
@@ -2367,7 +2400,12 @@ def macos_libtest_jobs(standard, packages, *, focused=False, selectors=None, can
     )
     for job in jobs:
         if job.identity(job.names[0]).startswith(MACOS_ENGINE_PROBES):
-            job.weight = 1200 if job.names[0].startswith(MACOS_PIP_BUILDS) else 55
+            job.weight = next(
+                (weight for prefix, weight in MACOS_ENGINE_PROBE_WEIGHTS if job.names[0].startswith(prefix)),
+                55,
+            )
+        elif job.package == "gpui_apple" and job.target == "gpui_apple" and len(job.names) == 1:
+            job.weight = MACOS_APPLE_SINGLETON_WEIGHTS.get(job.names[0], job.weight)
         elif job.package == "ardia-app":
             if job.target == "ardia_app" and len(job.names) == 1:
                 job.weight = MACOS_APP_SINGLETON_WEIGHTS.get(job.names[0], job.weight)
@@ -2466,14 +2504,20 @@ def windows_libtest_jobs(standard, packages, *, focused=False, portable_packages
         expected |= {f"{pkg}/{target}/{name}" for name in names}
         race = [name for name in names if pkg == "ardia-app" and "lib" in kinds and name.startswith(WINDOWS_RACE_LAB_PREFIX)]
         racing = set(race)
-        singletons = [name for name in names if name not in racing and is_singleton_libtest(name)]
+        singletons = [
+            name for name in names
+            if name not in racing and (is_singleton_libtest(name) or name in WINDOWS_SINGLETON_WEIGHTS)
+        ]
         isolated = racing | set(singletons)
         rest = [name for name in names if name not in isolated]
         jobs += [
             LibtestJob(pkg, target, exe, manifest_dir, chunk, race=True, weight=WINDOWS_RACE_WEIGHTS.get(chunk[0]))
             for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
         ]
-        jobs += [LibtestJob(pkg, target, exe, manifest_dir, [name]) for name in singletons]
+        jobs += [
+            LibtestJob(pkg, target, exe, manifest_dir, [name], weight=WINDOWS_SINGLETON_WEIGHTS.get(name))
+            for name in singletons
+        ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
     if not expected and (not focused or "gpui_windows" in allowed):
         raise ValueError(
@@ -2650,6 +2694,40 @@ def linux_tests_manifest(packages, harnesses, executables, standard, doctests, r
     }
 
 
+def package_integration_tests(package, root=REPO):
+    crate_dir = package_dir(package, root)
+    manifest_path = crate_dir / "Cargo.toml"
+    manifest = parse_manifest(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+    entries = manifest.get("test", [])
+    custom = {entry["name"] for entry in entries if entry.get("harness") is False and "name" in entry}
+    disabled = {entry["name"] for entry in entries if entry.get("test") is False and "name" in entry}
+    tests = {
+        entry["name"]
+        for entry in entries
+        if "name" in entry and entry["name"] not in custom and entry["name"] not in disabled
+    }
+    if manifest.get("package", {}).get("autotests", True) is not False:
+        tests_dir = crate_dir / "tests"
+        if tests_dir.is_dir():
+            for entry in tests_dir.iterdir():
+                if entry.is_dir() and (entry / "main.rs").exists():
+                    name = entry.name
+                elif entry.is_file() and entry.suffix == ".rs":
+                    name = entry.stem
+                else:
+                    continue
+                if name not in custom and name not in disabled:
+                    tests.add(name)
+    return tests
+
+
+def linux_target_flags(packages, harnesses, root=REPO):
+    tests = {target for _, target in harnesses}
+    for pkg in packages:
+        tests.update(package_integration_tests(pkg, root=root))
+    return ["--lib", "--bins", *(arg for name in sorted(tests) for arg in ("--test", name))]
+
+
 def linux_build_harnesses(packages, harnesses, unify_packages):
     if not unify_packages:
         return harnesses
@@ -2694,6 +2772,7 @@ def build_linux_tests(
             runtime=runtime,
             runtime_packages=allowed if unify_packages else None,
             active_artifacts=active,
+            target_flags=linux_target_flags(packages, harnesses, root=root),
             on_executable=linked,
         )
         custom = {(pkg, target) for pkg in allowed for target in manifest_custom_harnesses(pkg, root=root)}
@@ -2750,6 +2829,15 @@ def load_linux_tests(directory, packages, harnesses, root=REPO):
     return executables, standard, (manifest["doctests"], manifest["ignored_doctests"])
 
 
+def linux_shard_initial_loads(harnesses, count):
+    if count <= 1:
+        return [0]
+    loads = [0] * count
+    if harnesses:
+        loads[-1] = max(LINUX_HARNESS_WEIGHTS[pair] for pair in harnesses)
+    return loads
+
+
 def run_linux(
     packages,
     output,
@@ -2768,7 +2856,8 @@ def run_linux(
     if archive is not None:
         executables, standard, counted = load_linux_tests(archive, packages, harnesses)
         every_job, every_test, ignored = linux_libtest_jobs(standard, packages)
-        jobs = shard_libtest_jobs(every_job, index, count)
+        initial_loads = linux_shard_initial_loads(harnesses, count)
+        jobs = shard_libtest_jobs(every_job, index, count, initial_loads=initial_loads)
         expected = {job.identity(name) for job in jobs for name in job.names}
         listed = every_test
         workers = os.cpu_count() or 4
@@ -2963,9 +3052,7 @@ def pack_windows_tests(files, archive, root=REPO):
 
 
 def pack_linux_tests(files, archive, root=REPO, *, stage=None):
-    return pack_test_archive(
-        files, archive, root, ["-6", LINUX_ZSTD_WINDOW, "--zstd=ldmMinMatch=32"], stage=stage,
-    )
+    return pack_test_archive(files, archive, root, ["-1", LINUX_ZSTD_WINDOW], stage=stage)
 
 
 def unpack_test_archive(archive, root=REPO, *, window="--long=27"):
@@ -3105,10 +3192,28 @@ def focused_selectors(packages, platform, native, *, root=REPO):
     }
 
 
+def windows_selectors(packages, portable_packages=(), *, root=REPO):
+    path = os.environ.get("GPUI_WINDOWS_SELECTORS")
+    if root == REPO and path and Path(path).is_file():
+        revision, saved_portable, selectors = json.loads(Path(path).read_text())
+        if (
+            revision == os.environ.get("GITHUB_SHA")
+            and set(saved_portable) == set(portable_packages)
+            and set(selectors) == set(packages)
+        ):
+            print("Reusing Windows test discovery from cache restore", flush=True)
+            return {
+                pkg: None if targets is None else {
+                    target: (set(prefixes), set(map(tuple, tests))) for target, (prefixes, tests) in targets.items()
+                } for pkg, targets in selectors.items()
+            }
+    return focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable_packages), root=root)
+
+
 def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), portable_packages=(), root=REPO, **options):
     workspace = workspace_packages()
     manifest_names = workspace_manifest_names(workspace)
-    selectors = focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable_packages), root=root)
+    selectors = windows_selectors(packages, portable_packages, root=root)
     standard = []
     executables = {}
     allowed = set(packages)
@@ -3179,28 +3284,28 @@ def build_windows_tests(
     focused, doc_packages = windows_test_scope(packages, run_harnesses, portable_packages, root)
     harnesses = windows_harnesses(run_harnesses, packages)
     allowed = set(packages)
-    extra_packages = set(unify_packages or ()) - allowed
+    unify = set(unify_packages or ())
     allowed_harnesses = set(harnesses)
     runtime_pkgs = allowed | {pkg for pkg, _ in harnesses}
     runtime = set()
     active = set() if prune_stale else None
     options = dict(
         runtime=runtime,
-        runtime_packages=runtime_pkgs if extra_packages else None,
+        runtime_packages=runtime_pkgs if unify else None,
         active_artifacts=active,
     )
     if focused:
         executables, standard, pkg_flags = build_focused_windows_tests(
-            packages, harnesses, unify_packages=extra_packages, portable_packages=portable_packages, root=root, **options,
+            packages, harnesses, unify_packages=unify, portable_packages=portable_packages, root=root, **options,
         )
     else:
-        executables, standard, pkg_flags = build_scoped_tests(packages, harnesses, extra_packages, **options)
+        executables, standard, pkg_flags = build_scoped_tests(packages, harnesses, unify, **options)
     custom = {(pkg, target) for pkg in runtime_pkgs for target in manifest_custom_harnesses(pkg, root=root)}
     dead_harnesses = {
         exe for pair, (exe, _) in executables.items()
         if pair in custom and pair not in allowed_harnesses
     }
-    if extra_packages:
+    if unify:
         executables = {pair: val for pair, val in executables.items() if pair in allowed_harnesses or pair[0] in allowed}
         standard = [entry for entry in standard if entry[0] in allowed or (entry[0], entry[1]) in allowed_harnesses]
     executables = {pair: val for pair, val in executables.items() if pair not in custom or pair in allowed_harnesses}
@@ -3566,8 +3671,13 @@ class MacosTests:
 
     def release_deferred(self):
         pending, self.deferred = self.deferred, None
+        queued = []
         for task, *args in pending:
-            task(*args)
+            if task == self.enqueue:
+                queued.extend(args[0])
+            else:
+                task(*args)
+        self.enqueue(queued)
 
     def enqueue(self, jobs):
         if jobs:
@@ -3932,6 +4042,11 @@ def main():
     selectors_cmd.add_argument("output", type=Path)
     selectors_cmd.add_argument("--crates", required=True)
 
+    win_selectors_cmd = subparsers.add_parser("windows-selectors")
+    win_selectors_cmd.add_argument("output", type=Path)
+    win_selectors_cmd.add_argument("--crates", required=True)
+    win_selectors_cmd.add_argument("--portable-crates", default="")
+
     macos_cmd = subparsers.add_parser("macos")
     macos_cmd.add_argument("report", type=Path)
     macos_cmd.add_argument("--crates", required=True)
@@ -4017,6 +4132,13 @@ def dispatch(args):
         selectors = focused_selectors(packages, "macos", MACOS_ONLY_TEST_CRATES)
         temp = args.output.with_suffix(".part")
         temp.write_text(json.dumps([os.environ["GITHUB_SHA"], selectors], default=sorted))
+        temp.replace(args.output)
+    elif args.command == "windows-selectors":
+        packages = [c for c in args.crates.split(",") if c]
+        portable = [c for c in args.portable_crates.split(",") if c]
+        selectors = focused_selectors(packages, "windows", WINDOWS_ONLY_TEST_CRATES | set(portable))
+        temp = args.output.with_suffix(".part")
+        temp.write_text(json.dumps([os.environ["GITHUB_SHA"], sorted(portable), selectors], default=sorted))
         temp.replace(args.output)
     elif args.command == "macos":
         run_macos(

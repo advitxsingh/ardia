@@ -42,6 +42,7 @@ mod extension_requests;
 #[cfg(not(windows))]
 mod hidden_windows;
 mod host_info;
+mod host_questions;
 #[path = "desktop_ops.rs"]
 mod ops;
 mod page_chrome;
@@ -62,6 +63,7 @@ pub type Sink = Arc<dyn Fn(&str, HostPayload<'_>) + Send + Sync>;
 pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_DEVTOOLS_EVENT_BYTES: usize = 16 * 1024 * 1024 + 64 * 1024;
 pub const MAX_PROMPT_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_OFFER_EVENT_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -92,13 +94,16 @@ fn length_within(text: *const c_char, limit: usize) -> Option<usize> {
     (0..=limit).find(|&at| unsafe { *bytes.add(at) } == 0)
 }
 
+fn limit_for(topic: &str) -> usize {
+    match topic {
+        "tab.opened" => MAX_OFFER_EVENT_BYTES,
+        "engine" | "cliDevTools" => MAX_DEVTOOLS_EVENT_BYTES,
+        _ => MAX_HOST_EVENT_BYTES,
+    }
+}
+
 fn admits(topic: &str, json: &[u8]) -> bool {
-    let limit = if topic == "tab.opened" {
-        MAX_OFFER_EVENT_BYTES
-    } else {
-        MAX_HOST_EVENT_BYTES
-    };
-    json.len() <= limit
+    json.len() <= limit_for(topic)
 }
 
 pub trait DesktopTransport: Send + Sync + 'static {
@@ -258,13 +263,10 @@ unsafe extern "C" fn desktop_event(
         if json.is_null() {
             return sink(&topic, HostPayload::Json("{}"));
         }
-        let Some(length) = length_within(json, MAX_HOST_EVENT_BYTES) else {
+        let Some(length) = length_within(json, limit_for(&topic)) else {
             return sink(&topic, HostPayload::TooLarge);
         };
         let bytes = unsafe { std::slice::from_raw_parts(json.cast::<u8>(), length) };
-        if !admits(&topic, bytes) {
-            return sink(&topic, HostPayload::TooLarge);
-        }
         sink(&topic, HostPayload::Json(&String::from_utf8_lossy(bytes)));
     }));
 }
@@ -1063,50 +1065,16 @@ impl DesktopShared {
         }
     }
 
-    fn answer(&self, question: &Value) -> Option<Value> {
-        let Value::Object(question) = question else {
-            return None;
-        };
-        if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
-            return None;
-        }
-        let mut question = question.clone();
-        {
-            let state = self.state.try_lock()?;
-            let tab = match question.remove("tab") {
-                None | Some(Value::Null) => None,
-                Some(key) => Some(*state.keys.get(key.as_str()?)?),
-            };
-            let window = match question.remove("window") {
-                None | Some(Value::Null) => None,
-                Some(handle) => {
-                    let native = handle.as_str()?.parse::<u64>().ok()?;
-                    let (id, _) = state
-                        .windows
-                        .iter()
-                        .find(|(_, window)| window.native == native)?;
-                    Some(*id)
-                }
-            };
-            if let Some(tab) = tab {
-                question.insert("tab".into(), json!(tab.get()));
-            }
-            if let Some(window) = window {
-                question.insert("window".into(), json!(window.get()));
-            }
-        }
-        let policy = self.policy.read().clone();
-        crate::policy::answer(
-            &*policy,
-            &|| self.bus.has_subscribers(),
-            &Value::Object(question),
-        )
-    }
-
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {
         let json = match payload {
             HostPayload::Json(json) if admits(topic, json.as_bytes()) => json,
-            _ => return self.reject("an event over its wire size limit"),
+            _ => {
+                self.reject("an event over its wire size limit");
+                if matches!(topic, "engine" | "cliDevTools") {
+                    self.bus.record_loss(1, false);
+                }
+                return;
+            }
         };
         match topic {
             "tab" => self.deliver_tab(json),
@@ -1118,15 +1086,21 @@ impl DesktopShared {
             "bridge" => self.deliver_bridge(json),
             "relaunch" => self.deliver_relaunch(json),
             "engine" => {
-                let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
-                let inner = payload
+                let mut envelope: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+                let inner = envelope
                     .get("topic")
                     .and_then(Value::as_str)
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .to_owned();
+                if inner != "cliDevTools" && json.len() > MAX_HOST_EVENT_BYTES {
+                    return self.reject("an event over its wire size limit");
+                }
                 if !inner.is_empty() {
-                    let body = payload.get("payload").cloned().unwrap_or_else(|| json!({}));
-                    self.bus
-                        .publish(abi::decode_service_event(inner, &body.to_string()));
+                    let body = envelope
+                        .get_mut("payload")
+                        .map(Value::take)
+                        .unwrap_or_else(|| json!({}));
+                    self.bus.publish(abi::decode_service_value(&inner, body));
                 }
             }
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
@@ -3436,6 +3410,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.detach_app_window_now(window)
     }
 
+    fn app_window_closed(&self, native: u64) {
+        self.app_window_closed_now(native)
+    }
+
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
         let prepared = self
             .on_owner()
@@ -3767,6 +3745,59 @@ mod tests {
             .unwrap();
         let profile = engine.default_profile().unwrap();
         (engine, host, window, profile)
+    }
+
+    struct FrontWindow(Option<u64>);
+
+    impl HostPolicy for FrontWindow {
+        fn dialog_parent(&self) -> Option<u64> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn an_engine_dialog_belongs_to_the_front_window_and_opens_alone_when_none_is_known() {
+        let (engine, _host, _window, _profile) = desktop();
+        let ask = |question: Value| engine.shared.answer(&question);
+        let front = || ask(json!({ "question": "dialogParent" }));
+        assert_eq!(front(), None);
+        engine.set_policy(Arc::new(FrontWindow(None)));
+        assert_eq!(front(), None);
+        engine.set_policy(Arc::new(FrontWindow(Some(0x7000))));
+        assert_eq!(
+            front(),
+            Some(json!({ "window": "28672", "toplevel": null }))
+        );
+        assert_eq!(
+            ask(json!({ "question": "dialogParent", "window": "42" })),
+            Some(json!({ "window": "42", "toplevel": null })),
+            "asking again after a wrong password keeps the window that asked first"
+        );
+        for broken in [json!("x"), json!(42), Value::Null] {
+            assert_eq!(
+                ask(json!({ "question": "dialogParent", "window": broken })),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn the_engine_hears_that_a_window_without_pages_closed_and_a_page_window_detaches_once() {
+        let (engine, host, _window, _profile) = desktop();
+        engine.app_window_closed(0x7000);
+        assert!(
+            host.detached.lock().is_empty(),
+            "only Linux asks from app windows"
+        );
+        *host.linux.lock() = true;
+        let pages = engine
+            .attach_app_window(NativeWindowHandle(0x6000 as *mut c_void), None)
+            .unwrap();
+        engine.app_window_closed(0x6000);
+        assert!(host.detached.lock().is_empty());
+        engine.detach_app_window(pages);
+        engine.app_window_closed(0x7000);
+        assert_eq!(*host.detached.lock(), vec![0x6000, 0x7000]);
     }
 
     fn send(host: &FakeHost, topic: &str, payload: Value) {
@@ -7093,6 +7124,71 @@ mod tests {
         assert_eq!(length_within(bounded.as_ptr().cast(), 15), None);
     }
 
+    fn engine_with_table_sink() -> DesktopEngine<ApiTransport> {
+        let good = table(
+            ARDIA_ENGINE_API_VERSION,
+            std::mem::size_of::<ArdiaEngineApi>() as u32,
+            Some(table_host),
+        );
+        let transport = unsafe { ApiTransport::new(good, EngineBackend::Linux) }.unwrap();
+        DesktopEngine::new(transport).unwrap()
+    }
+
+    #[test]
+    fn large_devtools_events_arrive_intact_wrapped_and_direct() {
+        let payload = json!({
+            "session": 7,
+            "method": "Tracing.dataCollected",
+            "params": { "blob": "x".repeat(5 * 1024 * 1024) }
+        });
+        let direct = payload.to_string();
+        let wrapped = format!(r#"{{"topic":"cliDevTools","payload":{direct}}}"#);
+        let _attached = ATTACHING.lock();
+        let engine = engine_with_table_sink();
+        let events = engine.subscribe();
+        for (topic, wire) in [("engine", wrapped), ("cliDevTools", direct)] {
+            table_emit(topic, &wire, None);
+            assert!(matches!(
+                events.drain().as_slice(),
+                [EngineEvent::Service(service)]
+                    if service.topic_kind() == ServiceTopic::CliDevTools && service.payload == payload
+            ));
+        }
+        assert_eq!(engine.rejected_host_input(), 0);
+    }
+
+    #[test]
+    fn other_engine_services_keep_the_host_event_limit() {
+        let wrapped = json!({
+            "topic": "history.changed",
+            "payload": { "blob": "x".repeat(5 * 1024 * 1024) }
+        });
+        let _attached = ATTACHING.lock();
+        let engine = engine_with_table_sink();
+        let events = engine.subscribe();
+        table_emit("engine", &wrapped.to_string(), None);
+        assert_eq!(engine.rejected_host_input(), 1);
+        assert!(events.drain().is_empty());
+    }
+
+    #[test]
+    fn oversized_devtools_events_report_transport_loss() {
+        let oversized = "x".repeat(MAX_DEVTOOLS_EVENT_BYTES + 1);
+        let _attached = ATTACHING.lock();
+        let engine = engine_with_table_sink();
+        let events = engine.subscribe();
+        let loss = EngineEvent::EventsDropped {
+            count: 1,
+            resync: false,
+        };
+        table_emit("engine", &oversized, None);
+        assert_eq!(engine.rejected_host_input(), 1);
+        assert_eq!(events.drain(), std::slice::from_ref(&loss));
+        engine.deliver("cliDevTools", &oversized);
+        assert_eq!(engine.rejected_host_input(), 2);
+        assert_eq!(events.drain(), [loss]);
+    }
+
     #[test]
     fn oversized_prompts_and_offers_from_the_engine_are_dropped() {
         let prompt = format!(
@@ -7100,13 +7196,7 @@ mod tests {
             "x".repeat(MAX_PROMPT_EVENT_BYTES)
         );
         let _attached = ATTACHING.lock();
-        let good = table(
-            ARDIA_ENGINE_API_VERSION,
-            std::mem::size_of::<ArdiaEngineApi>() as u32,
-            Some(table_host),
-        );
-        let transport = unsafe { ApiTransport::new(good, EngineBackend::Linux) }.unwrap();
-        let engine = DesktopEngine::new(transport).unwrap();
+        let engine = engine_with_table_sink();
         let events = engine.subscribe();
         table_emit("bridge", &prompt, None);
         table_emit(

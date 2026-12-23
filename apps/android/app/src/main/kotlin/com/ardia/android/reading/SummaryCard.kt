@@ -52,7 +52,7 @@ fun shareText(context: Context, text: String, subject: String?) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
-        if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+        if (!subject.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(subject))
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

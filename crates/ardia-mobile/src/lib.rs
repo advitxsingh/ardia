@@ -38,8 +38,10 @@ mod features;
 mod flight;
 mod groups;
 mod library;
+mod listed_icons;
 mod logging;
 mod omnibox;
+mod ranked_tabs;
 mod remote;
 mod remote_suggestions;
 mod site_searches;
@@ -161,6 +163,12 @@ pub fn clean_title(title: String) -> String {
 }
 
 #[uniffi::export]
+#[must_use]
+pub fn clean_url(url: String) -> String {
+    ardia_omnibox::url::clean_url(&url)
+}
+
+#[uniffi::export]
 pub fn outbox_enqueue(
     app_group_dir: String,
     action: OutboxAction,
@@ -207,5 +215,7 @@ mod delivery_tests;
 mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod main_thread_tests;
 #[cfg(test)]
 mod tests;

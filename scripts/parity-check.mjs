@@ -38,6 +38,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
+  "phones-pause-a-closed-picture-in-picture",
 ]);
 
 export const NOT_APPLICABLE_REASONS = new Map([
@@ -48,6 +49,7 @@ export const NOT_APPLICABLE_REASONS = new Map([
   ["liquid-glass-is-an-apple-material", ["windows", "linux"]],
   ["macos-draws-its-own-window-buttons", ["macos"]],
   ["metalfx-is-an-apple-framework", ["windows", "linux"]],
+  ["no-share-dialog-every-linux-desktop-supports", ["linux"]],
   ["webkit-engine-is-macos-only", ["windows", "linux"]],
 ]);
 
@@ -91,6 +93,8 @@ export function extractDesktopCommands(source) {
   return ids;
 }
 
+const REFUSED_ON = { MacOnly: ["windows", "linux"], NotOnLinux: ["linux"], Nowhere: DESKTOP_OSES };
+
 export function extractCommandRefusals(commandsSource, availabilitySource) {
   const enumBlock = commandsSource.match(/string_enum!\(Command\s*\{([\s\S]*?)\}\s*default/);
   const table = availabilitySource.match(/const fn of\(command: Command\) -> Self \{\s*use Command::\*;\s*match command \{([\s\S]*?)\n {8}\}/);
@@ -100,7 +104,7 @@ export function extractCommandRefusals(commandsSource, availabilitySource) {
   }
   const ids = new Map([...enumBlock[1].matchAll(/^\s*(\w+)\s*=\s*"([^"]+)"/gm)].map(([, name, id]) => [name, id]));
   const arm =
-    /\s*([A-Z]\w*(?:\s*\|\s*[A-Z]\w*)*)(\s+if\s+VIDEO_TOUR_URL\.is_none\(\))?\s*=>\s*(?:\{\s*)?Self::(MacOnly|Nowhere)\(\s*"(?:[^"\\]|\\.)*",?\s*\)\s*\}?,?/y;
+    /\s*([A-Z]\w*(?:\s*\|\s*[A-Z]\w*)*)(\s+if\s+VIDEO_TOUR_URL\.is_none\(\))?\s*=>\s*(?:\{\s*)?Self::(MacOnly|NotOnLinux|Nowhere)\(\s*"(?:[^"\\]|\\.)*",?\s*\)\s*\}?,?/y;
   const refusals = new Map();
   let at = 0;
   for (let match = arm.exec(table[1]); match; match = arm.exec(table[1])) {
@@ -112,7 +116,7 @@ export function extractCommandRefusals(commandsSource, availabilitySource) {
       if (!ids.has(name)) {
         throw new Error(`Availability::of names ${name}, which isn't a Command`);
       }
-      refusals.set(ids.get(name), match[3] === "MacOnly" ? ["windows", "linux"] : DESKTOP_OSES);
+      refusals.set(ids.get(name), REFUSED_ON[match[3]]);
     }
   }
   if (!/^\s*_ => Self::Everywhere,\s*$/.test(table[1].slice(at))) {
@@ -136,6 +140,24 @@ export function refusalErrors(commands, refusals) {
     }
   }
   return errors;
+}
+
+export function extractUnreadPhoneSettings(testSource) {
+  const list = testSource.match(/static let unreadSettings: Set<SettingsKey> = \[([^\]]*)\]/);
+  if (!list) {
+    throw new Error("Could not find unreadSettings in SettingsItemTests.swift");
+  }
+  return [...list[1].matchAll(/\.(\w+)/g)].map(([, name]) => name);
+}
+
+export function unreadSettingErrors(settings, unread) {
+  return Object.entries(settings).flatMap(([key, entry]) => {
+    const name = String(entry.mobileKey ?? "").split(".").at(-1);
+    const claimed = entry.iphone === "implemented" || entry.iphone === "shared";
+    return claimed && unread.includes(name)
+      ? [`Setting "${key}" claims "${entry.iphone}" on iphone, but the app never reads ${entry.mobileKey} (unreadSettings in SettingsItemTests.swift); set iphone to tracked:#N`]
+      : [];
+  });
 }
 
 export function extractMobileSettings(source) {
@@ -809,6 +831,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
   const desktopSettingsPath = resolve(repoRoot, "crates/ardia-state/src/settings.rs");
   const desktopCommandsPath = resolve(repoRoot, "crates/ardia-state/src/commands.rs");
   const mobileSettingsPath = resolve(repoRoot, "crates/ardia-browsing-core/src/settings/mod.rs");
+  const unreadSettingsPath = resolve(repoRoot, "apps/iphone/ArdiaUI/Tests/ArdiaSettingsTests/SettingsItemTests.swift");
   const mobileStoreLibPath = resolve(repoRoot, "crates/ardia-mobile-store/src/lib.rs");
 
   const matrix = readMatrix(repoRoot);
@@ -837,6 +860,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
         enforceTightRatchet: true,
       }),
       ...refusalErrors(matrix.commands, extractCommandRefusals(desktopCommandsSource, availabilitySource)),
+      ...unreadSettingErrors(matrix.settings, extractUnreadPhoneSettings(readFileSync(unreadSettingsPath, "utf8"))),
       ...desktopStubs.errors,
     ],
     counts: {

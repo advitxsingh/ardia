@@ -26,6 +26,7 @@ class WebViewPageTitleTest {
         val context: Context = RuntimeEnvironment.getApplication()
         val article = "https://e.example/article"
         val untitled = "https://e.example/untitled"
+        val down = "https://down.example/"
         val page = WebViewPage("tab-1", false, DevelopmentWebViewEngine(context), PageSetup.fresh(article, VisitKind.Typed), null)
         val web = TitledWebView(context)
         WebViewPage::class.java.getDeclaredField("webView").apply { isAccessible = true }.set(page, web)
@@ -34,10 +35,10 @@ class WebViewPageTitleTest {
             run()
             seen += name to page.state.value.title
         }
-        fun commit(url: String, title: String) {
+        fun commit(url: String, title: String, isReload: Boolean = false) {
             web.shownUrl = url
             web.shownTitle = title
-            page.historyUpdated(web, url, false)
+            page.historyUpdated(web, url, isReload)
         }
         try {
             page.pageStarted(web, article)
@@ -49,14 +50,32 @@ class WebViewPageTitleTest {
             step("next page starts") { page.pageStarted(web, untitled) }
             step("next page is stopped") { page.stop() }
             assertEquals("$article/2", page.state.value.url)
+            step("title changes while the next page is loading") {
+                web.shownUrl = untitled
+                page.titleReceived(web, "Article (1)")
+            }
+            step("that load is stopped") { page.stop() }
             page.pageStarted(web, untitled)
             step("untitled page finishes") {
                 commit(untitled, untitled)
                 page.titleReceived(web, untitled)
                 page.pageFinished(web, untitled)
             }
-            step("load fails") { page.failed(web, "https://down.example/", NetworkFailure.HostNotFound) }
-            step("error page starts") { page.pageStarted(web, "https://down.example/") }
+            step("back to a page that was reloaded earlier") {
+                page.pageStarted(web, article)
+                commit(article, "Article", isReload = true)
+            }
+            step("load fails") { page.failed(web, down, NetworkFailure.HostNotFound) }
+            step("error page shows") {
+                page.pageStarted(web, down)
+                commit(down, "Webpage not available")
+            }
+            step("untitled page loads when tried again") {
+                page.startRendererNavigation(web, down, isRedirect = false, hasGesture = false)
+                page.pageStarted(web, down)
+                commit(down, "Webpage not available", isReload = true)
+                page.titleReceived(web, down)
+            }
         } finally {
             page.discard()
         }
@@ -67,9 +86,13 @@ class WebViewPageTitleTest {
             "page moves itself to another address" to "Article",
             "next page starts" to "",
             "next page is stopped" to "Article",
+            "title changes while the next page is loading" to "Article (1)",
+            "that load is stopped" to "Article (1)",
             "untitled page finishes" to "",
+            "back to a page that was reloaded earlier" to "Article",
             "load fails" to "down.example",
-            "error page starts" to "down.example",
+            "error page shows" to "down.example",
+            "untitled page loads when tried again" to "",
         )
         assertEquals(expected.joinToString("\n"), seen.joinToString("\n"))
     }
