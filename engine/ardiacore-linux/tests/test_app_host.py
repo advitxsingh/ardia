@@ -993,7 +993,7 @@ struct LinuxPageChannelHooks {
   base::RepeatingCallback<bool()> peeks_other_sites;
   base::RepeatingCallback<void(base::DictValue)> swipe;
 };
-struct LinuxPageDropTrack { void Remove() {} };
+struct LinuxPageDropTrack { void Remove() {} void Detach() {} };
 struct LinuxNewTabLinks { void Note(const std::string&, double) {} };
 LinuxPageOptions& Options() { static base::NoDestructor<LinuxPageOptions> o; return *o; }
 LinuxLinkGestureGate& Gate() { static LinuxLinkGestureGate g; return g; }

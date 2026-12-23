@@ -144,7 +144,7 @@
       "core": "platform-native",
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "tracked:#7265",
+      "linux": "implemented",
       "iphone": "implemented",
       "android": "implemented"
     },
@@ -729,7 +729,7 @@
     "littleArdiaOpensNewTabLinks": {
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "tracked:#7265",
+      "linux": "tracked:#15572",
       "iphone": "desktop-only:desktop-little-ardia",
       "android": "desktop-only:desktop-little-ardia"
     },
@@ -858,7 +858,7 @@
     "newTabLinksOpenIn": {
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "tracked:#7265",
+      "linux": "tracked:#15572",
       "iphone": "desktop-only:desktop-session-and-resource-policy",
       "android": "desktop-only:desktop-session-and-resource-policy"
     },
@@ -974,7 +974,7 @@
     "peekLinksToOtherSites": {
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "tracked:#7265",
+      "linux": "tracked:#15572",
       "iphone": "implemented",
       "android": "implemented",
       "mobileBasis": "built-in-link-peek"
@@ -982,7 +982,7 @@
     "peekModifier": {
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "tracked:#7265",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
       "android": "desktop-only:desktop-pointer-and-keyboard-ux"
     },
@@ -1314,7 +1314,7 @@
     "splitLinkModifier": {
       "macos": "implemented",
       "windows": "implemented",
-      "linux": "tracked:#7265",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
       "android": "desktop-only:desktop-pointer-and-keyboard-ux"
     },
