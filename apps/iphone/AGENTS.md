@@ -298,8 +298,10 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
-- Copied and shared page links lose their trackers through `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the
-  desktop's rule). `LinkPasteboard` takes only a `CleanLink`. Files and links that aren't http or https stay as they are.
+- Copied and shared page links, and links dragged out of Tabs, the library and search, lose their trackers through
+  `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
+  `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)
+  stay as they are.
 
 ## Release
 
