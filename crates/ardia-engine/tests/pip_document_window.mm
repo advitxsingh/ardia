@@ -514,6 +514,55 @@ static void CheckResizingAsksForTheScreensOnce(BOOL video) {
   [window close];
 }
 
+static void CheckStandInAsksForTheScreensOnce() {
+  const NSRect visible = NSScreen.screens.firstObject.visibleFrame;
+  const int screens = (int)NSScreen.screens.count;
+  const NSPoint centre = NSMakePoint(floor(NSMidX(visible)), floor(NSMidY(visible)));
+  NSWindow *window = VideoWindow(NSMakeRect(centre.x - 160, centre.y - 90, 320, 180));
+  ArdiaCoreTab *tab = (ArdiaCoreTab *)[ACFakeTab new];
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @YES, @"kind" : @"video"});
+  CALayer *outer = [CALayer layer], *inner = [CALayer layer], *host = [[NSClassFromString(@"CALayerHost") alloc] init];
+  [host setValue:@42 forKey:@"contextId"];
+  [inner addSublayer:host];
+  [outer addSublayer:inner];
+  [window.contentView.layer addSublayer:outer];
+  ArdiaPiPZoom *zoom = [ArdiaPiPZoom forWindow:window];
+  const NSRect before = window.frame;
+
+  const IMP original = StartCountingReads();
+  [zoom pinchBegan];
+  NSWindow *standIn = [NSApp windowWithWindowNumber:[zoom standInNumber]];
+  standIn.alphaValue = 0;
+  Expect([zoom standInNumber] != 0 && standIn.visible, "pinching a video that has a picture shows its stand-in");
+  for (int step = 0; step < 4; step++) [zoom pinchBy:1.05 at:centre];
+  Expect(gReads == screens, "a stand-in reads each screen once, however many steps the pinch takes");
+
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+  gReads = 0;
+  for (int step = 0; step < 2; step++) {
+    [zoom pinchBy:1.05 at:centre];
+    Expect(gReads == screens, step ? "the stand-in keeps what it read after the screens changed" : "the stand-in reads each screen again after the screens change");
+  }
+  Expect(NSEqualRects(window.frame, before), "the video window stays put while its stand-in is pinched");
+  [zoom pinchEnded];
+  Expect(fabs(NSWidth(window.frame) - NSWidth(before) * pow(1.05, 6)) < 1 && NSEqualRects(window.frame, [zoom shownFrame]), "the video window takes the pinched size when the pinch ends");
+
+  auto mouse = ^NSEvent *(NSEventType type, CGFloat at) {
+    return [NSEvent mouseEventWithType:type location:NSMakePoint(at, at) modifierFlags:0 timestamp:1 windowNumber:window.windowNumber
+                               context:nil eventNumber:0 clickCount:1 pressure:1];
+  };
+  Expect([ArdiaPiPZoom beginEdgeResize:window event:mouse(NSEventTypeLeftMouseDown, 1)], "a press on the corner starts an edge drag");
+  gReads = 0;
+  for (int step = 1; step <= 4; step++) [ArdiaPiPZoom continueEdgeResize:mouse(NSEventTypeLeftMouseDragged, 1 - 10 * step)];
+  Expect(gReads == screens, "an edge drag reads each screen once, however many steps it takes");
+
+  [zoom cancelStandIn];
+  Expect([zoom standInNumber] == 0 && !standIn.visible && ![ArdiaPiPZoom edgeResizing], "nothing of the stand-in is left behind");
+  StopCountingReads(original);
+  ardia_pip::TabChangedPictureInPicture(tab, @{@"active" : @NO, @"kind" : @"video", @"closedBy" : @"user"});
+  [window close];
+}
+
 static void CheckResizingKeepsWindowEdge() {
   NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 320, 180)
                                                styleMask:NSWindowStyleMaskBorderless
@@ -731,6 +780,7 @@ int main() {
     CheckMovingAsksForTheScreensOnce();
     CheckResizingAsksForTheScreensOnce(NO);
     CheckResizingAsksForTheScreensOnce(YES);
+    CheckStandInAsksForTheScreensOnce();
     CheckResizingKeepsWindowEdge();
     CheckTuckedWindowKeepsItsPlace();
     CheckScreenChangeSkipsVisibleFrame();
