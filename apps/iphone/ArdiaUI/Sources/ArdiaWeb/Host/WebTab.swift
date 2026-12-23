@@ -52,6 +52,7 @@ public final class WebTab: NSObject {
   private var isProvisional = false
   private var approvedTraversal: URL?
   private(set) var lastCommittedURL: URL?
+  var lastNavigationCommit: Task<Void, Never>?
   private var restoring: Task<Void, Never>?
   private var blockerWait: Task<Void, Never>?
   private var progressGate = ProgressGate()
