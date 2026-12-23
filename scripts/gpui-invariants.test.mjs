@@ -2050,7 +2050,7 @@ test("site permission writes invalidate cached frame autoplay decisions", () => 
 });
 
 test("state_download forwards Chromium's last interrupt reason to the failure allowlist", () => {
-  const functions = rustFns(maskLiterals(production(read(`${app}/events_pump.rs`))));
+  const functions = rustFns(maskLiterals(production(read(`${app}/events_pump/downloads.rs`))));
   const convert = functions.find(({ name }) => name === "state_download");
   assert.ok(convert);
   assert.match(convert.body, /\bfailure_reason:\s*download_failure_reason\(\s*state,\s*item\.error\.as_deref\(\)\s*,?\s*\)/);

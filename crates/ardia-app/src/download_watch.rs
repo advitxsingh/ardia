@@ -160,6 +160,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn engine_download_removed(&self, id: String) {
+        self.little_download_removed(&id);
         self.dispatch_quietly(Action::RemoveDownload { id });
         self.note_downloads_without_windows();
         self.settle_little_downloads();
@@ -183,6 +184,9 @@ impl AppCoordinator {
         {
             download.path.clone_from(&saved.path);
             download.filename.clone_from(&saved.filename);
+        }
+        if let Some(shown) = shown.as_ref().filter(|_| !names_a_tab(&download)) {
+            download.tab = shown.tab;
         }
         let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.open_if_done(&download, !listed && !seen_before);
@@ -434,6 +438,10 @@ fn keeps_saved_destination(saved: &Download, listed: &Download, moved_by_mover: 
         && saved.path != listed.path
 }
 
+pub(crate) fn names_a_tab(download: &Download) -> bool {
+    download.tab.is_some_and(|tab| tab > 0)
+}
+
 fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
     if row.is_active() || row.state != listed.state {
         return false;
@@ -444,6 +452,7 @@ fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
         same.filename.clone_from(&row.filename);
     }
     same.file.clone_from(&row.file);
+    same.tab = row.tab;
     same.extra.clone_from(&row.extra);
     same == *row
 }
@@ -774,6 +783,9 @@ mod tests {
             relisted_unchanged(&moved, &finished),
             "a file Ardia moved keeps its own path, so its row is unchanged"
         );
+        let mut closed_page = finished.clone();
+        closed_page.tab = Some(-1);
+        assert!(relisted_unchanged(&finished, &closed_page));
         assert!(!relisted_unchanged(&saved("failed"), &finished));
         let active = saved("downloading");
         assert!(!relisted_unchanged(&active, &active));
