@@ -27,7 +27,7 @@ use std::ops::Range;
 
 use anyhow::{Context as _, Result};
 use gpui::{
-    AtlasTextureId, PathCurve, PathPaint, PathTile, PrimitiveBatch, Scene, quad_depth,
+    AtlasTextureId, DamageArea, PathCurve, PathPaint, PathTile, PrimitiveBatch, Scene, quad_depth,
     quad_depth_scale,
 };
 use smallvec::SmallVec;
@@ -36,6 +36,7 @@ use crate::WgpuAtlas;
 use crate::fast::bind_groups::BindGroupCache;
 use crate::fast::globals::{DepthTargets, SceneGlobals};
 use crate::fast::layers::{TileCache, composite, raster};
+use crate::fast::partial::{Canvas, FrameInput, Partial};
 use crate::fast::pass_state::PassState;
 use crate::fast::rounded_clip::{Clip, ClipPass, ClipSets, Masks};
 use crate::wgpu_renderer::{
@@ -56,10 +57,19 @@ pub(crate) struct FrameState {
     masks: Masks,
     pub(crate) native_view_holes: Option<crate::wgpu_renderer::NativeViewHoles>,
     pub(crate) window_shaped: bool,
+    pub(crate) partial: Partial,
 }
 
 impl FrameState {
+    pub(crate) fn for_adapter(adapter: &wgpu::AdapterInfo) -> Self {
+        Self {
+            partial: Partial::for_adapter(adapter),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn invalidate_layer_caches(&mut self) {
+        self.partial.forget();
         self.masks = Masks::default();
         self.layers.clear();
     }
@@ -254,6 +264,22 @@ fn erase_corners(scene: &Scene, viewport: (u32, u32), erases: &mut Vec<gpui::Qua
     }
 }
 
+fn erase_window(viewport: (u32, u32)) -> gpui::Quad {
+    use gpui::{Bounds, ContentMask, ScaledPixels, size};
+
+    let extent = size(
+        ScaledPixels(viewport.0 as f32),
+        ScaledPixels(viewport.1 as f32),
+    );
+    let bounds = Bounds::new(Default::default(), extent);
+    gpui::Quad {
+        bounds,
+        content_mask: ContentMask { bounds },
+        background: gpui::black().into(),
+        ..Default::default()
+    }
+}
+
 fn plan_scene<'a>(
     scene: &'a Scene,
     viewport: (u32, u32),
@@ -366,6 +392,7 @@ fn record_with(
         ));
     }
     let viewport = (size.width.0 as u32, size.height.0 as u32);
+    let first_shown = scenes.len();
     let root = plan_scene(
         scene,
         viewport,
@@ -379,6 +406,28 @@ fn record_with(
         let plan = &mut scenes[root];
         erase_corners(scene, viewport, &mut plan.erases);
         plan.corners.end = plan.erases.len();
+    }
+
+    let canvas = host.target().ok().and_then(|target| {
+        let shown = &scenes[root];
+        let input = FrameInput {
+            scene,
+            view: frame_view,
+            clear,
+            rasterized: &planned,
+            holes: state.native_view_holes.as_ref(),
+            corners: &shown.erases[shown.corners.clone()],
+        };
+        let paths = scenes[first_shown..]
+            .iter()
+            .flat_map(|plan| &plan.scene.paths);
+        state.partial.begin(&target, &input, paths)
+    });
+    if canvas
+        .as_ref()
+        .is_some_and(|canvas| canvas.damage.is_some())
+    {
+        scenes[root].erases.push(erase_window(viewport));
     }
 
     let result = upload(host, &state.bind_groups, &scenes, &paints, &curves, &tiles)
@@ -434,6 +483,7 @@ fn record_with(
                 &rasters,
                 &raster_indices,
                 &graph,
+                canvas.as_ref(),
             );
             state.scene_globals = globals;
             Ok(submission)
@@ -441,6 +491,8 @@ fn record_with(
     if result.is_err() {
         // The tiles this frame was to rasterize were not.
         state.layers.clear();
+    } else {
+        state.partial.canvas = canvas;
     }
 
     drop(scenes);
@@ -678,6 +730,7 @@ fn record(
     rasters: &[raster::TileRaster],
     raster_indices: &[usize],
     graph: &DrawGraph,
+    canvas: Option<&Canvas>,
 ) -> wgpu::SubmissionIndex {
     let mut masks = std::mem::take(&mut state.masks);
     masks.begin_frame();
@@ -709,13 +762,17 @@ fn record(
         &mut encoder,
         &SceneDraw {
             scene: main,
-            view: frame_view,
+            view: canvas.map_or(frame_view, |canvas| &canvas.view),
             clear,
+            damage: canvas.and_then(|canvas| canvas.damage.as_deref()),
             label: "main_pass",
             graph,
             clip_pass: ClipPass::Main,
         },
     );
+    if let Some(canvas) = canvas {
+        canvas.copy_to(&mut encoder, frame_view);
+    }
     masks.finish_frame();
     state.masks = masks;
     target.queue.submit(std::iter::once(encoder.finish()))
@@ -727,12 +784,14 @@ pub(crate) struct SceneDraw<'a> {
     pub(crate) scene: usize,
     pub(crate) view: &'a wgpu::TextureView,
     pub(crate) clear: wgpu::Color,
+    pub(crate) damage: Option<&'a [DamageArea]>,
     pub(crate) label: &'a str,
     pub(crate) graph: &'a DrawGraph<'a>,
     pub(crate) clip_pass: ClipPass,
 }
 
 enum StepKind {
+    Erase(DamageArea),
     /// The scene's opaque rectangles, front to back, writing depth.
     Opaque,
     Batch(PrimitiveBatch),
@@ -856,6 +915,15 @@ fn collect_steps(
     }
 }
 
+fn scissor(pass: &mut wgpu::RenderPass<'_>, area: &DamageArea) {
+    pass.set_scissor_rect(
+        area.x0 as u32,
+        area.y0 as u32,
+        (area.x1 - area.x0) as u32,
+        (area.y1 - area.y0) as u32,
+    );
+}
+
 /// Records the pass that draws `draw.scene` into `draw.view`.
 pub(crate) fn draw_scene(
     target: &FrameTarget,
@@ -868,6 +936,16 @@ pub(crate) fn draw_scene(
     let graph = draw.graph;
     let pipelines = target.pipelines;
     let (width, height) = graph.scenes[draw.scene].viewport;
+    let whole = [DamageArea {
+        x0: 0.,
+        y0: 0.,
+        x1: width as f32,
+        y1: height as f32,
+    }];
+    let areas = draw.damage.unwrap_or(&whole);
+    if areas.is_empty() {
+        return;
+    }
     let Some(depth_view) = state.depth.view(width, height) else {
         debug_assert!(false, "no depth target for the scene");
         return;
@@ -883,15 +961,27 @@ pub(crate) fn draw_scene(
     };
 
     let mut steps = Vec::new();
-    collect_steps(
-        draw.scene,
-        graph,
-        &mut SmallVec::new(),
-        None,
-        (0., 1.),
-        &mut steps,
-        masks.begin_pass(),
-    );
+    let clip_sets = masks.begin_pass();
+    for area in areas {
+        if draw.damage.is_some() {
+            steps.push(DrawStep {
+                scene: draw.scene,
+                kind: StepKind::Erase(*area),
+                clip: None,
+                depth: (1., 1.),
+                tiles: 0..0,
+            });
+        }
+        collect_steps(
+            draw.scene,
+            graph,
+            &mut SmallVec::new(),
+            None,
+            (0., 1.),
+            &mut steps,
+            clip_sets,
+        );
+    }
     let (clip_binding, clip_alignment) = masks.bind(target, draw.clip_pass);
 
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -900,7 +990,10 @@ pub(crate) fn draw_scene(
             view: draw.view,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(draw.clear),
+                load: match draw.damage {
+                    Some(_) => wgpu::LoadOp::Load,
+                    None => wgpu::LoadOp::Clear(draw.clear),
+                },
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
@@ -938,6 +1031,20 @@ pub(crate) fn draw_scene(
             viewport = Some(step.depth);
         }
         let batch = match step.kind {
+            StepKind::Erase(area) => {
+                scissor(&mut pass, &area);
+                let erase = graph.scenes[step.scene].erases.len() - 1;
+                draw_batch(
+                    &mut pass,
+                    &mut bound,
+                    scene_globals,
+                    &pipelines.native_views,
+                    &upload.native_views,
+                    None,
+                    erase..erase + 1,
+                );
+                continue;
+            }
             StepKind::Opaque => {
                 bound.set_pipeline(&mut pass, &pipelines.opaque_quads);
                 bound.set_bind_group(&mut pass, 0, scene_globals);
@@ -1081,15 +1188,18 @@ pub(crate) fn draw_scene(
     if !corners.is_empty() {
         pass.set_viewport(0., 0., width as f32, height as f32, 1., 1.);
         pass.set_bind_group(3, clip_binding, &[0]);
-        draw_batch(
-            &mut pass,
-            &mut bound,
-            state.globals.bind_group(draw.scene),
-            &pipelines.native_views,
-            &graph.uploads[draw.scene].native_views,
-            None,
-            corners,
-        );
+        for area in areas {
+            scissor(&mut pass, area);
+            draw_batch(
+                &mut pass,
+                &mut bound,
+                state.globals.bind_group(draw.scene),
+                &pipelines.native_views,
+                &graph.uploads[draw.scene].native_views,
+                None,
+                corners.clone(),
+            );
+        }
     }
     drop(pass);
 }

@@ -75,6 +75,7 @@ pub(crate) fn rasterize(
             scene: scene_index,
             view,
             clear: clear_color(layer.background),
+            damage: None,
             label: "layer_tile_pass",
             graph,
             clip_pass: ClipPass::Tile,

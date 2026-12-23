@@ -65,7 +65,8 @@ use std::collections::HashSet;
 use anyhow::{Context as _, Result};
 use gpui::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, DamageArea as Area, DamagePlan as Plan,
-    PrimitiveSignature as Sig, Scene, damage_plan as plan, primitive_signatures as signatures,
+    PrimitiveSignature as Sig, Scene, SceneSight, damage_plan as plan,
+    primitive_signatures as signatures,
 };
 use windows::Win32::{
     Foundation::RECT,
@@ -269,7 +270,14 @@ impl Partial {
             id.kind == AtlasTextureKind::Polychrome
                 && crate::fast::dynamic_textures::view(id).is_some()
         };
-        let Some(sigs) = signatures(scene, uploaded, &dynamic) else {
+        let fresh = |tile: &AtlasTile| {
+            uploaded.contains(&(tile.texture_id, tile.tile_id.0)) || dynamic(tile.texture_id)
+        };
+        let sight = SceneSight {
+            fresh: &fresh,
+            erases: None,
+        };
+        let Some(sigs) = signatures(scene, &sight) else {
             self.canvas = None;
             return Ok(None);
         };

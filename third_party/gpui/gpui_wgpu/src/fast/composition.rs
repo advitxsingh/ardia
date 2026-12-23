@@ -84,9 +84,11 @@ pub(crate) fn clamp_present_mode(renderer: &mut WgpuRenderer, surface: &wgpu::Su
         let Some(context) = context_ref.as_ref() else {
             return;
         };
-        surface.get_capabilities(&context.adapter).present_modes
+        surface.get_capabilities(&context.adapter)
     };
-    renderer.surface_config.present_mode = supported_present_mode(Some(mode), &supported);
+    renderer.surface_config.usage &= supported.usages;
+    renderer.surface_config.present_mode =
+        supported_present_mode(Some(mode), &supported.present_modes);
 }
 
 fn supported_present_mode(

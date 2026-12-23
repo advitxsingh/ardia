@@ -503,7 +503,7 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: crate::fast::partial::surface_usage(&adapter.get_info(), surface_caps.usages),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -1104,6 +1104,7 @@ impl WgpuRenderer {
         self.is_bgr = is_bgr;
         if let Some(core) = self.core_mut() {
             core.is_bgr = is_bgr;
+            core.fast_frame.partial.forget();
         }
     }
 
@@ -1417,7 +1418,7 @@ impl WgpuRendererCore {
             depth_texture: None,
             target_format,
             max_texture_size,
-            fast_frame: crate::fast::frame::FrameState::default(),
+            fast_frame: crate::fast::frame::FrameState::for_adapter(&context.adapter.get_info()),
             fast_dynamic_textures: crate::fast::dynamic_textures::TextureStore::clone(
                 &context.fast_dynamic_textures,
             ),
@@ -1433,6 +1434,7 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
+        self.fast_frame.partial.forget();
         self.resources.pipelines = Self::create_pipelines_with(
             self.resources.pipelines.shaders.clone(),
             &self.resources.device,
@@ -2207,7 +2209,8 @@ impl WgpuRenderer {
     /// surface later without losing cached atlas textures.
     pub fn unconfigure_surface(&mut self) {
         self.state = match std::mem::replace(&mut self.state, RendererState::Released) {
-            RendererState::Ready { core, surface } => {
+            RendererState::Ready { mut core, surface } => {
+                core.fast_frame.partial.forget();
                 drop(surface);
                 RendererState::Unconfigured { core }
             }
@@ -2268,6 +2271,7 @@ impl WgpuRenderer {
                 anyhow::bail!("Cannot replace the surface: GPU resources have been released")
             }
         };
+        core.fast_frame.partial.forget();
         if alpha_mode_changed {
             core.rebuild_pipelines(self.surface_config.format, alpha_mode);
         }

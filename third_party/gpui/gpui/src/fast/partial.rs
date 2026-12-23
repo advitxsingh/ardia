@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, IsZero,
+    AtlasTile, Background, Bounds, ContentMask, Corners, Edges, Hsla, IsZero, PrimitiveBatch, Quad,
     ScaledPixels, Scene, TransformationMatrix,
 };
 
@@ -289,23 +289,80 @@ fn sig(
 }
 
 #[doc(hidden)]
+pub struct Sight<'a> {
+    pub fresh: &'a dyn Fn(&AtlasTile) -> bool,
+    pub erases: Option<&'a dyn Fn(&Scene) -> Vec<Quad>>,
+}
+
+#[doc(hidden)]
+pub fn erase_signature(erase: &Quad) -> Sig {
+    let key = Key::new(9)
+        .size(&erase.bounds)
+        .background(&erase.background)
+        .color(&erase.border_color)
+        .corners(&erase.corner_radii)
+        .done();
+    sig(key, erase.order, &erase.bounds, &erase.content_mask, 1.0)
+}
+
+fn follow_painting(scene: &Scene, erases: &[Quad], out: &mut Vec<Sig>) {
+    let counts = [
+        scene.quads.len(),
+        scene.shadows.len(),
+        scene.underlines.len(),
+        scene.monochrome_sprites.len(),
+        scene.subpixel_sprites.len(),
+        scene.polychrome_sprites.len(),
+    ];
+    let mut starts = [0; 7];
+    for (kind, count) in counts.into_iter().enumerate() {
+        starts[kind + 1] = starts[kind] + count;
+    }
+    let mut painted = 0;
+    for batch in scene.batches() {
+        let (kind, range) = match batch {
+            PrimitiveBatch::Quads(range) => (0, range),
+            PrimitiveBatch::Shadows(range) => (1, range),
+            PrimitiveBatch::Underlines(range) => (2, range),
+            PrimitiveBatch::MonochromeSprites { range, .. } => (3, range),
+            PrimitiveBatch::SubpixelSprites { range, .. } => (4, range),
+            PrimitiveBatch::PolychromeSprites { range, .. } => (5, range),
+            PrimitiveBatch::Paths(range) => (6, range),
+            PrimitiveBatch::NativeViews(range) => {
+                for erase in erases.get(range).into_iter().flatten() {
+                    painted += 1;
+                    out.push(Sig {
+                        order: painted,
+                        ..erase_signature(erase)
+                    });
+                }
+                continue;
+            }
+            PrimitiveBatch::Surfaces(_) => continue,
+        };
+        for sig in &mut out[starts[kind]..][range] {
+            painted += 1;
+            sig.order = painted;
+        }
+    }
+}
+
+#[doc(hidden)]
 /// The scene's primitives as signatures, or `None` for a scene that cannot
-/// be compared (scroll layers, whose tiles change under unchanged sprites;
-/// surfaces). `uploaded`: the tiles uploaded since the last frame.
-pub fn signatures(
-    scene: &Scene,
-    uploaded: &HashSet<(AtlasTextureId, u32)>,
-    dynamic: &dyn Fn(AtlasTextureId) -> bool,
-) -> Option<Vec<Sig>> {
-    // A scroll layer's tiles change under sprites that stay the same.
-    if scene.layers.frames.iter().any(|frame| frame.tile_size != 0)
-        || !scene.surfaces.is_empty()
-        || !scene.native_views.is_empty()
+/// be compared (surfaces; and without `erases`, scroll layers, whose tiles
+/// change under unchanged sprites, and native views).
+pub fn signatures(scene: &Scene, sight: &Sight) -> Option<Vec<Sig>> {
+    if !scene.surfaces.is_empty()
+        || sight.erases.is_none()
+            && (!scene.native_views.is_empty()
+                || scene.layers.frames.iter().any(|frame| frame.tile_size != 0))
     {
         return None;
     }
-    let fresh = |tile: &AtlasTile| {
-        uploaded.contains(&(tile.texture_id, tile.tile_id.0)) || dynamic(tile.texture_id)
+    let fresh = sight.fresh;
+    let shown = |bounds: &Bounds<ScaledPixels>, t: &TransformationMatrix| match sight.erases {
+        Some(_) => Area::of(&t.transform_bounds(*bounds)),
+        None => transformed(bounds, t),
     };
     let mut out = Vec::with_capacity(scene.len());
     for q in &scene.quads {
@@ -343,6 +400,7 @@ pub fn signatures(
             .size(&s.shape_bounds)
             .corners(&s.shape_corner_radii)
             .u((s.inset == true.into()) as u64)
+            .u(s.knockout as u64)
             .done();
         let grow = 3.0 * s.blur_radius.0.max(0.0) + 1.0;
         out.push(sig(key, s.order, &s.bounds, &s.content_mask, grow));
@@ -365,7 +423,7 @@ pub fn signatures(
             .transformation(t, &g.bounds)
             .done();
         let mut s = sig(key, g.order, &g.bounds, &g.content_mask, 1.0);
-        s.reach = transformed(&g.bounds, t).grown(1.0).and(&s.mask);
+        s.reach = shown(&g.bounds, t).grown(1.0).and(&s.mask);
         s.fresh = fresh(&g.tile);
         out.push(s);
     }
@@ -378,7 +436,7 @@ pub fn signatures(
             .transformation(t, &g.bounds)
             .done();
         let mut s = sig(key, g.order, &g.bounds, &g.content_mask, 1.0);
-        s.reach = transformed(&g.bounds, t).grown(1.0).and(&s.mask);
+        s.reach = shown(&g.bounds, t).grown(1.0).and(&s.mask);
         s.fresh = fresh(&g.tile);
         out.push(s);
     }
@@ -387,7 +445,7 @@ pub fn signatures(
         // rounded bounds. It looks like that scene, seen from the sprite.
         if let Some(group) = crate::rounded_clip_group(scene, p.tile.texture_id) {
             let child = group.content.scene()?;
-            let inner = signatures(child, uploaded, dynamic)?;
+            let inner = signatures(child, sight)?;
             let (x, y) = (p.bounds.origin.x.0, p.bounds.origin.y.0);
             let mut key = Key::new(8)
                 .size(&p.bounds)
@@ -433,6 +491,9 @@ pub fn signatures(
         let (order, key) = crate::painted_path_key(p);
         let key = Key::new(7).u(key).done();
         out.push(sig(key, order, &p.painted_bounds(), p.content_mask(), 1.0));
+    }
+    if let Some(erases) = sight.erases {
+        follow_painting(scene, &erases(scene), &mut out);
     }
     Some(out)
 }

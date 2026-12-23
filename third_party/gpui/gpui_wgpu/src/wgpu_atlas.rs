@@ -4,7 +4,7 @@ use gpui::{
     AtlasBackend, AtlasKey, AtlasState, AtlasTextureId, AtlasTextureKind, AtlasTextureList,
     AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
 };
-use parking_lot::Mutex;
+use parking_lot::{MappedMutexGuard, Mutex, MutexGuard};
 use std::{borrow::Cow, ops, sync::Arc};
 
 use crate::WgpuContext;
@@ -36,6 +36,7 @@ struct WgpuAtlasTextures {
     storage: WgpuAtlasStorage,
     pending_uploads: Vec<PendingUpload>,
     next_texture_generation: u64,
+    fast_uploads: crate::fast::partial::Uploads,
 }
 
 pub struct WgpuTextureInfo {
@@ -59,6 +60,7 @@ impl WgpuAtlas {
             storage: WgpuAtlasStorage::default(),
             pending_uploads: Vec::new(),
             next_texture_generation: 0,
+            fast_uploads: Default::default(),
         })))
     }
 
@@ -68,6 +70,10 @@ impl WgpuAtlas {
             context.queue.clone(),
             context.color_texture_format(),
         )
+    }
+
+    pub(crate) fn fast_uploads(&self) -> MappedMutexGuard<'_, crate::fast::partial::Uploads> {
+        MutexGuard::map(self.0.lock(), |state| &mut state.backend.fast_uploads)
     }
 
     pub fn before_frame(&self) {
@@ -94,6 +100,7 @@ impl WgpuAtlas {
         self.0.lock().clear(|textures| {
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            textures.fast_uploads.clear();
         });
     }
 
@@ -107,6 +114,7 @@ impl WgpuAtlas {
             textures.color_texture_format = context.color_texture_format();
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
+            textures.fast_uploads.clear();
         });
     }
 }
@@ -142,10 +150,12 @@ impl AtlasBackend for WgpuAtlasTextures {
     ) -> Result<AtlasTile> {
         let tile = self.allocate(size, kind).context("failed to allocate")?;
         self.upload_texture(tile.texture_id, tile.bounds, bytes);
+        self.fast_uploads.record(&tile);
         Ok(tile)
     }
 
     fn remove(&mut self, tile: AtlasTile) {
+        self.fast_uploads.remove(&tile);
         let id = tile.texture_id;
         let Some(texture_slot) = self.storage[id.kind].textures.get_mut(id.index as usize) else {
             return;
@@ -277,6 +287,7 @@ impl WgpuAtlasTextures {
     }
 
     fn flush_uploads(&mut self) {
+        self.fast_uploads.flushed();
         for upload in self.pending_uploads.drain(..) {
             let Some(texture) = self.storage.get(upload.id) else {
                 continue;

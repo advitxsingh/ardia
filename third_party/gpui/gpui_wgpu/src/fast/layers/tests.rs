@@ -501,6 +501,218 @@ fn content_again(harness: &Harness) -> Scene {
     content(harness, (0., 0.), no_mask().bounds, Paths::With)
 }
 
+fn partial_frame(harness: &mut Harness, scene: &Scene) -> Option<usize> {
+    let window = device_size(700, 500);
+    let clear = rgba(0x00000000);
+    let made = harness.render_to(scene, window, clear, wgpu::TextureUsages::COPY_DST);
+    let partial = std::mem::take(&mut harness.state.partial);
+    let whole = harness.render(scene, window, clear);
+    harness.state.partial = partial;
+    assert_same_pixels(&made, &whole, 700);
+    assert!(
+        made == whole,
+        "a partial frame is a level off the whole one"
+    );
+    let canvas = harness.state.partial.canvas.as_ref().expect("a canvas");
+    canvas.damage.as_ref().map(Vec::len)
+}
+
+fn over_a_panel(draw: impl FnOnce(&mut Scene)) -> Scene {
+    let mut scene = Scene::default();
+    scene.insert_primitive(quad(sp(0., 0., 700., 500.), Hsla::from(background())));
+    draw(&mut scene);
+    scene.finish();
+    scene
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn a_partial_frame_of_a_sprite_turning_over_a_page_equals_the_whole_one() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let page = gpui::NativeViewId::for_test(7);
+    let glyph = glyph_tile(&harness, 1, false);
+    let window = |angle: f32, corner: f32| {
+        let mut scene = over_a_panel(|scene| {
+            scene.insert_primitive(gpui::PaintNativeView::new(
+                page,
+                gpui::HitboxId::placeholder(),
+                sp(100., 100., 300., 300.),
+                no_mask(),
+                gpui::transparent_black(),
+            ));
+            let (sin, cos) = angle.sin_cos();
+            let (x, y) = (240., 240.);
+            scene.insert_primitive(MonochromeSprite {
+                order: 0,
+                animation: Default::default(),
+                bounds: sp(180., 180., 120., 120.),
+                content_mask: no_mask(),
+                color: Hsla::from(rgba(0xffffffff)),
+                tile: glyph,
+                transformation: TransformationMatrix {
+                    rotation_scale: [[cos, -sin], [sin, cos]],
+                    translation: [x - cos * x + sin * y, y - sin * x - cos * y],
+                },
+            });
+        });
+        scene.client_corner_radii = Corners::all(ScaledPixels(corner));
+        scene
+    };
+    let holes = |shown: &[gpui::NativeViewId]| {
+        Some(crate::wgpu_renderer::NativeViewHoles {
+            scale: 1.,
+            shown: shown.to_vec(),
+        })
+    };
+    harness.state.partial = crate::fast::partial::Partial::enabled();
+    harness.state.native_view_holes = holes(&[page]);
+    assert_eq!(partial_frame(&mut harness, &window(0., 0.)), None);
+    for angle in [0.4, 0.8, 1.9] {
+        assert_eq!(partial_frame(&mut harness, &window(angle, 0.)), Some(1));
+        let canvas = harness.state.partial.canvas.as_ref().expect("a canvas");
+        let area = canvas.damage.as_ref().expect("damage")[0];
+        assert!(
+            (area.x1 - area.x0).max(area.y1 - area.y0) < 180.,
+            "{area:?}"
+        );
+    }
+    assert_eq!(partial_frame(&mut harness, &window(1.9, 0.)), Some(0));
+    for shown in [&[][..], &[page]] {
+        harness.state.native_view_holes = holes(shown);
+        assert_eq!(partial_frame(&mut harness, &window(1.9, 0.)), Some(1));
+    }
+    assert_eq!(partial_frame(&mut harness, &window(1.9, 12.)), Some(4));
+    assert_eq!(partial_frame(&mut harness, &window(2.3, 12.)), Some(1));
+    harness.state.window_shaped = true;
+    assert_eq!(partial_frame(&mut harness, &window(2.3, 12.)), Some(4));
+}
+
+#[test]
+fn a_partial_frame_draws_a_layer_tile_rasterized_again() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let (key, tile) = (LayerKey(5), coord(0, 0));
+    let window = |generation: u64, color: u32| {
+        let mut content = Scene::default();
+        content.insert_primitive(quad(sp(20., 20., 90., 60.), Hsla::from(rgba(color))));
+        content.finish();
+        let mut scene = over_a_panel(|scene| {
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                grayscale: false.into(),
+                opacity: 1.,
+                bounds: sp(40., 30., TILE as f32, TILE as f32),
+                content_mask: ContentMask {
+                    bounds: sp(40., 30., 200., 200.),
+                },
+                corner_radii: Corners::default(),
+                tile: AtlasTile {
+                    texture_id: layer_tile_texture_id(key),
+                    tile_id: layer_tile_id(tile),
+                    padding: 0,
+                    bounds: Bounds {
+                        origin: point(DevicePixels(0), DevicePixels(0)),
+                        size: device_size(TILE as i32, TILE as i32),
+                    },
+                },
+            });
+        });
+        let layer = layer_frame(key, generation, content, &[tile]);
+        scene.layers.frames.push(layer);
+        scene
+    };
+    harness.state.partial = crate::fast::partial::Partial::enabled();
+    assert_eq!(partial_frame(&mut harness, &window(1, 0xff0000ff)), None);
+    assert_eq!(partial_frame(&mut harness, &window(1, 0xff0000ff)), Some(0));
+    assert_eq!(partial_frame(&mut harness, &window(2, 0x00ff00ff)), Some(1));
+    assert_eq!(partial_frame(&mut harness, &window(2, 0x00ff00ff)), Some(0));
+}
+
+#[test]
+fn partial_frames_of_two_windows_on_one_atlas_both_draw_a_replaced_tile() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let key = AtlasKey::Image(RenderImageParams {
+        image_id: ImageId(9_998),
+        frame_index: 0,
+        half_float: false,
+    });
+    let upload = |harness: &Harness, shade: u8| {
+        harness
+            .atlas
+            .get_or_insert_with(key.clone(), &mut || {
+                Ok(Some((device_size(20, 20), Cow::Owned(vec![shade; 1600]))))
+            })
+            .expect("image uploaded")
+            .expect("image tile")
+    };
+    let window = |tile: AtlasTile| {
+        over_a_panel(|scene| {
+            scene.insert_primitive(PolychromeSprite {
+                order: 0,
+                pad: 0,
+                grayscale: false.into(),
+                opacity: 1.,
+                bounds: sp(300., 200., 20., 20.),
+                content_mask: no_mask(),
+                corner_radii: Corners::default(),
+                tile,
+            });
+        })
+    };
+    let first = upload(&harness, 40);
+    let mut sibling = crate::fast::partial::Partial::enabled();
+    harness.state.partial = crate::fast::partial::Partial::enabled();
+    for damage in [None, Some(0)] {
+        for _ in 0..2 {
+            assert_eq!(partial_frame(&mut harness, &window(first)), damage);
+            std::mem::swap(&mut harness.state.partial, &mut sibling);
+        }
+    }
+    harness.atlas.remove(&key);
+    let again = upload(&harness, 200);
+    assert_eq!(first, again, "the freed place and id are given out again");
+    for damage in [Some(1), Some(0)] {
+        for _ in 0..2 {
+            assert_eq!(partial_frame(&mut harness, &window(again)), damage);
+            std::mem::swap(&mut harness.state.partial, &mut sibling);
+        }
+    }
+}
+
+#[test]
+fn quads_of_one_layer_painted_the_other_way_round_are_drawn_whole() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no wgpu adapter");
+        return;
+    };
+    let quads = [
+        quad(sp(50., 50., 60., 60.), Hsla::from(rgba(0xff0000ff))),
+        quad(sp(80., 80., 60., 60.), Hsla::from(rgba(0x00ff00ff))),
+    ];
+    let window = |order: [usize; 2]| {
+        over_a_panel(|scene| {
+            scene.push_layer(sp(0., 0., 700., 500.));
+            for index in order {
+                scene.insert_primitive(quads[index]);
+            }
+            scene.pop_layer();
+        })
+    };
+    harness.state.partial = crate::fast::partial::Partial::enabled();
+    assert_eq!(partial_frame(&mut harness, &window([0, 1])), None);
+    assert_eq!(partial_frame(&mut harness, &window([0, 1])), Some(0));
+    assert_eq!(partial_frame(&mut harness, &window([1, 0])), None);
+}
+
 // --- layer helpers --- //
 
 fn coord(x: i32, y: i32) -> TileCoord {
@@ -1061,6 +1273,16 @@ impl Harness {
         size: Size<DevicePixels>,
         clear: Rgba,
     ) -> Vec<u8> {
+        self.render_to(scene, size, clear, wgpu::TextureUsages::empty())
+    }
+
+    fn render_to(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        clear: Rgba,
+        usage: wgpu::TextureUsages,
+    ) -> Vec<u8> {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
         self.write_globals(width, height);
         self.atlas.before_frame();
@@ -1076,7 +1298,7 @@ impl Harness {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: usage | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
