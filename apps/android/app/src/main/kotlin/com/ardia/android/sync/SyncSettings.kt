@@ -35,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -102,11 +103,16 @@ fun SyncSettingsPage(sync: AndroidSync) {
         if (uri != null) scope.launch { sync.useFolder(uri) }
     }
     val activity = LocalActivity.current
+    var signInDue by remember { mutableStateOf(false) }
     val signIn = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
         val host = activity
         if (result.resultCode == Activity.RESULT_OK && host != null) {
-            scope.launch { sync.finishGoogleDrive(host, result.data) }
+            scope.launch {
+                signInDue = false
+                sync.finishGoogleDrive(host, result.data)
+            }
         } else {
+            signInDue = false
             sync.googleDriveCancelled()
         }
     }
@@ -114,15 +120,20 @@ fun SyncSettingsPage(sync: AndroidSync) {
         {
             scope.launch {
                 val pending = sync.beginGoogleDrive(activity) ?: return@launch
+                signInDue = true
                 try {
                     signIn.launch(IntentSenderRequest.Builder(pending).build())
                 } catch (error: ActivityNotFoundException) {
+                    signInDue = false
                     sync.googleDriveCancelled()
                 }
             }
         }
     } else {
         null
+    }
+    DisposableEffect(sync) {
+        onDispose { if (signInDue) sync.googleDriveCancelled() }
     }
     LaunchedEffect(Unit) { sync.start() }
     val legacySyncProblem = state.legacySyncProblem

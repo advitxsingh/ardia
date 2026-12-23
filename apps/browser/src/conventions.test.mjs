@@ -1590,6 +1590,24 @@ if (ARGS.includes("--expired")) {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/android/app/src/main/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && existsSync(REPO + path));
     assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
   });
+  test("Android sync makes one connection at a time and always lets go of it, so no key is blanked and no page stays on Connecting (#15360, #15361)", () => {
+    const folder = "apps/android/app/src/main/kotlin/com/ardia/android/sync/";
+    const sync = readFileSync(`${REPO}${folder}AndroidSync.kt`, "utf8");
+    const page = readFileSync(`${REPO}${folder}SyncSettings.kt`, "utf8");
+    const claims = sync.split(/^ {4}(?=(?:private )?(?:suspend )?fun )/m).flatMap((body) => {
+      const claim = /claimConnection\(Connector\.(\w+)\)/.exec(body);
+      if (!claim) return [];
+      const waitsFirst = /previousAppRefusal\(|\bio \{|\bdrive\.|\bconnect\(/.test(body.slice(0, claim.index));
+      const letsGo = new RegExp(`finally \\{[^{}]*releaseConnection\\(Connector\\.${claim[1]}\\)`).test(body.slice(claim.index));
+      return [`${/fun (\w+)/.exec(body)[1]} ${claim[1]}${waitsFirst ? ", claimed after waiting" : ""}${letsGo ? "" : ", not released in finally"}`];
+    });
+    assert.deepEqual(claims, ["useFolder Folder", "beginGoogleDrive Drive", "useDrive Drive"]);
+    assert.deepEqual(sync.match(/\bconnecting = (?!connector != null).*/g) ?? [], [], "only claimConnection and releaseConnection change connecting");
+    assert.deepEqual(sync.match(/\.value = SyncState\((?!connecting = connector != null).*/g) ?? [], [], "a reset keeps connecting while a connection is claimed");
+    assert.deepEqual(sync.match(/(?:val \w+ = |[(,]\s*)pendingEntropy\b(?!\?\.copyOf\(\)| [!=]= null).*/g) ?? [], [], "pair with a copy of the key, because forgetPhrase zero-fills this one");
+    assert.match(page, /signInDue = true\s+try \{\s+signIn\.launch\(/);
+    assert.match(page, /onDispose \{ if \(signInDue\) sync\.googleDriveCancelled\(\) \}/);
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);

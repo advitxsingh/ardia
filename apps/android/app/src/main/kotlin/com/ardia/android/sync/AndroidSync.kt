@@ -136,6 +136,7 @@ class AndroidSync(
     private var folder: SyncTransport? = null
     private var localStore: LocalStore? = null
     private var pendingEntropy: ByteArray? = null
+    private var connector: Connector? = null
     private var cycleJob: Job? = null
     private var cycleAgain = false
     private var lastCycleSucceeded = false
@@ -228,20 +229,35 @@ class AndroidSync(
         stateFlow.update { it.copy(phraseAdded = false) }
     }
 
+    private enum class Connector { Folder, Drive }
+
+    private fun claimConnection(next: Connector): Boolean {
+        if (connector != null) return false
+        connector = next
+        stateFlow.update { it.copy(connecting = connector != null, problem = null) }
+        return true
+    }
+
+    private fun releaseConnection(held: Connector) {
+        if (connector != held) return
+        connector = null
+        stateFlow.update { it.copy(connecting = connector != null) }
+    }
+
     suspend fun useFolder(treeUri: Uri): Boolean {
-        if (stateFlow.value.pairing == null) previousAppRefusal()?.let { return fail(it) }
-        val tree = treeUri.toString()
-        val kept = io {
-            try {
-                resolver.takePersistableUriPermission(treeUri, READ_AND_WRITE)
-                true
-            } catch (error: SecurityException) {
-                false
-            }
-        }
-        if (!kept) return fail("Ardia can’t keep access to this folder. Choose another.")
-        stateFlow.update { it.copy(connecting = true, problem = null) }
+        if (!claimConnection(Connector.Folder)) return false
         try {
+            if (stateFlow.value.pairing == null) previousAppRefusal()?.let { return fail(it) }
+            val tree = treeUri.toString()
+            val kept = io {
+                try {
+                    resolver.takePersistableUriPermission(treeUri, READ_AND_WRITE)
+                    true
+                } catch (error: SecurityException) {
+                    false
+                }
+            }
+            if (!kept) return fail("Ardia can’t keep access to this folder. Choose another.")
             val place = io { DocumentSyncFolder.locate(resolver, tree) }
             if (place == null) {
                 releaseUnless(tree)
@@ -249,7 +265,7 @@ class AndroidSync(
             }
             return connect(SyncLocation.Folder(place))
         } finally {
-            stateFlow.update { it.copy(connecting = false) }
+            releaseConnection(Connector.Folder)
         }
     }
 
@@ -262,22 +278,29 @@ class AndroidSync(
             fail("Add your recovery phrase first.")
             return null
         }
-        if (stateFlow.value.pairing == null) previousAppRefusal()?.let {
-            fail(it)
-            return null
-        }
-        stateFlow.update { it.copy(connecting = true, problem = null) }
-        return when (val step = drive.begin(activity)) {
-            is DriveSignIn.Resolve -> step.intent
-            is DriveSignIn.Ready -> {
-                useDrive(step.result)
-                null
+        if (!claimConnection(Connector.Drive)) return null
+        var awaitsSignIn = false
+        try {
+            if (stateFlow.value.pairing == null) previousAppRefusal()?.let {
+                fail(it)
+                return null
             }
-            DriveSignIn.Failed -> {
-                stateFlow.update { it.copy(connecting = false) }
-                fail("Google Drive sign-in couldn’t open. Try again.")
-                null
+            return when (val step = drive.begin(activity)) {
+                is DriveSignIn.Resolve -> {
+                    awaitsSignIn = true
+                    step.intent
+                }
+                is DriveSignIn.Ready -> {
+                    useDrive(step.result)
+                    null
+                }
+                DriveSignIn.Failed -> {
+                    fail("Google Drive sign-in couldn’t open. Try again.")
+                    null
+                }
             }
+        } finally {
+            if (!awaitsSignIn) releaseConnection(Connector.Drive)
         }
     }
 
@@ -291,11 +314,12 @@ class AndroidSync(
     }
 
     fun googleDriveCancelled() {
-        stateFlow.update { it.copy(connecting = false) }
+        releaseConnection(Connector.Drive)
     }
 
     private suspend fun useDrive(result: AuthorizationResult): Boolean {
-        stateFlow.update { it.copy(connecting = true, problem = null) }
+        if (connector != Connector.Drive && !claimConnection(Connector.Drive)) return false
+        stateFlow.update { it.copy(problem = null) }
         try {
             val expected = stateFlow.value.pairing?.driveAccount
             val account = try {
@@ -311,7 +335,7 @@ class AndroidSync(
             }
             return connect(SyncLocation.Drive(account))
         } finally {
-            stateFlow.update { it.copy(connecting = false) }
+            releaseConnection(Connector.Drive)
         }
     }
 
@@ -342,12 +366,16 @@ class AndroidSync(
                 }
             }
         }
-        val entropy = pendingEntropy
+        val entropy = pendingEntropy?.copyOf()
         if (entropy == null) {
             discard(location)
             return fail("Add your recovery phrase first.")
         }
-        return pair(location, entropy)
+        try {
+            return pair(location, entropy)
+        } finally {
+            Arrays.fill(entropy, 0)
+        }
     }
 
     fun setDeviceName(name: String) {
@@ -438,7 +466,7 @@ class AndroidSync(
             starting = null
             pairingUnread = false
             fetchedDue = emptyList()
-            stateFlow.value = SyncState(phraseAdded = pendingEntropy != null)
+            stateFlow.value = SyncState(connecting = connector != null, phraseAdded = pendingEntropy != null)
             SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
             return true
         } finally {
@@ -897,11 +925,10 @@ class AndroidSync(
             discard(location)
             return fail("Ardia couldn’t finish connecting. Try again.")
         }
-        val copy = entropy.copyOf()
         forgetPhrase()
         stateFlow.update { it.copy(pairing = paired, problem = null, health = SyncHealth.Connecting) }
         SyncJobs.update(app, wanted = true, flush = false)
-        begin(paired, copy)
+        begin(paired, entropy)
         return true
     }
 
