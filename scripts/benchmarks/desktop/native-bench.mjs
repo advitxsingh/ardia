@@ -25,6 +25,7 @@
 //                             dist/<v>/export, else <out>/.templates), keyed by the app's version, build and code signature
 //                             hash, its bundled uBO, the bench bundle and the page port. A cached one is checked again
 //                             before use, and both sides' startup components must match
+//     --stored-templates      only use the templates in --template-cache, and stop when they can't be used
 //     --template-max-age <h>  a cached template older than this is made again (default 12; 0 never caches): the CRLSet
 //                             and uBO's lists move, so an old one would download them inside the runs
 //     --only <a,b>            phases (default launch,session,throttle,sample):
@@ -198,7 +199,7 @@ import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../l
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
 import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
-import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents } from "./template-state.mjs";
+import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
 import { COLD_PROFILE_TABS, COLD_PROFILES_PHASE, NEXT_FRAMES_EXPRESSION, coldProfileCount, SWIPE_FORWARD_DX, SWIPE_PAINT_TIMEOUT_MS, SWIPE_SETTLE_MS, coldActiveMarker, coldProfileId, coldProfileIndex, coldProfilesProblems, coldProfilesSeed, pagePainted, percentiles, runLaps, swipeLatency } from "./cold-profiles.mjs";
 import { closeSample, countWindows, swipeStats } from "./vitals/invariants.mjs";
@@ -230,6 +231,7 @@ const { values: opt } = parseArgs({
     "launch-settle": { type: "string", default: "30" },
     "close-settle": { type: "string", default: "30" },
     "template-cache": { type: "string" },
+    "stored-templates": { type: "boolean" },
     "template-max-age": { type: "string", default: String(TEMPLATE_MAX_AGE_HOURS) },
     only: { type: "string", default: "launch,session,throttle,sample" },
     compare: { type: "string" },
@@ -330,13 +332,14 @@ function usageDelta(a, b) {
   const before = new Map(a.map((u) => [u.pid, u]));
   const kinds = {};
   let total = { cpu: 0, wakeups: 0 };
+  const countsEnergy = b.some((u) => u.energyNj > 0);
   for (const u of b) {
     const p = before.get(u.pid);
     if (!p) continue;
     const secs = (u.at - p.at) / 1000;
     const cpu = ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100;
     const wakeups = (u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
-    const milliwatts = Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : 0;
+    const milliwatts = countsEnergy && Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : NaN;
     const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, milliwatts: 0, count: 0 });
     k.cpu += cpu;
     k.wakeups += wakeups;
@@ -820,9 +823,10 @@ async function makeTemplates() {
         `cached ${cachedAgeHours(found[i].entry).toFixed(1)} h ago with the other side's, ${found[i].dir}`);
   } else {
     if (usable) log(`a cached template didn't copy cleanly (${copied.map((c, i) => `${sides[i].label}: ${c.ok ? "ok" : c.problems.join("; ")}`).join("; ")}): making both again`);
+    if (opt["stored-templates"]) throw new Error(`the stored templates can't be used (${found.map((f, i) => `${sides[i].label}: ${!f ? "not cached" : !f.hit ? f.problems.join("; ") : "stored"}`).join("; ")}), and --stored-templates never makes new ones: prepare again`);
     if (sides.some((s) => s.cache)) log(`making ${sides.length > 1 ? "both sides' templates together" : "the template"} (${found.map((f, i) => `${sides[i].label}: ${!f ? "not cached" : !f.hit ? f.problems.join("; ") : "cached, but not made with the other side's"}`).join("; ")})`);
     for (let attempt = 0; attempt < 2; attempt++) {
-      for (const side of sides) await makeTemplate(side);
+      for (const side of sides) await withNewCopies(() => makeTemplate(side), { log: (text) => log(`${side.label}: ${text}`) });
       if (!componentsMismatch(sides.map((s) => s.templateRecord).filter(Boolean)).length) break;
       log(`the sides' startup components differ (${componentsMismatch(sides.map((s) => s.templateRecord)).join("; ")}): making both again`);
     }
@@ -1346,6 +1350,17 @@ async function swipeToPage(app, marker, dx) {
 
 const ENERGY_TABS = 3;
 
+function ownVideo() {
+  mkdirSync(toolDir, { recursive: true });
+  const file = join(toolDir, "bench-video.mp4");
+  if (!existsSync(file) && acperf("makevideo", file).code !== 0) {
+    rmSync(file, { force: true });
+    log("couldn't make the test video, so video power won't be measured");
+    return undefined;
+  }
+  return file;
+}
+
 function energySession(side) {
   const tabs = Array.from({ length: ENERGY_TABS }, (_, k) => `${base()}/static?id=${k ? `e${k}` : "seed"}`);
   const session = gpuiSeedSession(tabs[0]);
@@ -1784,6 +1799,7 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]])
   });
 
 try {
+  if (only.has("energy") && +opt["energy-video"] > 0) opt["video-file"] ??= ownVideo();
   server = await startServer();
   for (const side of sides) {
     if (opt.prepared) {

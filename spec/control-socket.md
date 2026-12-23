@@ -1114,7 +1114,9 @@ results instead of raw protocol data. Every method is in `methods` with its sche
 | `devtools.styles` | For the first element matching `selector`, which declaration wins each property (selector, specificity, origin, stylesheet line), each overridden one with why it lost, and the computed value |
 | `devtools.logpoint`, `devtools.logpoints`, `devtools.clearLogpoint` | Non-pausing logpoints on a tab the command opened; `url` may be an original source path named by a script's inline `data:` source map, and then the logpoint binds to that one script (`Debugger.setBreakpoint` by script id), not to every script sharing its URL. A logpoint the tab won't remove stays listed so it can be cleared again. The condition wraps the expression so it always answers `false`, so the page never pauses. The expression and condition are **not** a sandbox: they run as the page's own JavaScript where the line runs, with the page's privileges, and can change page state, so keep them to reads. At most 50 per connection; they end when the connection closes, control stops, or their tab's inspection session ends (when the tab closes, for example) |
 
-**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer process, from the selected navigation's start up to the next one.
+**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer
+process, from the selected navigation's start up to the next one. Chromium can write a second `navigationStart` without
+an address within 3 ms of the page's own; that one never ends the trace's window.
 
 **Isolation.** `InspectionSession` (`state/automation/devToolsSession.ts`) sends only `INSPECTION_METHODS`, never an
 emulation, network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the
@@ -1122,6 +1124,21 @@ connection that opened it and ends when that connection closes or control stops,
 opening; once it starts closing it refuses new commands and waits for the ones in flight, for at most two seconds, before it cleans up; the transport is always closed, and an open still pending when its connection closes is abandoned at once. When it closes it removes its
 breakpoints, ends its trace and disables only the domains it enabled. Each trace is recorded into a buffer owned by
 that call and analysed into a model built for that call, so nothing carries over from one trace to the next.
+
+**Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
+reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
+or in the engine, answers `truncated: true` and `eventsDropped` with how many, since its inspection opened (`perfTrace`
+always has `truncated`; everything else is added only then).
+
+- `eventsDropped` counts DevTools events. One `Tracing.dataCollected` event holds many trace entries.
+- It adds up what this limit dropped, what the engine says it dropped, and events the engine cut because they were over
+  16 MiB. Each is counted once.
+- It's `null` when some may be gone but the number can't be known. Either Ardia's queue for all engine events overflowed,
+  or on Windows and Linux a single event was still over 16 MiB when it reached the app. Neither tells which session lost
+  any, so every open inspection says so.
+- Not included: what the engine dropped after the last event it sent.
+- `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
+  more than 1,000,000 entries.
 
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or
@@ -1131,9 +1148,10 @@ and never for a private window's page.
 **Engine.** The tab-reading methods run on the engine's event-capable sessions (`engine.cliDevToolsOpen` with
 `scope: "inspect"`, `ac_cli_devtools_sessions.cc`, #4055): a separate DevTools client per session that never shares or
 resets another client's overrides, sends only the same `INSPECTION_METHODS` list again in the engine (an inspect session
-refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; trace chunks up
-to 16 MiB). On Windows, whose engine has no such session yet, they answer `failed` with "This Ardia can't open a DevTools
-inspection session on a tab yet." Ardia's app makes no request for a source map: React Native's `fetch` follows
+refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; events up to
+16 MiB arrive whole on every OS). A tab with no live page, such as a sleeping one, has nothing to attach to:
+`perfTrace`, `issues`, `styles` and `logpoint` then answer `failed` with "This Ardia can't open a DevTools inspection
+session on a tab yet.", on every OS. Ardia's app makes no request for a source map: React Native's `fetch` follows
 redirects and buffers whole bodies, so it can't enforce the limits such a fetch needs.
 
 **Why not the DevTools frontend's own trace engine.** `third_party/devtools-frontend`'s `models/trace` handlers and
