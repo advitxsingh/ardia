@@ -114,6 +114,17 @@ fun BarSurface(modifier: Modifier = Modifier, plain: Boolean = false, content: @
 fun barFill(): Color = MaterialTheme.colorScheme.surfaceContainer.let { fill -> LocalBarLook.current.tint?.compositeOver(fill) ?: fill }
 
 @Composable
+fun barFieldFill(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
+
+@Composable
+fun newTabPlate(): Modifier = LocalBarLook.current.plusTint?.let { Modifier.background(it, CircleShape) } ?: Modifier
+
+@Composable
+fun PageBarTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = LocalBarLook.current.scheme ?: MaterialTheme.colorScheme, content = content)
+}
+
+@Composable
 fun plusMenuFill(): Color = MenuDefaults.groupStandardContainerColor.let { fill -> LocalBarLook.current.menuTint?.compositeOver(fill) ?: fill }
 
 @Composable
@@ -221,7 +232,7 @@ fun PageBar(
                 .height(Bar.field)
                 .searchAnchor(SearchOrigin.Page)
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
+                .background(barFieldFill())
                 .then(
                     if (pager != null) {
                         Modifier.tabSwipeGesture(pager, onStep, onSwipeUp)
@@ -277,7 +288,7 @@ fun PageBar(
             ArdiaSymbols.plus,
             if (model.isPrivate) "New Incognito Tab" else "New Tab",
             onNewTab,
-            modifier = LocalBarLook.current.plusTint?.let { Modifier.background(it, CircleShape) } ?: Modifier,
+            modifier = newTabPlate(),
         )
     }
 }
@@ -449,7 +460,7 @@ fun DeckBar(
                 .weight(1f)
                 .height(Bar.field)
                 .clip(CircleShape)
-                .background(scheme.surfaceContainerHigh)
+                .background(barFieldFill())
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

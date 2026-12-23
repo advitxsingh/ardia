@@ -488,7 +488,7 @@ fun BrowsingBar(
     val recent = remember(snapshot, tab.id) {
         line.filter { it.id != tab.id }.sortedByDescending { it.lastActiveMs }.take(5).map { it.id to it.title.ifBlank { shownHost(it.url) } }
     }
-    MaterialTheme(colorScheme = LocalBarLook.current.scheme ?: MaterialTheme.colorScheme) {
+    PageBarTheme {
         val topPadding = Bar.inset * dockProgress
         val playerRoom = if (docked) miniPlayerRoom(miniPlayer, Surface.Browsing, false) else 0.dp
         Box(

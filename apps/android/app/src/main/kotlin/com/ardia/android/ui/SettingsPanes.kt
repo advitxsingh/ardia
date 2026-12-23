@@ -532,7 +532,7 @@ internal fun AppearancePane(browser: Browser, sync: AndroidSync?, open: (Setting
     val clarity = (values[SettingKey.GLASS_CLARITY] as? SettingValue.Number)?.v1 ?: 0.5
     val glass = glassClarityOffer(choice.material, interfaceStyle, reduceTransparency = false)
     val syncEnabled = syncStateOf(sync)?.isEnabled == true
-    AppearancePreviewCard(choice, interfaceStyle, clarity)
+    AppearancePreviewCard(choice)
     ColorGroup(browser, choice, syncEnabled, open)
     SchemeGroup(browser, choice, offersSync = syncEnabled)
     InterfaceStyleGroup(browser, choice, interfaceStyle)
