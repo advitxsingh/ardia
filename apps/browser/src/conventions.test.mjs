@@ -1467,6 +1467,52 @@ if (ARGS.includes("--expired")) {
     assert.ok(files.length > 100);
     assert.deepEqual(files.filter((path) => !allowed.has(path) && writes(readFileSync(REPO + path, "utf8"))), [], "add the setting to SettingsKey and keep it in LiveSettings");
   });
+  test("iPhone state animated on its own is read on every pass of a GeometryReader view, so its closure can't keep an old value (#15402)", () => {
+    const blockEnd = (code, start) => {
+      let at = start;
+      for (let depth = 1; at < code.length; at++) {
+        if (code[at] === "{") depth++;
+        if (code[at] === "}" && !--depth) break;
+      }
+      return at;
+    };
+    const unconditional = (code) => {
+      let kept = code;
+      for (const { index, 0: head } of code.matchAll(/\b(?:if|else|switch)\b[^{}\n]*\{/g)) {
+        const start = index + head.length;
+        const end = blockEnd(code, start);
+        const inner = code.slice(start, end);
+        if (!inner.includes("GeometryReader")) kept = kept.slice(0, start) + inner.replace(/\S/g, " ") + kept.slice(end);
+      }
+      return kept.replace(/(?:&&|\|\|| \?\?? ).*/g, "");
+    };
+    const unread = (text) => {
+      const { code } = scanFile(text, "swift");
+      return [...code.matchAll(/^(?:\w+ )*struct \w+.*\{$[\s\S]*?^\}/gm)].flatMap(([view]) => {
+        if (!view.includes("GeometryReader")) return [];
+        const members = new Map([...view.matchAll(/^  (?:[@\w]+(?:\([^)\n]*\))? )*(?:var|func) (\w+)(?:.*[{(]$[\s\S]*?^  \}|.*)/gm)].map(([member, name]) => [name, member]));
+        const states = new Set([...view.matchAll(/^  @State (?:private )?var (\w+)/gm)].map((match) => match[1]));
+        const reached = new Set(["body"]);
+        for (const name of reached) {
+          if (states.has(name)) continue;
+          for (const [, read] of unconditional(members.get(name)).matchAll(/(?<![\w.$])(?:self\.)?([a-zA-Z]\w*)\b(?!:|\s*=(?!=))/g)) if (members.has(read)) reached.add(read);
+        }
+        const alone = [...view.matchAll(/\bwithAnimation(?:\(.*\))? \{\s*(?:self\.)?(\w+) = .*?\s*\}/g)].map((match) => match[1]);
+        return [...new Set(alone)].filter((name) => states.has(name) && !reached.has(name));
+      });
+    };
+    const view = (read, panel, write) => `struct Stage: View {\n  @State private var shown = false\n  var body: some View {\n${read}    GeometryReader { proxy in\n      panel\n    }\n    .onAppear(perform: open)\n  }\n  private var panel: some View {\n    ${panel}\n  }\n  private func open() {\n    ${write}\n  }\n}\n`;
+    const alone = "withAnimation(Motion.fade.delay(0.1)) { shown = true }";
+    for (const panel of ["Color.clear.opacity(hasRows && shown ? 1 : 0)", "if hasRows {\n      Color.clear.opacity(shown ? 1 : 0)\n    }"]) {
+      assert.deepEqual(unread(view("", panel, alone)), ["shown"], panel);
+      assert.deepEqual(unread(view("    let _ = shown\n", panel, alone)), [], panel);
+      assert.deepEqual(unread(view("", panel, "withAnimation(Motion.fade) {\n      ready = true\n      shown = true\n    }")), [], panel);
+    }
+    assert.deepEqual(unread(view("", "Color.clear.opacity(shown ? 1 : 0)", alone)), []);
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/iphone/*.swift"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && !path.includes("/Tests/") && existsSync(REPO + path));
+    assert.ok(files.length > 100);
+    assert.deepEqual(files.flatMap((path) => unread(readFileSync(REPO + path, "utf8")).map((name) => `${path}: start body with let _ = ${name}`)), []);
+  });
   test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
     const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
     const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);

@@ -70,6 +70,7 @@ struct SearchStage: View {
   }
 
   var body: some View {
+    let _ = companionShown
     GeometryReader { proxy in
       let bar = commandBarPlacement(container: proxy)
       let safeTop = max(screenSpace.safeInsets.top - proxy.frame(in: .global).minY, 0)
