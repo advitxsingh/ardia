@@ -27,8 +27,33 @@ struct Measured {
 
 type Shared = Rc<RefCell<Measured>>;
 
-thread_local! {
-    static OPEN_SLOTS: RefCell<HashMap<gpui::WindowId, Shared>> = RefCell::new(HashMap::new());
+mod open_slots {
+    use super::{HashMap, Rc, RefCell, Shared, Window};
+
+    thread_local! {
+        static OPEN: RefCell<HashMap<gpui::WindowId, Shared>> = RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn open(window: &Window, slots: &Shared) {
+        window.restart_collection();
+        let id = window.window_handle().window_id();
+        OPEN.with_borrow_mut(|open| open.insert(id, Rc::clone(slots)));
+    }
+
+    pub(super) fn close(window: &Window, slots: &Shared) {
+        let id = window.window_handle().window_id();
+        OPEN.with_borrow_mut(|open| {
+            if open.get(&id).is_some_and(|open| Rc::ptr_eq(open, slots)) {
+                open.remove(&id);
+            }
+        });
+    }
+
+    pub(super) fn current(window: &Window) -> Option<Shared> {
+        window.note_collection_read();
+        let id = window.window_handle().window_id();
+        OPEN.with_borrow(|open| open.get(&id).cloned())
+    }
 }
 
 #[derive(Clone, Default)]
@@ -46,19 +71,11 @@ impl PageSlots {
         }
         let slots = Self::default();
         let taken = slots.clone();
-        let window_id = window.window_handle().window_id();
-        OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&slots.0)));
+        open_slots::open(window, &slots.0);
         let host = Arc::clone(host);
         let id = id.clone();
         window.defer(cx, move |window, _| {
-            OPEN_SLOTS.with_borrow_mut(|open| {
-                if open
-                    .get(&window_id)
-                    .is_some_and(|open| Rc::ptr_eq(open, &taken.0))
-                {
-                    open.remove(&window_id);
-                }
-            });
+            open_slots::close(window, &taken.0);
             let measured = taken.0.take();
             let holes = holes_by_tab(&measured.frames, &measured.holes);
             if window.shades_foreign_windows() {
@@ -70,8 +87,7 @@ impl PageSlots {
     }
 
     pub(crate) fn current(window: &Window) -> Option<Self> {
-        let window_id = window.window_handle().window_id();
-        OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned().map(PageSlots))
+        open_slots::current(window).map(PageSlots)
     }
 
     pub(crate) fn measure(&self, tab: &TabId) -> impl IntoElement {
@@ -141,9 +157,7 @@ pub fn page_shade(opacity: f32) -> impl IntoElement {
             if opacity.is_nan() || opacity <= 0.0 {
                 return;
             }
-            let window_id = window.window_handle().window_id();
-            let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned())
-            else {
+            let Some(measured) = open_slots::current(window) else {
                 return;
             };
             let mut shaded = measured.borrow_mut();
@@ -169,7 +183,6 @@ fn push_hole(measured: &Shared, below: Option<usize>, hole: PageHole) {
 }
 
 fn record_hole(
-    window_id: gpui::WindowId,
     measured: &Shared,
     below: Option<usize>,
     hole: PageHole,
@@ -180,8 +193,8 @@ fn record_hole(
     crate::window::panes::note_hole_in(pane);
     crate::window::parts::note_hole_in(parts);
     crate::window::parts::on_reuse(|| {
-        Rc::new(move |_: &mut gpui::Window, _: &mut gpui::App| {
-            if let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) {
+        Rc::new(move |window: &mut gpui::Window, _: &mut gpui::App| {
+            if let Some(measured) = open_slots::current(window) {
                 push_hole(&measured, None, hole);
             }
         })
@@ -206,8 +219,7 @@ fn record_drawn_hole(
     pane: Option<gpui::EntityId>,
     parts: &[gpui::EntityId],
 ) {
-    let window_id = window.window_handle().window_id();
-    let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
+    let Some(measured) = open_slots::current(window) else {
         return;
     };
     if !has_area(bounds) {
@@ -222,7 +234,7 @@ fn record_drawn_hole(
     let whole = covering_frame(drawn.bounds, scale).unwrap_or(frame);
     let radius = hole_radius(radius, crate::scale::current(), window.paint_scale(), scale);
     for hole in clipped_hole(whole, frame, radius) {
-        record_hole(window_id, &measured, None, hole, pane, parts);
+        record_hole(&measured, None, hole, pane, parts);
     }
 }
 
@@ -525,20 +537,19 @@ fn within_budget(surfaces: Vec<Surface>) -> Vec<Surface> {
 
 fn record_covered_surfaces(
     window: &Window,
-    window_id: gpui::WindowId,
     start: usize,
     below: Option<usize>,
     pane: Option<gpui::EntityId>,
     parts: &[gpui::EntityId],
 ) {
-    let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
+    let Some(measured) = open_slots::current(window) else {
         return;
     };
     let scale = window.scale_factor();
     for (bounds, radius) in merged_surfaces(window.painted_surfaces_since(start)) {
         if let Some(frame) = covering_frame(bounds, scale) {
             let hole = PageHole::new(frame, hole_radius(f32::from(radius), 1.0, 1.0, scale));
-            record_hole(window_id, &measured, below, hole, pane, parts);
+            record_hole(&measured, below, hole, pane, parts);
         }
     }
 }
@@ -573,17 +584,13 @@ impl gpui::Element for PageHoleCover {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let window_id = window.window_handle().window_id();
-        self.below = OPEN_SLOTS.with_borrow(|open| {
-            open.get(&window_id)
-                .map(|measured| measured.borrow().frames.len())
-        });
+        self.below = open_slots::current(window).map(|measured| measured.borrow().frames.len());
         if self.below.is_some() {
             let pane = self.pane;
             let parts = self.parts.clone();
             window.with_deferred_paint_hook(
                 Rc::new(move |window, start| {
-                    record_covered_surfaces(window, window_id, start, None, pane, &parts);
+                    record_covered_surfaces(window, start, None, pane, &parts);
                 }),
                 |window| {
                     self.child.prepaint(window, cx);
@@ -609,14 +616,7 @@ impl gpui::Element for PageHoleCover {
         let Some(below) = self.below else {
             return;
         };
-        record_covered_surfaces(
-            window,
-            window.window_handle().window_id(),
-            start,
-            Some(below),
-            self.pane,
-            &self.parts,
-        );
+        record_covered_surfaces(window, start, Some(below), self.pane, &self.parts);
     }
 }
 
@@ -1954,6 +1954,248 @@ mod tests {
         browser
     }
 
+    fn page_is_covered(browser: &crate::tests::support::Browser) -> bool {
+        let (tab, page) = browser.host.measured_page_slots()[0].clone();
+        browser
+            .host
+            .measured_page_holes_for(&tab)
+            .iter()
+            .any(|hole| {
+                hole.frame.x <= page.x
+                    && hole.frame.y <= page.y
+                    && hole.frame.x + hole.frame.width >= page.x + page.width
+                    && hole.frame.y + hole.frame.height >= page.y + page.height
+            })
+    }
+
+    fn renaming_a_folder(cx: &mut gpui::TestAppContext) -> crate::tests::support::Browser {
+        let browser = slotted_browser(cx);
+        assert!(!page_is_covered(&browser));
+        cx.update_window(browser.handle.into(), |_, window, cx| {
+            drop(crate::alert::prompt_text(
+                window,
+                cx,
+                &crate::host::TextPrompt {
+                    title: "Rename Folder".into(),
+                    message: String::new(),
+                    value: "Work".into(),
+                    placeholder: "Folder".into(),
+                    confirm: "Update".into(),
+                },
+            ));
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        assert!(page_is_covered(&browser), "the prompt opens over the page");
+        browser
+    }
+
+    fn type_into_the_prompt(
+        browser: &crate::tests::support::Browser,
+        cx: &mut gpui::TestAppContext,
+        key: &str,
+        with_the_window: bool,
+    ) {
+        let key = gpui::Keystroke::parse(key).expect("a key");
+        cx.update_window(browser.handle.into(), |root, window, cx| {
+            window.dispatch_keystroke(key, cx);
+            if with_the_window {
+                cx.notify(root.entity_id());
+            }
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    fn redraw_the_window_alone(
+        browser: &crate::tests::support::Browser,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let drawn = browser.view(cx, |view| view.root_renders());
+        browser
+            .handle
+            .update(cx, |_, _, cx| cx.notify())
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert_eq!(browser.view(cx, |view| view.root_renders()), drawn + 1);
+    }
+
+    #[gpui::test]
+    fn an_untouched_prompt_covers_the_page_until_it_closes(cx: &mut gpui::TestAppContext) {
+        let browser = renaming_a_folder(cx);
+        for _ in 0..2 {
+            redraw_the_window_alone(&browser, cx);
+            assert!(page_is_covered(&browser));
+        }
+        cx.update_window(browser.handle.into(), |_, window, cx| {
+            let prompt = window.active_prompt_id().expect("the prompt is open");
+            window.dismiss_prompt(prompt, cx);
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+        assert!(!page_is_covered(&browser));
+    }
+
+    #[gpui::test]
+    fn typing_in_a_prompt_as_the_window_redraws_keeps_the_page_covered(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let browser = renaming_a_folder(cx);
+        type_into_the_prompt(&browser, cx, "a", false);
+        let drawn = browser.view(cx, |view| view.root_renders());
+        type_into_the_prompt(&browser, cx, "b", true);
+        assert_eq!(browser.view(cx, |view| view.root_renders()), drawn + 1);
+        assert!(page_is_covered(&browser));
+    }
+
+    #[gpui::test]
+    fn a_prompt_drawn_without_the_window_covers_the_page_when_the_window_redraws(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let browser = renaming_a_folder(cx);
+        for _ in 0..2 {
+            let drawn = browser.view(cx, |view| view.root_renders());
+            cx.update_window(browser.handle.into(), |_, window, cx| {
+                cx.notify(window.active_prompt_id().expect("the prompt is open"));
+            })
+            .expect("the window is open");
+            cx.run_until_parked();
+            assert_eq!(
+                browser.view(cx, |view| view.root_renders()),
+                drawn,
+                "the prompt draws again without the window"
+            );
+            redraw_the_window_alone(&browser, cx);
+            assert!(page_is_covered(&browser));
+        }
+    }
+
+    struct NestedCard {
+        renders: usize,
+    }
+
+    impl gpui::Render for NestedCard {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.renders += 1;
+            div()
+                .relative()
+                .w(gpui::px(200.0))
+                .h(gpui::px(100.0))
+                .child(page_hole(0.0))
+        }
+    }
+
+    struct CardHolder {
+        card: gpui::Entity<NestedCard>,
+    }
+
+    impl gpui::Render for CardHolder {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().child(self.card.clone())
+        }
+    }
+
+    struct NestedHoleProbe {
+        host: Arc<dyn crate::UiHost>,
+        holder: gpui::Entity<CardHolder>,
+        card: gpui::Entity<NestedCard>,
+        renders: usize,
+    }
+
+    impl gpui::Render for NestedHoleProbe {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            self.renders += 1;
+            let slots = PageSlots::collect(&self.host, &WindowId::new("probe"), window, cx)
+                .expect("the mock host tracks page slots");
+            div()
+                .size_full()
+                .relative()
+                .child(slots.measure(&TabId::new("page")))
+                .child(self.holder.clone())
+                .child(
+                    div()
+                        .relative()
+                        .w(gpui::px(20.0))
+                        .h(gpui::px(10.0))
+                        .child(page_hole(0.0)),
+                )
+        }
+    }
+
+    fn open_nested_probe(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Arc<crate::mock::MockUiHost>,
+        gpui::WindowHandle<NestedHoleProbe>,
+    ) {
+        let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("nested-hole"),
+        )));
+        mock.enable_page_slots();
+        let host: Arc<dyn crate::UiHost> = mock.clone();
+        let probe = cx.add_window(|_, cx| {
+            let card = cx.new(|_| NestedCard { renders: 0 });
+            NestedHoleProbe {
+                host,
+                holder: cx.new(|_| CardHolder { card: card.clone() }),
+                card,
+                renders: 0,
+            }
+        });
+        cx.run_until_parked();
+        (mock, probe)
+    }
+
+    #[gpui::test]
+    fn a_nested_views_hole_is_cut_each_time_its_own_window_measures_its_pages(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (mock, probe) = open_nested_probe(cx);
+        let (_, other) = open_nested_probe(cx);
+        let renders = |cx: &mut gpui::TestAppContext,
+                       probe: gpui::WindowHandle<NestedHoleProbe>| {
+            probe
+                .read_with(cx, |probe, cx| (probe.renders, probe.card.read(cx).renders))
+                .expect("the probe is open")
+        };
+        let elsewhere = renders(cx, other);
+        for _ in 0..2 {
+            let (roots, cards) = renders(cx, probe);
+            probe
+                .update(cx, |probe, _, cx| cx.notify(probe.card.entity_id()))
+                .expect("the probe is open");
+            cx.run_until_parked();
+            assert_eq!(
+                renders(cx, probe),
+                (roots, cards + 1),
+                "the card draws again without its window"
+            );
+            for redraws in 1..=2 {
+                probe
+                    .update(cx, |_, _, cx| cx.notify())
+                    .expect("the probe is open");
+                cx.run_until_parked();
+                assert_eq!(mock.measured_page_holes().len(), 2);
+                let asked = probe
+                    .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                    .expect("the probe is open");
+                cx.run_until_parked();
+                assert_eq!(asked, 0, "measuring asks for no further frame");
+                assert_eq!(renders(cx, probe), (roots + redraws, cards + 1 + redraws));
+            }
+        }
+        assert_eq!(
+            renders(cx, other),
+            elsewhere,
+            "another window's cards are left alone"
+        );
+    }
+
     #[gpui::test]
     fn a_press_in_the_page_closes_an_open_menu_as_the_click_catcher_would(
         cx: &mut gpui::TestAppContext,
@@ -2091,12 +2333,11 @@ mod tests {
     ) {
         let visual = cx.add_empty_window();
         visual.update(|window, cx| {
-            let window_id = window.window_handle().window_id();
             let measured: Shared = Rc::new(RefCell::new(Measured::default()));
-            OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&measured)));
+            open_slots::open(window, &measured);
             let hole = PageHole::new(Rect::new(10.0, 20.0, 30.0, 40.0), 4.0);
             let hooks = crate::window::parts::collecting_reuse_hooks(|| {
-                record_hole(window_id, &measured, None, hole, None, &[])
+                record_hole(&measured, None, hole, None, &[])
             });
             assert_eq!(measured.borrow().holes, vec![(0, hole)]);
             assert_eq!(
@@ -2113,7 +2354,7 @@ mod tests {
                 vec![(0, hole)],
                 "reusing the cached part measures its hole again"
             );
-            OPEN_SLOTS.with_borrow_mut(|open| open.remove(&window_id));
+            open_slots::close(window, &measured);
         });
     }
 

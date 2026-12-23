@@ -302,6 +302,7 @@ pub(crate) struct RetainedState {
     pub(crate) view_retention: bool,
     /// Records reads of the pointer and modifier keys while views are drawn.
     pub(crate) ambient_reads: crate::fast::dependencies::AmbientReads,
+    pub(crate) collection: crate::fast::dependencies::StateVersion,
     /// Room to sort out the layout keys a spliced view keeps, kept from one
     /// splice to the next. See [`crate::fast::splice`].
     pub(crate) splice_keys: FxHashSet<u64>,
@@ -332,6 +333,7 @@ impl RetainedState {
     pub(crate) fn new(cx: &App) -> Self {
         RetainedState {
             ambient_reads: cx.ambient_reads(),
+            collection: Default::default(),
             subtree_stack: Vec::new(),
             dirty_subtrees: FxHashSet::default(),
             subtrees_dirty_next_frame: FxHashSet::default(),
@@ -742,6 +744,18 @@ impl Window {
         self.retained_state
             .stale_probes
             .insert(view, Rc::new(stale));
+    }
+
+    #[allow(missing_docs)]
+    pub fn restart_collection(&self) {
+        self.retained_state.collection.bump();
+    }
+
+    #[allow(missing_docs)]
+    pub fn note_collection_read(&self) {
+        self.retained_state
+            .ambient_reads
+            .note_state(&self.retained_state.collection);
     }
 
     /// Sets whether a view is drawn again from what it drew on the last frame

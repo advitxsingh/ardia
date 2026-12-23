@@ -275,6 +275,14 @@ impl AmbientReads {
         }
     }
 
+    pub(crate) fn note_state(&self, version: &StateVersion) {
+        if self.recordings.get() > 0 {
+            self.states
+                .borrow_mut()
+                .push((version.clone(), version.get()));
+        }
+    }
+
     pub(crate) fn focus_changed(&self, id: crate::FocusId) {
         if let Some(version) = self.focus.borrow().get(id) {
             version.bump();
