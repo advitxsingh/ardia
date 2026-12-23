@@ -87,7 +87,7 @@ pub fn kept_awake_reason(kept_by: &[i32]) -> KeptAwake {
     else {
         return KeptAwake::Other;
     };
-    match code {
+    match *code {
         -1 => KeptAwake::NoPage,
         5 => KeptAwake::Audio,
         8 => KeptAwake::PictureInPicture,
