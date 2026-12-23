@@ -440,7 +440,8 @@ struct DuoSidebar: View {
       .contentShape(.rect)
     }
     .buttonStyle(.ardiaRow)
-    .accessibilityLabel(DuoTabTitle.newTab)
+    .accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))
+    .accessibilityInputLabels(DuoTabTitle.newTabNames(incognito: incognito))
   }
 
   private func editAddress() {

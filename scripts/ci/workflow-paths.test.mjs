@@ -6149,13 +6149,26 @@ test("a change to any workflow runs the GPUI planner tests", () => {
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("every release workflow gates every entry job to .github/OWNER.td", () => {
-  const owners = repoFile(".github/OWNER.td")
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line && !line.startsWith("#"));
+test("every release workflow gates every entry job to its allowlist file", () => {
+  const readLogins = (file) =>
+    repoFile(file)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"));
+  const owners = readLogins(".github/OWNER.td");
+  const mobileReleasers = readLogins(".github/MOBILE_RELEASERS.td");
   assert.ok(owners.length > 0, ".github/OWNER.td must list at least one owner");
-  for (const name of ["release.yml", "ios-release.yml", "android-release.yml", "mobile-release.yml"]) {
+  assert.ok(mobileReleasers.length > 0, ".github/MOBILE_RELEASERS.td must list at least one releaser");
+  for (const owner of owners) {
+    assert.ok(mobileReleasers.includes(owner), `.github/MOBILE_RELEASERS.td must include owner ${owner}`);
+  }
+  const gates = [
+    ["release.yml", ".github/OWNER.td", owners],
+    ["ios-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
+    ["android-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
+    ["mobile-release.yml", ".github/MOBILE_RELEASERS.td", mobileReleasers],
+  ];
+  for (const [name, listFile, expected] of gates) {
     const doc = YAML.parse(workflow(name), { merge: true });
     const jobs = Object.entries(doc.jobs ?? {});
     assert.ok(jobs.length > 0, `${name} has no jobs`);
@@ -6164,8 +6177,8 @@ test("every release workflow gates every entry job to .github/OWNER.td", () => {
       const cond = String(job.if ?? "");
       for (const field of ["github.actor", "github.triggering_actor"]) {
         const match = new RegExp(`contains\\(fromJSON\\('(\\[[^']*\\])'\\),\\s*${field.replace(".", "\\.")}\\)`).exec(cond);
-        assert.ok(match, `${name} entry job ${jobId} must gate ${field} to .github/OWNER.td`);
-        assert.deepEqual(JSON.parse(match[1]).sort(), [...owners].sort(), `${name} ${jobId} ${field} list must match .github/OWNER.td`);
+        assert.ok(match, `${name} entry job ${jobId} must gate ${field} to ${listFile}`);
+        assert.deepEqual(JSON.parse(match[1]).sort(), [...expected].sort(), `${name} ${jobId} ${field} list must match ${listFile}`);
       }
     }
   }
