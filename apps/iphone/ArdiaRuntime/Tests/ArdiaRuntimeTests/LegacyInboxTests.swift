@@ -14,6 +14,8 @@ struct LegacyInboxTests {
     scratch = try Scratch()
   }
 
+  static let loadLedger: (URL) throws -> InboxLedger = InboxLedger.load
+
   static let inboxJSON = """
     {"v":2,"readUpTo":3,"applied":["k-done"],"entries":[\
     {"id":1,"received":[{"key":"k-done","url":"https://done.example","title":"Done","fromDevice":"Mac","fromDeviceId":"m1","sentAt":1,"profileSyncId":"p1"},\
@@ -60,13 +62,13 @@ struct LegacyInboxTests {
     #expect(LegacyPhoneInbox.parse(Data(text.utf8)) == nil)
   }
 
-  @Test func ledgerSurvivesARestartAndForgetsTheOldest() {
+  @Test func ledgerSurvivesARestartAndForgetsTheOldest() throws {
     let file = scratch.paths.inboxLedger
     var ledger = InboxLedger()
     ledger.remember((0..<(InboxLedger.memory + 5)).map { InboxLedger.tab("k\($0)") })
     ledger.finishedDigest = "abc"
     #expect(ledger.save(to: file))
-    let loaded = InboxLedger.load(file)
+    let loaded = try Self.loadLedger(file)
     #expect(loaded == ledger)
     #expect(!loaded.contains(InboxLedger.tab("k0")))
     #expect(loaded.contains(InboxLedger.tab("k\(InboxLedger.memory + 4)")))
@@ -94,11 +96,11 @@ struct LegacyInboxTests {
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
     #expect(await sync.legacyInboxAllowsSync() == false)
     #expect(sync.isHeldByLegacyInbox)
-    #expect(InboxLedger.load(scratch.paths.inboxLedger).finishedDigest == nil)
+    #expect(try Self.loadLedger(scratch.paths.inboxLedger).finishedDigest == nil)
     try inbox.write(to: file)
     #expect(await sync.legacyInboxAllowsSync())
     #expect(!sync.isHeldByLegacyInbox)
-    #expect(InboxLedger.load(scratch.paths.inboxLedger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
+    #expect(try Self.loadLedger(scratch.paths.inboxLedger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
     await runtime.close()
   }
 
@@ -114,12 +116,12 @@ struct LegacyInboxTests {
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
     #expect(await sync.legacyInboxAllowsSync() == false)
     #expect(sync.isHeldByLegacyInbox)
-    #expect(InboxLedger.load(scratch.paths.inboxLedger).finishedDigest == nil)
+    #expect(try Self.loadLedger(scratch.paths.inboxLedger).finishedDigest == nil)
     try inbox.write(to: file)
     #expect(await sync.legacyInboxAllowsSync())
     #expect(!sync.isHeldByLegacyInbox)
-    #expect(InboxLedger.load(scratch.paths.inboxLedger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
-    #expect(InboxLedger.load(scratch.paths.inboxLedger).finishedDigest != nil)
+    #expect(try Self.loadLedger(scratch.paths.inboxLedger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
+    #expect(try Self.loadLedger(scratch.paths.inboxLedger).finishedDigest != nil)
     await runtime.close()
   }
 
@@ -161,10 +163,10 @@ struct LegacyInboxTests {
     let reopenedLibrary = LiveLibrarySource(runtime: again, downloadsDirectory: nil, actions: .none)
     await relaunched.start()
     #expect(try await reopenedLibrary.history(query: "").map(\.url) == [url])
-    #expect(InboxLedger.load(ledger).finishedDigest == nil)
+    #expect(try Self.loadLedger(ledger).finishedDigest == nil)
     try FileManager.default.removeItem(at: blocked)
     #expect(await relaunched.cycleNow() == false)
-    #expect(InboxLedger.load(ledger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
+    #expect(try Self.loadLedger(ledger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
     #expect(try await reopenedLibrary.history(query: "").map(\.url) == [url])
     let next = Self.replayJSON.replacingOccurrences(of: #""id":1"#, with: #""id":2"#)
     try Data(next.utf8).write(to: file)
@@ -198,7 +200,7 @@ struct LegacyInboxTests {
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
     await sync.start()
     #expect(await sync.replayLegacyInbox())
-    let upgraded = InboxLedger.load(scratch.paths.inboxLedger)
+    let upgraded = try Self.loadLedger(scratch.paths.inboxLedger)
     #expect(upgraded.finishedDigest == inbox.digest)
     #expect(!upgraded.contains(old))
     for removal in inbox.removals {
@@ -234,7 +236,7 @@ struct LegacyInboxTests {
     #expect(try await library.history(query: "").map(\.url) == ["https://gone.example/"])
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
     await sync.start()
-    let upgraded = InboxLedger.load(scratch.paths.inboxLedger)
+    let upgraded = try Self.loadLedger(scratch.paths.inboxLedger)
     if scenario == "unchanged" {
       #expect(await sync.replayLegacyInbox())
       #expect(!upgraded.contains(old))
@@ -299,7 +301,34 @@ struct LegacyInboxTests {
     #expect(runtime.tabsSnapshot().tabs.count { $0.url.hasPrefix("https://one.example/") } == 1)
     let library = LiveLibrarySource(runtime: runtime, downloadsDirectory: nil, actions: .none)
     #expect(try await library.history(query: "").map(\.url) == ["https://kept.example/"])
-    #expect(InboxLedger.load(scratch.paths.inboxLedger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
+    #expect(try Self.loadLedger(scratch.paths.inboxLedger).finishedDigest == LegacyPhoneInbox.read(file)?.digest)
+    await runtime.close()
+  }
+
+  func setPermissions(_ permissions: Int, of file: URL) throws {
+    try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: file.path(percentEncoded: false))
+  }
+
+  @Test func anUnreadableLedgerHoldsTheReplayInsteadOfReopeningClosedTabs() async throws {
+    let file = scratch.paths.legacyPhoneInbox
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(Self.replayJSON.utf8).write(to: file)
+    let inbox = try #require(LegacyPhoneInbox.read(file))
+    let ledger = scratch.paths.inboxLedger
+    #expect(InboxLedger(handled: [InboxLedger.tab("k1")], finishedDigest: inbox.digest).save(to: ledger))
+    let before = try Data(contentsOf: ledger)
+    let (runtime, report) = await scratch.openRuntime()
+    #expect(report.phase == .open)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone")
+    try setPermissions(0, of: ledger)
+    #expect(await sync.legacyInboxAllowsSync() == false)
+    #expect(sync.isHeldByLegacyInbox)
+    #expect(runtime.tabsSnapshot().tabs.count { $0.url.hasPrefix("https://one.example/") } == 0)
+    try setPermissions(0o600, of: ledger)
+    #expect(await sync.legacyInboxAllowsSync())
+    #expect(!sync.isHeldByLegacyInbox)
+    #expect(runtime.tabsSnapshot().tabs.count { $0.url.hasPrefix("https://one.example/") } == 0)
+    #expect(try Data(contentsOf: ledger) == before)
     await runtime.close()
   }
 
@@ -387,6 +416,27 @@ struct LegacyInboxTests {
     #expect(LegacyShareInbox.handOff(system: system, ledgerFile: scratch.paths.legacySharesLedger, now: now.addingTimeInterval(60)) == 0)
     let outbox = system.appending(path: "Outbox", directoryHint: .isDirectory)
     #expect(try FileManager.default.contentsOfDirectory(atPath: outbox.path(percentEncoded: false)).count == 1)
+  }
+
+  @Test func anUnreadableShareLedgerIsKeptAndHandsNothingOff() throws {
+    let system = try #require(scratch.paths.appGroupSystem)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let open = UUID()
+    try writeShare(open, share(open, action: #"{"open":{}}"#, created: now.addingTimeInterval(-60)), in: system)
+    let data = scratch.paths.data
+    try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+    try JSONEncoder().encode([open.uuidString]).write(to: data.appending(path: LegacyExpoShares.fileName))
+    let ledger = scratch.paths.legacySharesLedger
+    #expect(InboxLedger(handled: [UUID(), open].map(InboxLedger.share)).save(to: ledger))
+    let before = try Data(contentsOf: ledger)
+
+    try setPermissions(0, of: ledger)
+    #expect(LegacyShareInbox.handOff(system: system, ledgerFile: ledger, now: now) == 0)
+    LegacyExpoShares.settle(data: data, system: system, ledgerFile: ledger)
+    try setPermissions(0o600, of: ledger)
+    #expect(LegacyShareInbox.handOff(system: system, ledgerFile: ledger, now: now) == 0)
+    #expect(try Data(contentsOf: ledger) == before)
+    #expect(!DurableFile.exists(system.appending(path: "Outbox", directoryHint: .isDirectory)))
   }
 
   @Test func convertedSharesOpenAsTabsThroughTheCore() async throws {
