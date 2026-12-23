@@ -2349,10 +2349,14 @@ mod linux_host {
             atom(engine, b"_NET_WM_STATE_MAXIMIZED_HORZ"),
         ];
         let fullscreen = [atom(engine, b"_NET_WM_STATE_FULLSCREEN")];
+        let tiled = [1 << 6];
         let mut id = 120;
         for (atoms, wrap) in [
             (&maximized[..], WindowBounds::Maximized as fn(_) -> _),
             (&fullscreen[..], WindowBounds::Fullscreen),
+            (&maximized[..1], WindowBounds::Windowed),
+            (&maximized[1..], WindowBounds::Windowed),
+            (&tiled[..], WindowBounds::Windowed),
         ] {
             for (move_only, configure_first, dispatch_between) in
                 [false, true].into_iter().flat_map(|move_only| {
@@ -2363,7 +2367,28 @@ mod linux_host {
                 id += 1;
                 let (window, xid) = open_window(platform, id);
                 host.pump_until(|| is_viewable(engine, xid), "the window to map");
+                let settled = [40, 60, 820, 620];
+                place(engine, xid, settled);
+                host.pump_until(
+                    || device_bounds(window.as_ref()) == settled,
+                    "a normal resize",
+                );
+                window.confirm_window_bounds();
                 let normal = window.bounds();
+                let state_seen = Rc::new(Cell::new(false));
+                let seen = state_seen.clone();
+                let (property, kind) = if atoms == tiled {
+                    window.on_resize(Box::new(move |_, _| seen.set(true)));
+                    (
+                        atom(engine, b"_GTK_EDGE_CONSTRAINTS"),
+                        xproto::AtomEnum::CARDINAL,
+                    )
+                } else {
+                    window.on_moved(Box::new(move || seen.set(true)));
+                    (atom(engine, b"_NET_WM_STATE"), xproto::AtomEnum::ATOM)
+                };
+                let changed =
+                    || window.is_maximized() || window.is_fullscreen() || state_seen.get();
                 let initial = device_bounds(window.as_ref());
                 let target = if move_only {
                     [initial[0] + 120, initial[1] + 90, initial[2], initial[3]]
@@ -2371,6 +2396,12 @@ mod linux_host {
                     [0, 0, 1050, 800]
                 };
                 if configure_first {
+                    let intermediate = [target[0], initial[1], initial[2], initial[3]];
+                    place(engine, xid, intermediate);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == intermediate,
+                        "the first step of a move and resize",
+                    );
                     place(engine, xid, target);
                     if dispatch_between {
                         host.pump_until(
@@ -2379,30 +2410,22 @@ mod linux_host {
                         );
                     }
                 }
+                state_seen.set(false);
                 engine
-                    .change_property32(
-                        xproto::PropMode::REPLACE,
-                        xid,
-                        atom(engine, b"_NET_WM_STATE"),
-                        xproto::AtomEnum::ATOM,
-                        atoms,
-                    )
+                    .change_property32(xproto::PropMode::REPLACE, xid, property, kind, atoms)
                     .unwrap();
                 engine.sync().unwrap();
                 if !configure_first {
                     if dispatch_between {
                         host.pump_until(
-                            || window.is_maximized() || window.is_fullscreen(),
+                            changed,
                             "window state before the window manager changes geometry",
                         );
                     }
                     place(engine, xid, target);
                 }
                 host.pump_until(
-                    || {
-                        device_bounds(window.as_ref()) == target
-                            && (window.is_maximized() || window.is_fullscreen())
-                    },
+                    || device_bounds(window.as_ref()) == target && changed(),
                     "the window manager's state and geometry",
                 );
                 assert_eq!(
@@ -2421,16 +2444,36 @@ mod linux_host {
                             .borrow_mut()
                             .push(weak.upgrade().unwrap().window_bounds());
                     }));
-                    place(engine, xid, initial);
+                    let restored = [65, 85, 880, 640];
+                    place(engine, xid, restored);
+                    if dispatch_between {
+                        host.pump_until(
+                            || device_bounds(window.as_ref()) == restored,
+                            "the restore before unmaximizing",
+                        );
+                    }
                     engine
                         .delete_property(xid, atom(engine, b"_NET_WM_STATE"))
                         .unwrap();
                     engine.sync().unwrap();
                     host.pump_until(
-                        || window.window_bounds() == WindowBounds::Windowed(normal),
+                        || device_bounds(window.as_ref()) == restored && !window.is_maximized(),
                         "the window to return to its normal size",
                     );
-                    assert_eq!(*observed.borrow(), [WindowBounds::Windowed(normal)]);
+                    let restored = window.bounds();
+                    assert_eq!(*observed.borrow(), [WindowBounds::Windowed(restored)]);
+                    engine
+                        .change_property32(
+                            xproto::PropMode::REPLACE,
+                            xid,
+                            property,
+                            kind,
+                            &maximized,
+                        )
+                        .unwrap();
+                    engine.sync().unwrap();
+                    host.pump_until(|| window.is_maximized(), "maximize again after restoring");
+                    assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
                 }
             }
         }
@@ -3032,6 +3075,30 @@ mod linux_host {
             [526, 328, 700, 500],
             "a framed window moved with its frame reports the frame's new place"
         );
+        engine
+            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(320))
+            .unwrap();
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((450, 400)));
+        host.pump_until(
+            || device_bounds(window.as_ref())[0] == 326,
+            "the pointer to report the frame's move without ConfigureNotify",
+        );
+        let normal = window.bounds();
+        engine
+            .change_property32(
+                xproto::PropMode::REPLACE,
+                xid,
+                atom(engine, b"_NET_WM_STATE"),
+                xproto::AtomEnum::ATOM,
+                &[
+                    atom(engine, b"_NET_WM_STATE_MAXIMIZED_VERT"),
+                    atom(engine, b"_NET_WM_STATE_MAXIMIZED_HORZ"),
+                ],
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(|| window.is_maximized(), "maximize after the frame moved");
+        assert_eq!(window.window_bounds(), WindowBounds::Maximized(normal));
         drop(window);
         engine.destroy_window(frame).unwrap();
         engine.sync().unwrap();

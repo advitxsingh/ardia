@@ -105,11 +105,18 @@ struct InProgressConfigure {
 }
 
 impl InProgressConfigure {
-    fn resolve_size(&mut self, unmaximized: bool, inset: Pixels, normal: &mut Bounds<Pixels>) {
+    fn resolve_size(
+        &mut self,
+        was_maximized: bool,
+        was_fullscreen_or_tiled: bool,
+        inset: Pixels,
+        normal: &mut Bounds<Pixels>,
+    ) {
         if self.fullscreen || self.maximized {
             return;
         }
-        self.size = if unmaximized && !self.tiling.is_tiled() {
+        let restore_normal = was_maximized || (self.size.is_none() && was_fullscreen_or_tiled);
+        self.size = if restore_normal && !self.tiling.is_tiled() {
             Some(normal.size)
         } else {
             compute_outer_size(inset, self.size, self.tiling)
@@ -772,6 +779,25 @@ mod placement_tests {
     use super::*;
 
     #[test]
+    fn leaving_fullscreen_or_tiling_without_a_size_restores_the_normal_frame() {
+        let original = gpui::size(px(960.), px(630.));
+        for constrained in [false, true] {
+            let mut normal = Bounds::new(Point::default(), original);
+            let mut configure = InProgressConfigure {
+                size: None,
+                fullscreen: false,
+                maximized: false,
+                resizing: false,
+                visibility: WindowVisibility::Visible,
+                tiling: Tiling::default(),
+            };
+            configure.resolve_size(false, constrained, px(8.), &mut normal);
+            assert_eq!(configure.size, constrained.then_some(original));
+            assert_eq!(normal.size, original);
+        }
+    }
+
+    #[test]
     fn tiling_keeps_the_normal_size_even_when_leaving_maximized() {
         let original = gpui::size(px(1064.), px(684.));
         let requested = gpui::size(px(840.), px(1050.));
@@ -793,7 +819,7 @@ mod placement_tests {
                         visibility: WindowVisibility::Visible,
                         tiling,
                     };
-                    configure.resolve_size(unmaximized, px(inset), &mut normal);
+                    configure.resolve_size(unmaximized, false, px(inset), &mut normal);
                     let horizontal = 2 - (edges & 12).count_ones();
                     let vertical = 2 - (edges & 3).count_ones();
                     let outer = gpui::size(
@@ -1282,9 +1308,6 @@ impl WaylandWindow {
             super::remember_shell(shell);
         }
 
-        // Kick things off
-        surface.commit();
-
         Ok((this, surface.id()))
     }
 }
@@ -1682,9 +1705,12 @@ impl WaylandWindowStatePtr {
                 let mut state = self.state.borrow_mut();
 
                 if let Some(mut configure) = state.in_progress_configure.take() {
-                    let got_unmaximized = state.maximized && !configure.maximized;
+                    let was_maximized = state.maximized;
+                    let was_fullscreen_or_tiled = state.fullscreen || state.tiling.is_tiled();
                     let fullscreen_changed = state.fullscreen != configure.fullscreen;
-                    let mode_changed = fullscreen_changed || state.maximized != configure.maximized;
+                    let mode_changed = fullscreen_changed
+                        || state.maximized != configure.maximized
+                        || state.tiling != configure.tiling;
                     state.fullscreen = configure.fullscreen;
                     state.maximized = configure.maximized;
                     state.tiling = configure.tiling;
@@ -1700,7 +1726,8 @@ impl WaylandWindowStatePtr {
                             state.resize_throttle = true;
                         }
                         configure.resolve_size(
-                            got_unmaximized,
+                            was_maximized,
+                            was_fullscreen_or_tiled,
                             state.inset(),
                             &mut state.window_bounds,
                         );
@@ -2334,6 +2361,11 @@ impl rwh::HasDisplayHandle for WaylandWindow {
 }
 
 impl PlatformWindow for WaylandWindow {
+    fn map_window(&mut self) -> anyhow::Result<()> {
+        self.borrow().surface.commit();
+        Ok(())
+    }
+
     fn bounds(&self) -> Bounds<Pixels> {
         self.borrow().bounds
     }

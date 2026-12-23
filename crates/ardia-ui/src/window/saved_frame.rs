@@ -59,16 +59,18 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
             .into_iter()
             .flat_map(|display| {
                 let id = display.id();
-                let visible = display.visible_bounds();
-                display.monitor_bounds().into_iter().map(move |monitor| {
-                    (
-                        id,
-                        Display {
-                            bounds: fit_rect(monitor),
-                            visible: fit_rect(monitor.intersect(&visible)),
-                        },
-                    )
-                })
+                display
+                    .monitor_bounds()
+                    .into_iter()
+                    .map(move |(monitor, visible)| {
+                        (
+                            id,
+                            Display {
+                                bounds: fit_rect(monitor),
+                                visible: fit_rect(visible),
+                            },
+                        )
+                    })
             })
             .unzip();
         let primary = cx.primary_display().map(|primary| primary.id());
@@ -140,19 +142,18 @@ pub fn watch(
     let mut last = placement(window.window_bounds());
     let x11 = cx.compositor_name() == "X11";
     cx.observe_window_bounds(window, move |_, window, cx| {
-        if !window.is_visible() {
+        if window.is_visible()
+            && let Some(placed) = observed_placement(window.window_bounds(), last, x11)
+            && last.replace(placed) != Some(placed)
+        {
+            note(&host, &id, placed);
+        } else if !x11 {
             return;
         }
-        let Some(placed) = observed_placement(window.window_bounds(), last, x11) else {
-            return;
-        };
-        if last.replace(placed) == Some(placed) {
-            return;
-        }
-        note(&host, &id, placed);
         let id = id.clone();
-        let save_later = cx.spawn(async move |_, cx| {
+        let save_later = cx.spawn_in(window, async move |view, cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
+            let _ = view.update_in(cx, |_, window, _| window.confirm_window_bounds());
             flush(&id);
         });
         drop(timer.replace(save_later));

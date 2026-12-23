@@ -789,8 +789,8 @@ pub trait PlatformDisplay: Debug {
     }
 
     #[allow(missing_docs)]
-    fn monitor_bounds(&self) -> Vec<Bounds<Pixels>> {
-        vec![self.bounds()]
+    fn monitor_bounds(&self) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
+        vec![(self.bounds(), self.visible_bounds())]
     }
 
     /// Get the default bounds for this display to place a window
@@ -1448,6 +1448,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
     fn is_maximized(&self) -> bool;
     fn window_bounds(&self) -> WindowBounds;
+    #[allow(missing_docs)]
+    fn confirm_window_bounds(&self) {}
     fn content_size(&self) -> Size<Pixels>;
     /// Returns the visible viewport in logical pixels relative to the content origin.
     ///

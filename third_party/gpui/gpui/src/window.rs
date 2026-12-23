@@ -4723,6 +4723,11 @@ impl Window {
         self.platform_window.window_bounds()
     }
 
+    #[allow(missing_docs)]
+    pub fn confirm_window_bounds(&self) {
+        self.platform_window.confirm_window_bounds();
+    }
+
     pub(crate) fn last_window_bounds(&self) -> WindowBounds {
         self.last_window_bounds
     }

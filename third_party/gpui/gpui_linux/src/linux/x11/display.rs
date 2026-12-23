@@ -92,7 +92,7 @@ impl PlatformDisplay for X11Display {
         self.bounds
     }
 
-    fn monitor_bounds(&self) -> Vec<Bounds<Pixels>> {
+    fn monitor_bounds(&self) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
         let monitors = self
             .xcb
             .randr_get_monitors(self.root, true)
@@ -101,6 +101,9 @@ impl PlatformDisplay for X11Display {
             .map(|reply| reply.monitors)
             .unwrap_or_default();
         active_monitors(monitors, self.scale_factor, self.bounds)
+            .into_iter()
+            .map(|bounds| (bounds, bounds))
+            .collect()
     }
 }
 
@@ -137,7 +140,7 @@ mod tests {
 
     #[test]
     fn only_connected_monitors_are_placement_targets_with_the_primary_first() {
-        let screen = Bounds::new(point(px(0.), px(0.)), size(px(2880.), px(540.)));
+        let screen = Bounds::new(point(px(0.), px(0.)), size(px(960.), px(540.)));
         let monitor = |x, primary| MonitorInfo {
             x,
             primary,
@@ -148,6 +151,7 @@ mod tests {
         let outputs = active_monitors(vec![monitor(0, false), monitor(3840, true)], 2., screen);
         assert_eq!(outputs.len(), 2);
         assert_eq!(outputs[0].origin.x, px(1920.));
+        assert!(!screen.contains(&outputs[0].origin));
         assert_eq!(outputs[1].size.width, px(960.));
         assert!(
             outputs
