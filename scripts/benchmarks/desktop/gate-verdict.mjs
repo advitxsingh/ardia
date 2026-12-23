@@ -33,8 +33,8 @@ import { ENERGY_ROW_NAMES, QUICK_ROW_NAMES, summary } from "./native-summary.mjs
 import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
 const POWER_ROWS = [
-  ["idle power, visible window", ENERGY_ROW_NAMES.idlePower, { relative: 0.25, absolute: 30 }],
-  ["video power", ENERGY_ROW_NAMES.videoPower, { relative: 0.2, absolute: 50 }],
+  ["idle power, visible window", ENERGY_ROW_NAMES.idlePower, { relative: 0.25, absolute: 0.5 }],
+  ["video power", ENERGY_ROW_NAMES.videoPower, { relative: 0.2, absolute: 4 }],
 ];
 
 export const GATE_ROWS = [

@@ -88,6 +88,21 @@ test("energy rows are judged only from runs on an awake, unlocked screen, and a 
   assert.ok(awake.fails.includes("idle power, visible window"));
 });
 
+test("the power limits let through what the same Mac reads for one build, and stop a build that uses more", () => {
+  const readings = [[0.061, 6.189, 0.069, 6.191], [0.106, 6.21, 0.163, 6.173], [0.137, 13.794, 0.279, 6.286], [0.058, 6.165, 0.058, 6.2], [0.057, 6.217, 0.058, 6.172], [0.132, 14.023, 0.058, 13.809]];
+  const watts = (milliwatts) => ({ total: { cpu: 1, wakeups: 10, milliwatts }, kinds: {}, framesPerSec: 30 });
+  const side = (idle, video) => ({ ...results(), energy: [{ display: { asleep: false, locked: false }, videoPlaying: true, idle: watts(idle), video: watts(video) }] });
+  const pairs = readings.flatMap(([a, b, c, d]) => [[a, b, c, d], [c, d, a, b]]);
+  const fails = (one, two, idle = 0, video = 1) => gateVerdict([one, two].map(([a, b, c, d]) => ({ control: summary(side(a, b)), candidate: summary(side(c + idle, d * video)) })), { rows: QUICK_GATE_ROWS }).fails;
+  for (const one of pairs) for (const two of pairs) {
+    const candidateSlow = [one, two].every(([, b, , d]) => d > b * 1.5);
+    if (!candidateSlow) assert.deepEqual(fails(one, two), [], JSON.stringify([one, two]));
+  }
+  const [steady] = pairs;
+  assert.deepEqual(fails(steady, steady, 1), ["idle power, visible window"]);
+  assert.deepEqual(fails(steady, steady, 0, 1.8), ["video power"]);
+});
+
 test("a power row that wasn't measured says why, never shows a number and is named beside the pass", () => {
   const watts = (milliwatts) => ({ total: { cpu: 1, wakeups: 10, milliwatts }, kinds: {}, framesPerSec: 0 });
   const awake = { asleep: false, locked: false };
