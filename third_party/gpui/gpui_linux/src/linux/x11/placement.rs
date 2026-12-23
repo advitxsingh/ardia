@@ -182,6 +182,23 @@ mod tests {
         assert_eq!(placement.report(maximized, true), normal);
     }
 
+    fn check_restore_cycle(placement: Placement, live: Frame) {
+        for restored in [frame(0), frame(1), frame(2)] {
+            if restored == live {
+                continue;
+            }
+            let mut normal = placement;
+            normal.configure(restored);
+            assert_eq!(normal.report(restored, false), restored);
+            for mode in [Mode::Constrained, Mode::Fullscreen] {
+                let mut cycle = normal;
+                cycle.mode_change(restored, Mode::Normal, mode);
+                cycle.configure(live);
+                assert_eq!(cycle.report(live, true), restored);
+            }
+        }
+    }
+
     #[test]
     fn every_reachable_placement_preserves_normal_and_managed_bounds() {
         fn mode(flags: u8) -> Mode {
@@ -219,17 +236,10 @@ mod tests {
                         } else {
                             let reported = next.report(live, false);
                             assert!(reported == live || reported == p.normal);
-                            for restored in [frame(0), frame(1), frame(2)] {
-                                if restored == live {
-                                    continue;
-                                }
-                                let mut cycle = next;
-                                cycle.configure(restored);
-                                assert_eq!(cycle.report(restored, false), restored);
-                                cycle.mode_change(restored, Mode::Normal, Mode::Constrained);
-                                cycle.configure(live);
-                                assert_eq!(cycle.report(live, true), restored);
-                            }
+                            check_restore_cycle(next, live);
+                            let mut confirmed = next;
+                            confirmed.confirm(live, false);
+                            check_restore_cycle(confirmed, live);
                         }
                     }
                     6 => {
