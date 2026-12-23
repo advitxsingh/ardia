@@ -47,7 +47,7 @@ function scriptProblems(scripts) {
   const host = ts.createCompilerHost(options);
   const source = [
     "declare function read(urls?: string | string[] | object, opts?: object): Promise<{url: string, title: string, text: string, error?: string}[]>;",
-    "declare var openTab, openTabs, withTab, withTabs, closeTab, closeTabs, attachActiveTab, attachTab, listTabs, tabs;",
+    "declare var openTab, openTabs, openOrAttachTab, withTab, withTabs, closeTab, closeTabs, keepTabs, focusTab, checkLayout, attachActiveTab, attachTab, listTabs, tabs;",
     "declare var readUrls, snapshot, display, cdp, page, browse, state, log, sleep;",
     ...scripts.map((code) => `(async () => {\n${code}\n});`),
   ].join("\n");
@@ -110,13 +110,18 @@ test("published CLI examples use documented commands, flags and script helpers",
 
 test("script examples allow current options and reject unknown flags", () => {
   for (const name of ["ardia browse script", "ardia browse repl", "ardia repl"]) {
-    for (const flag of ["--close", "-e", "--eval", "-f", "--repl", "--reset"]) {
+    for (const flag of ["--close", "--keep", "-e", "--eval", "-f", "--repl", "--reset"]) {
       assert.deepEqual(checkCommand(`${name} ${flag}`), []);
     }
   }
   for (const flag of ["--closer", "-z"]) {
     assert.equal(checkCommand(`ardia browse script ${flag} "return 1"`).length, 1);
   }
+});
+
+test("the reference leaves out ardia host, which Ardia has no switch for yet", () => {
+  assert.ok(!commands.has("ardia host"));
+  assert.ok(!commands.get("ardia").has("--host"));
 });
 
 test("quoted scripts keep template literals and validate helpers after them", () => {
