@@ -13858,6 +13858,7 @@ mod tests {
                         event.work,
                     ));
                 });
+                window.presentation_retry = None;
                 window.unpresented_frame = Some(draw);
                 window.report_frame_attempt(true, None, start..at(42), None, cx);
                 window.unpresented_frame = Some(draw);
