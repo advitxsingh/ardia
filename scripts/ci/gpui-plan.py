@@ -71,7 +71,7 @@ MAC_ONLY = (
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-fallback/xcrun", "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh",
 )
 LINUX_ONLY = (
-    "third_party/gpui/gpui_linux/*", "*/linux/*", "*_linux.rs", "crates/ardia-engine/src/linux.rs",
+    "third_party/gpui/gpui_linux/*", "third_party/gpui/gpui_wgpu/*", "*/linux/*", "*_linux.rs", "crates/ardia-engine/src/linux.rs",
     "crates/ardia-app/src/linux_update*.rs", "engine/ardiacore-linux/*",
     "scripts/linux/*", "scripts/ci/gpui-linux-*", "scripts/ci/linux-node24.sh",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", ".github/workflows/linux.yml",
@@ -118,7 +118,7 @@ MAC_BUNDLE = (
     "crates/*.icns", "engine/chromium/*.icns",
     "engine/*/resources/*", *MAC_SOURCES,
 )
-BACKENDS = {"linux": {"gpui_linux"}, "windows": {"gpui_windows"}, "macos": {"gpui_macos", "gpui_apple"}}
+BACKENDS = {"linux": {"gpui_linux", "gpui_wgpu"}, "windows": {"gpui_windows"}, "macos": {"gpui_macos", "gpui_apple"}}
 MOBILE_ONLY = frozenset({"ardia-mobile", "ardia-mobile-store", "ardia-uniffi-bindgen"})
 MOBILE_ONLY_PATHS = ("crates/ardia-mobile/*", "crates/ardia-mobile-store/*", "crates/ardia-uniffi-bindgen/*")
 MACOS_IGNORED = ("*/proofs/*", "*.md")

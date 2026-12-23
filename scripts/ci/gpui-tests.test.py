@@ -4133,7 +4133,24 @@ class ScopeTest(unittest.TestCase):
         return self.planner.plan(self.packages, paths, full)
 
     def test_vendored_workspace_tests_are_planned_per_platform(self):
-        names = ("gpui", "gpui_platform", "gpui_linux", "gpui_windows", "gpui_macos", "gpui_apple")
+        workspace = self.planner.cargo_packages()
+        vendored = {
+            manifest.parent.relative_to(self.planner.ROOT).as_posix()
+            for manifest in (self.planner.ROOT / "third_party/gpui").glob("*/Cargo.toml")
+        }
+        self.assertEqual({path for path in workspace if path.startswith("third_party/gpui/")}, vendored)
+        for path in ("third_party/gpui/gpui_wgpu/src/wgpu_renderer.rs", "third_party/gpui/gpui_wgpu/Cargo.toml"):
+            for land in (False, True):
+                with self.subTest(path=path, land=land):
+                    scope = self.planner.plan(workspace, [path], land=land)
+                    self.assertLessEqual(
+                        {"gpui_wgpu", "gpui_linux", "gpui_platform", "ardia-ui"}, set(scope["linux_crates_csv"].split(",")),
+                    )
+                    self.assertTrue(scope["run_linux_os"])
+                    self.assertEqual((scope["windows_test_crates_csv"], scope["macos_crates_csv"]), ("", ""))
+                    for flag in ("windows_lint", "windows_tests", "macos", "macos_bundle"):
+                        self.assertFalse(scope[f"run_{flag}"], flag)
+        names = ("gpui", "gpui_platform", "gpui_linux", "gpui_wgpu", "gpui_windows", "gpui_macos", "gpui_apple")
         packages = [
             {"id": name, "name": name, "dependencies": [] if name == "gpui" else [
                  {"path": str(self.planner.ROOT / "third_party/gpui/gpui")},
@@ -4155,6 +4172,8 @@ class ScopeTest(unittest.TestCase):
         ):
             for platform, backend in (("linux", "gpui_linux"), ("windows", "gpui_windows"), ("macos", "gpui_macos")):
                 expected = {"gpui", "gpui_platform", backend}
+                if platform == "linux":
+                    expected.add("gpui_wgpu")
                 if platform == "macos":
                     expected.add("gpui_apple")
                 self.assertEqual(set(scope["windows_test_crates_csv" if platform == "windows" else f"{platform}_crates_csv"].split(",")), expected)

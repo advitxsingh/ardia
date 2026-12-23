@@ -39,6 +39,7 @@ members = [
   "third_party/gpui/gpui_platform",
   "third_party/gpui/gpui_windows",
   "third_party/gpui/gpui_linux",
+  "third_party/gpui/gpui_wgpu",
   "third_party/gpui/gpui_apple",
 ]
 exclude = ["packages/core-rs"]
