@@ -3268,6 +3268,7 @@ impl PlatformWindow for MacWindow {
                         window.isKeyWindow(),
                         window.isVisible(),
                         window.isMiniaturized(),
+                        window.isOnActiveSpace(),
                         ordered_index,
                     ) {
                         return;
@@ -7245,9 +7246,10 @@ fn activation_is_redundant(
     key: bool,
     visible: bool,
     miniaturized: bool,
+    on_active_space: bool,
     ordered_index: NSInteger,
 ) -> bool {
-    app_active && key && visible && !miniaturized && ordered_index == 0
+    app_active && key && visible && !miniaturized && on_active_space && ordered_index == 0
 }
 
 fn paces_with_metal_frames(metal_available: bool, films_while_hidden: bool) -> bool {
@@ -7471,13 +7473,14 @@ mod tests {
 
     #[test]
     fn activating_the_frontmost_key_window_of_the_active_app_reorders_nothing() {
-        assert!(activation_is_redundant(true, true, true, false, 0));
-        assert!(!activation_is_redundant(false, true, true, false, 0));
-        assert!(!activation_is_redundant(true, false, true, false, 0));
-        assert!(!activation_is_redundant(true, true, false, false, 0));
-        assert!(!activation_is_redundant(true, true, true, true, 0));
-        assert!(!activation_is_redundant(true, true, true, false, 1));
-        assert!(!activation_is_redundant(true, true, true, false, -1));
+        assert!(activation_is_redundant(true, true, true, false, true, 0));
+        assert!(!activation_is_redundant(false, true, true, false, true, 0));
+        assert!(!activation_is_redundant(true, false, true, false, true, 0));
+        assert!(!activation_is_redundant(true, true, false, false, true, 0));
+        assert!(!activation_is_redundant(true, true, true, true, true, 0));
+        assert!(!activation_is_redundant(true, true, true, false, false, 0));
+        assert!(!activation_is_redundant(true, true, true, false, true, 1));
+        assert!(!activation_is_redundant(true, true, true, false, true, -1));
     }
 
     #[test]

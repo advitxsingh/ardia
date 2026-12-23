@@ -1,6 +1,56 @@
+use ardia_state::WindowId;
+use ardia_ui::window::command_home::{
+    brings_an_unseen_window_into_view, only_shows_an_unseen_window,
+};
+
 use super::{AppCoordinator, Shell, ShellBackend, ShellEffect};
+use crate::menu_bridge::{CommandOutcome, focused_window};
 
 impl AppCoordinator {
+    pub(super) fn run_menu_command_in_view(
+        &self,
+        command: &str,
+        arg: Option<&str>,
+        cx: &mut gpui::App,
+        shown: impl Fn(&mut gpui::Window) -> bool,
+    ) -> Result<CommandOutcome, String> {
+        if let Some(window) = self.unseen_target(command, cx, shown) {
+            ardia_telemetry::counts::count("unseen_window_shown_for_key");
+            self.effect(ShellEffect::FocusWindow { window });
+            if only_shows_an_unseen_window(command) {
+                return Ok(CommandOutcome::Ran);
+            }
+        }
+        self.run_menu_command(command, arg)
+    }
+
+    fn unseen_target(
+        &self,
+        command: &str,
+        cx: &mut gpui::App,
+        shown: impl Fn(&mut gpui::Window) -> bool,
+    ) -> Option<WindowId> {
+        if !brings_an_unseen_window_into_view(command)
+            || self.config().background
+            || (crate::app_commands::is_settings_menu_command(command, None)
+                && self.settings_is_key())
+        {
+            return None;
+        }
+        let state = self.shown_state();
+        let window = focused_window(&state)?;
+        let full_screen_page_in_view =
+            crate::reconcile::shown_tabs(&state, state.window(window.as_str())?)
+                .iter()
+                .any(crate::webkit::page::is_in_fullscreen);
+        if full_screen_page_in_view {
+            return None;
+        }
+        let handle = self.gpui_window(&window)?;
+        let seen = handle.update(cx, |_, window, _| shown(window)).ok()?;
+        (!seen).then_some(window)
+    }
+
     pub fn reopen(&self, cx: &mut gpui::App) {
         crate::link_activation::reopened();
         let browser_shown = self.browser_window_shown(cx, Shell::shown_on_this_space);

@@ -3920,7 +3920,7 @@ impl BrowserWindowView {
     }
 
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_command_with_modifiers(&action.id, action.shortcut_modifiers, window, cx);
+        self.run_key_command(&action.id, action.shortcut_modifiers, window, cx);
     }
 
     fn on_reserved_command(
@@ -3935,7 +3935,7 @@ impl BrowserWindowView {
                 crate::keybindings::plugins::Stroke::new("escape")
             }
             keybindings::PAGE_ESCAPE_COMMAND => return,
-            _ => return self.run_command(&action.id, window, cx),
+            _ => return self.run_key_command(&action.id, None, window, cx),
         };
         let now = crate::sidebar::motion_clock::now();
         if let Some(key) =

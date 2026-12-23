@@ -263,6 +263,111 @@ fn a_shown_settings_window_never_stands_in_for_a_minimized_or_closed_browser_win
 }
 
 #[gpui::test]
+fn menu_new_tab_and_close_tab_bring_an_unseen_window_back_first(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_state::actions::Action;
+    use ardia_state::windows::Popover;
+
+    struct Blank;
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("menu-unseen"),
+    ));
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app =
+        crate::AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+    app.dispatch_action(Action::OpenWindow {
+        kind: ardia_state::windows::WindowKind::Main,
+        profile: None,
+        url: None,
+        frame: None,
+    })
+    .unwrap();
+    let state = store.snapshot();
+    let main = state
+        .focus_order
+        .iter()
+        .find(|window| {
+            state
+                .window(window.as_str())
+                .is_some_and(|w| w.kind.has_tabs())
+        })
+        .cloned()
+        .expect("a main window");
+    let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+    {
+        let mut bridge = app.bridge.lock();
+        bridge.gpui.insert(main.clone(), browser);
+        bridge.mirror_escape_facts(&main);
+    }
+    let brought_back = || {
+        app.take_effects().iter().any(|effect| {
+            matches!(effect, crate::ShellEffect::FocusWindow { window } if *window == main)
+        })
+    };
+    let asked = || {
+        store
+            .snapshot()
+            .window(main.as_str())
+            .and_then(|w| w.chrome.popover.clone())
+    };
+    let ui = |command: &str| Some(Popover::Custom(format!("command:{command}")));
+
+    for (command, shown, focused, reaches) in [
+        ("closeTab", false, true, None),
+        ("newTab", false, true, ui("newTab")),
+        ("closeTab", true, false, ui("closeTab")),
+        ("newTab", true, false, ui("newTab")),
+        ("reload", false, false, ui("reload")),
+        ("newWindow", false, false, ui("newWindow")),
+    ] {
+        app.dispatch_action(Action::SetPopover {
+            window: main.clone(),
+            popover: None,
+        })
+        .unwrap();
+        app.take_effects();
+        cx.update(|cx| app.run_menu_command_in_view(command, None, cx, |_| shown))
+            .unwrap();
+        assert_eq!(brought_back(), focused, "{command}, shown: {shown}");
+        assert_eq!(asked(), reaches, "{command}, shown: {shown}");
+    }
+
+    app.dispatch_action(Action::SetPopover {
+        window: main.clone(),
+        popover: None,
+    })
+    .unwrap();
+    cx.update(|cx| {
+        super::run_menu_commands(app.clone(), cx, |_| false);
+        browser
+            .update(cx, |_, window, _| window.activate_window())
+            .expect("the window is open");
+    });
+    app.take_effects();
+    cx.update(|cx| {
+        cx.dispatch_action(&super::MenuCommand {
+            command: "closeTab".into(),
+            arg: None,
+        });
+    });
+    cx.run_until_parked();
+    assert!(brought_back(), "the menu bar's Close Tab checks the window");
+    assert_eq!(asked(), None);
+}
+
+#[gpui::test]
 fn a_second_launch_link_keeps_the_first_links_token_until_the_window_opens(
     cx: &mut gpui::TestAppContext,
 ) {

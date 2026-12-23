@@ -26,6 +26,7 @@ use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
 use crate::window::chrome::{Chrome, ChromeUi};
+use crate::window::command_home::key_only_shows_the_window;
 use crate::window::layout::{ChromeLayout, LayoutInput, chrome_layout, little_ardia_layout};
 use crate::window::native_views::NativeViews;
 use crate::window::overlay_layers;
@@ -1125,7 +1126,7 @@ impl LittleArdiaWindowView {
     }
 
     fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.run_command(&action.id, window, cx);
+        self.run_key_command(&action.id, window, cx);
     }
 
     fn on_reserved(
@@ -1134,7 +1135,13 @@ impl LittleArdiaWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_command(&action.id, window, cx);
+        self.run_key_command(&action.id, window, cx);
+    }
+
+    fn run_key_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !key_only_shows_the_window(&*self.host, &self.window_id, window, id) {
+            self.run_command(id, window, cx);
+        }
     }
 
     fn keep_focus_on_chrome_press(

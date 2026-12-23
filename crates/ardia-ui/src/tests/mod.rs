@@ -240,6 +240,7 @@ mod typed_redirects;
 mod ui_interruptibility;
 mod ui_invariants;
 mod under_pinned_group;
+mod unseen_window_keys;
 mod update_button;
 mod us_english_copy;
 mod usage_counts;

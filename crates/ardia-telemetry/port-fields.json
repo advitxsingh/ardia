@@ -566,6 +566,7 @@
     "usage_counts.top_app_pinned_icons_kept": "Times a Top App whose tab was on another host (such as a sign-in page) drew its pinned site's icon instead of that page's, counted once per icon the page showed",
     "usage_counts.undo_key_reopens": "Times Undo, from its key or the Edit menu, reopened something closed instead of undoing typing",
     "usage_counts.undo_key_sidebar_moves": "Times Undo, from its key or the Edit menu, put pins, folders or tab order back the way they were",
+    "usage_counts.unseen_window_shown_for_key": "Times New Tab or Close Tab, pressed for a window that was out of view, asked for that window to be shown",
     "usage_counts.update_button_clicks": "Clicks on the Update button, which install and relaunch, or open the updater when the update isn't downloaded yet",
     "usage_counts.update_button_shown": "Times the Update button appeared because a new version was downloaded and ready, or found with automatic downloads off (once per version)",
     "usage_counts.update_checks_after_update": "Update checks run at once on the first launch of a newly installed version, whatever the last check's time",
