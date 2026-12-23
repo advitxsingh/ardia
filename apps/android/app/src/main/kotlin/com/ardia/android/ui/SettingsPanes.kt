@@ -306,6 +306,7 @@ internal fun PictureInPicturePane(browser: Browser) {
 internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
     val engineId = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
     val suggestions = settingFlag(browser, SettingKey.SEARCH_SUGGESTIONS, true)
+    val opensOnLaunch = settingFlag(browser, SettingKey.AUTO_OPEN_KEYBOARD, false)
     val engineName = remember(engineId) { browser.store.omnibox.currentEngine().name }
     val siteCount = remember { runCatching { browser.store.omnibox.siteSearches().size }.getOrDefault(0) }
     SettingsGroup(header = "Search engine") {
@@ -330,6 +331,16 @@ internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
                 leading = { SettingsIconBadge(ArdiaSymbols.sparkles, SettingsBadgeTints.sky) },
             ) {
                 browser.store.setFlag(SettingKey.SEARCH_SUGGESTIONS, it)
+            }
+        }
+        item {
+            SettingsToggleRow(
+                "Auto Open Search",
+                opensOnLaunch,
+                detail = "Start typing in a new tab as soon as Ardia opens",
+                leading = { SettingsIconBadge(ArdiaSymbols.keyboardFill, SettingsBadgeTints.sky) },
+            ) {
+                browser.store.setFlag(SettingKey.AUTO_OPEN_KEYBOARD, it)
             }
         }
     }
