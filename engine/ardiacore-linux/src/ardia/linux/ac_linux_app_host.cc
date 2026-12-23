@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <map>
 #include <memory>
@@ -63,6 +64,7 @@
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
+#include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
@@ -710,6 +712,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       hooks.page_focused = &LinuxAppHost::OnWaylandPageFocused;
       hooks.page_gone = &LinuxAppHost::OnWaylandPageGone;
       hooks.page_committed = &LinuxAppHost::OnWaylandPageCommitted;
+      hooks.app_drag = &LinuxAppHost::OnWaylandAppDrag;
       InstallWaylandHooks(hooks);
     }
 
@@ -765,6 +768,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     InstallWaylandHooks(WaylandHooks());
     page_watch_.reset();
     page_notices_.Clear();
+    drag_watch_.reset();
     app_attached_pages_.clear();
     wanted_keyboard_pages_.Clear();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
@@ -851,6 +855,60 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   static void OnWaylandPageCommitted(void* page_surface, uint64_t seq) {
     TheHost().NotePageCommitted(page_surface, seq);
+  }
+
+  static void OnWaylandAppDrag(const char* event,
+                               void* surface,
+                               float x,
+                               float y,
+                               int files) {
+    TheHost().NoteAppDrag(event, surface, x, y, files);
+  }
+
+  void NoteAppDrag(const char* event,
+                   void* surface,
+                   float x,
+                   float y,
+                   int files) {
+    base::ScopedFD owned(files);
+    if (!TheLifecycle().OnUiThread() || library_stopped_ ||
+        !app_watches_drags_) {
+      return;
+    }
+    base::DictValue notice;
+    notice.Set("event", event);
+    notice.Set("surface", FormatDecimalUint64(static_cast<uint64_t>(
+                              reinterpret_cast<uintptr_t>(surface))));
+    notice.Set("x", x);
+    notice.Set("y", y);
+    notice.Set("files", owned.release());
+    if (std::string_view(event) == "motion" && !drag_notices_.empty() &&
+        *drag_notices_.back().FindString("event") == "motion") {
+      drag_notices_.pop_back();
+    }
+    drag_notices_.push_back(std::move(notice));
+    DeliverDragNotice();
+  }
+
+  void DeliverDragNotice() {
+    if (!drag_watch_ || drag_notices_.empty()) {
+      return;
+    }
+    AppReply reply = std::move(*drag_watch_);
+    drag_watch_.reset();
+    base::DictValue notice = std::move(drag_notices_.front());
+    drag_notices_.pop_front();
+    reply.SendDict(std::move(notice));
+  }
+
+  void WatchDrags(AppReply reply) {
+    if (!IsRunningOnWayland()) {
+      reply.SendError("drags are only watched on Wayland");
+      return;
+    }
+    app_watches_drags_ = true;
+    drag_watch_.emplace(std::move(reply));
+    DeliverDragNotice();
   }
 
   void NotePageCommitted(void* page_surface, uint64_t seq) {
@@ -3362,15 +3420,18 @@ class LinuxAppHost : public BrowserCollectionObserver,
       reply.SendDict(OkDict());
       return;
     }
-    if (verb == "wayland.dragTab") {
+    if (verb == "wayland.dragTab" || verb == "wayland.dragFiles") {
       const auto origin = ParseDecimalUint64(StringArg(args, "origin"));
       uint32_t serial = 0;
-      if (!origin || !base::StringToUint(StringArg(args, "serial"), &serial)) {
-        reply.SendError("invalid tab drag origin or serial");
+      const bool files = verb == "wayland.dragFiles";
+      std::string uris = files ? StringArg(args, "uris") : std::string();
+      if (!origin || !base::StringToUint(StringArg(args, "serial"), &serial) ||
+          uris.empty() == files) {
+        reply.SendError("invalid drag origin, serial or files");
         return;
       }
       linux_app::WaylandTabDrag(
-          window_handle, *origin, serial,
+          window_handle, *origin, serial, std::move(uris),
           base::BindOnce(
               [](AppReply reply, uint64_t surface, float x, float y) {
                 base::DictValue result = OkDict();
@@ -3383,12 +3444,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (verb == "wayland.cancelTabDrag") {
-      linux_app::WaylandTabDrag(window_handle, 0, 0, {});
+      linux_app::WaylandTabDrag(window_handle, 0, 0, {}, {});
       reply.SendDict(OkDict());
       return;
     }
     if (verb == "wayland.watchPages") {
       WatchPages(std::move(reply));
+      return;
+    }
+    if (verb == "wayland.watchDrags") {
+      WatchDrags(std::move(reply));
       return;
     }
     if (verb == "page.attached") {
@@ -3633,6 +3698,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   bool page_shortcuts_watched_ = false;
   std::optional<AppReply> page_watch_;
   linux_app::PageNotices page_notices_;
+  std::optional<AppReply> drag_watch_;
+  std::deque<base::DictValue> drag_notices_;
+  bool app_watches_drags_ = false;
   struct AppAttachment {
     uint64_t window = 0;
     uint64_t generation = 0;

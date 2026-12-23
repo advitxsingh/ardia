@@ -54,8 +54,8 @@ pub fn attached_windows_application(
     not(target_env = "ohos")
 ))]
 pub use gpui_linux::{
-    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, HostWaylandDisplay, NativeViewFrame,
-    NativeViewNotice, settle_native_view_notices,
+    ATTACHED_NEEDS_X11, FdInterest, HostDrag, HostLoop, HostWatch, HostWaylandDisplay,
+    NativeViewFrame, NativeViewNotice, settle_native_view_notices,
 };
 
 #[cfg(all(

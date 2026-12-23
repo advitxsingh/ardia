@@ -28,12 +28,18 @@ extern void (*g_ardia_wayland_hosted_page_gone)(void* page_surface);
 extern void (*g_ardia_wayland_hosted_page_committed)(void* page_surface,
                                                      uint64_t seq);
 extern bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t time, uint32_t key);
+extern void (*g_ardia_wayland_app_drag)(const char* event,
+                                       void* surface,
+                                       float x,
+                                       float y,
+                                       int files);
 
 namespace ui {
 void* ArdiaWaylandDisplay();
 void ArdiaWaylandTabDrag(void* host,
                          uint64_t origin,
                          uint32_t serial,
+                         std::string uris,
                          base::OnceCallback<void(uint64_t, float, float)> done);
 void* ArdiaWaylandHostedSurface(gfx::AcceleratedWidget widget);
 void* ArdiaWaylandHostedHostSurface(gfx::AcceleratedWidget widget);
@@ -148,10 +154,12 @@ void RememberWaylandHost(uint64_t handle, const WaylandHostWindow& host) {
 void WaylandTabDrag(uint64_t handle,
                     uint64_t origin,
                     uint32_t serial,
+                    std::string uris,
                     base::OnceCallback<void(uint64_t, float, float)> done) {
 #if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
   if (auto host = WaylandHostOf(handle)) {
-    ui::ArdiaWaylandTabDrag(host->surface, origin, serial, std::move(done));
+    ui::ArdiaWaylandTabDrag(host->surface, origin, serial, std::move(uris),
+                            std::move(done));
   }
 #endif
 }
@@ -164,7 +172,7 @@ void ForgetWaylandHost(uint64_t handle) {
   const WaylandHostWindow host = found->second;
   Hosts().erase(found);
 #if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
-  ui::ArdiaWaylandTabDrag(host.surface, 0, 0, {});
+  ui::ArdiaWaylandTabDrag(host.surface, 0, 0, {}, {});
   ui::ArdiaWaylandHostGone(host.surface);
 #endif
 }
@@ -373,6 +381,7 @@ void InstallWaylandHooks(const WaylandHooks& hooks) {
   g_ardia_wayland_hosted_page_committed = hooks.page_committed;
   g_ardia_wayland_hosted_key_claimed =
       hooks.after_dispatch ? &KeyClaimedByApp : nullptr;
+  g_ardia_wayland_app_drag = hooks.app_drag;
 #endif
 }
 

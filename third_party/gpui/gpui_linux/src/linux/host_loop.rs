@@ -50,6 +50,23 @@ pub trait HostLoop {
         false
     }
 
+    fn watch_drags(&self, _drag: Box<dyn FnMut(HostDrag)>) {}
+
+    fn can_start_file_drag(&self) -> bool {
+        false
+    }
+
+    fn start_file_drag(
+        &self,
+        _window: u64,
+        _origin: u64,
+        _serial: u32,
+        _uri_list: String,
+        _ended: Box<dyn FnOnce()>,
+    ) -> bool {
+        false
+    }
+
     fn set_native_keyboard(&self, _window: u64, _view: Option<u64>) {}
 
     fn claim_native_key(&self, _time: u32, _key: u32) {}
@@ -86,6 +103,22 @@ pub struct NativeViewFrame {
     pub frame: gpui::Bounds<i32>,
     pub visible: gpui::Bounds<i32>,
     pub scale: f32,
+}
+
+#[derive(Debug)]
+pub enum HostDrag {
+    Entered {
+        surface: u64,
+        x: f32,
+        y: f32,
+        files: std::os::fd::OwnedFd,
+    },
+    Moved {
+        x: f32,
+        y: f32,
+    },
+    Left,
+    Dropped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

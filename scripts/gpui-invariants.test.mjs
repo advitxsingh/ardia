@@ -4214,8 +4214,8 @@ function sharedSeatDeviceBreaks(source) {
       /^ ?if shares_host_display \{ return \(None, None\); \}/.test(helper),
     "GPUI says it shares the display when it attaches to Chromium's":
       /\bseat_selection_devices\( ?host\.is_some\(\),/.test(code),
-    "GPUI offers a drag to the platform only while it has a data device to start it on":
-      /\bpub fn can_start_external_drag\(&self\) -> bool \{ self\.0\.upgrade\(\)\.is_some_and\(\|client\| \{ let state = client\.borrow\(\); state\.globals\.data_device_manager\.is_some\(\) && state\.data_device\.is_some\(\) \}\) \}/.test(code),
+    "GPUI offers a drag to the platform only while it or its host has a data device to start it on":
+      /\bpub fn can_start_external_drag\(&self\) -> bool \{ self\.0\.upgrade\(\)\.is_some_and\(\|client\| \{ let state = client\.borrow\(\); match &state\.host \{ Some\(host\) => host\.host\.can_start_file_drag\(\), None => state\.globals\.data_device_manager\.is_some\(\) && state\.data_device\.is_some\(\), \} \}\) \}/.test(code),
     "a copy on a shared display goes to the host that owns the data device":
       write.indexOf("if write_clipboard_through_host(host, &item) { return; }") >= 0 &&
       write.indexOf("if write_clipboard_through_host(host, &item) { return; }") < write.indexOf(".set_selection("),
@@ -4227,7 +4227,7 @@ const sharedSeatReverts = [
   ["GPUI asks for a seat's data or primary selection device only in seat_selection_devices", /let \(data_device, primary_selection\) = seat_selection_devices\(/, "let stray = globals.data_device_manager.as_ref().map(|m| m.get_data_device(&seat, &qh, ()));\n        let (data_device, primary_selection) = seat_selection_devices("],
   ["seat_selection_devices makes no device on a display GPUI shares with Chromium", /if shares_host_display \{\s*return \(None, None\);\s*\}\s*/],
   ["GPUI says it shares the display when it attaches to Chromium's", /seat_selection_devices\(\s*host\.is_some\(\),/, "seat_selection_devices(\n            false,"],
-  ["GPUI offers a drag to the platform only while it has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
+  ["GPUI offers a drag to the platform only while it or its host has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
   ["a copy on a shared display goes to the host that owns the data device", /if write_clipboard_through_host\(host, &item\) \{\s*return;\s*\}\s*/],
 ];
 

@@ -1,3 +1,4 @@
+import itertools
 import pathlib
 import re
 import tempfile
@@ -34,6 +35,151 @@ def added_lines(patch_text, path):
     return '\n'.join(line[1:] for line in sections[path] if line.startswith('+'))
 
 
+def added_to_listeners(patch_text, path):
+    lines = file_sections(patch_text)[path]
+    return ['\n'.join(line[1:] for line in itertools.takewhile(lambda line: line.startswith('+'), lines[index + 1:]))
+            for index, line in enumerate(lines)
+            if line[1:] == '  auto* self = static_cast<WaylandDataDevice*>(data);']
+
+
+SEAT_DRAG_HARNESS = r'''
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+struct wl_surface { bool chromium; };
+struct wl_data_device {};
+struct wl_data_offer {};
+using wl_fixed_t = int;
+double wl_fixed_to_double(wl_fixed_t value) { return value; }
+[[maybe_unused]] constexpr uint32_t WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY = 1;
+[[maybe_unused]] constexpr uint32_t WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE = 2;
+[[maybe_unused]] constexpr char kMimeTypeUriList[] = "text/uri-list";
+namespace wl { bool IsChromiumProxy(wl_surface* surface) { return surface->chromium; } }
+namespace gfx { struct PointF { double x = 0, y = 0; }; }
+
+std::vector<std::string> events;
+void Heard(const char* event, void*, float, float, int) { events.push_back(std::string("app ") + event); }
+void (*g_ardia_wayland_app_drag)(const char*, void*, float, float, int) = Heard;
+
+struct Fd { int release() { return 7; } };
+struct Offer {
+  std::vector<std::string> types;
+  const std::vector<std::string>& mime_types() const { return types; }
+  void SetDndActions(uint32_t) {}
+  void Accept(uint32_t, const char*) { events.push_back("accept"); }
+  Fd Receive(const char*) { return {}; }
+  void FinishOffer() { events.push_back("finish"); }
+  ~Offer() { events.push_back("offer destroyed"); }
+};
+bool Contains(const std::vector<std::string>& types, const char* type) {
+  return std::find(types.begin(), types.end(), type) != types.end();
+}
+struct TabDrag {
+  static constexpr char kMime[] = "application/x-ardia-tab";
+  std::unique_ptr<Offer> offer;
+  uintptr_t surface = 0;
+  gfx::PointF position;
+  bool received_drop = false;
+};
+struct Connection { void Flush() {} };
+
+struct WaylandDataDevice {
+  std::unique_ptr<TabDrag> tab_drag_;
+  std::unique_ptr<Offer> new_offer_;
+  std::unique_ptr<Offer> app_offer_;
+  bool over_app_surface_ = false;
+  Connection connection_;
+  Connection* connection() { return &connection_; }
+
+  static void OnEnter(void* data, uint32_t serial, wl_surface* surface, wl_fixed_t x, wl_fixed_t y) {
+    auto* self = static_cast<WaylandDataDevice*>(data);
+    static_cast<void>(serial), static_cast<void>(x), static_cast<void>(y);
+@ENTER@
+    if (!surface->chromium) {
+      self->new_offer_.reset();
+      return;
+    }
+    events.push_back("page enter");
+  }
+  static void OnMotion(void* data, wl_fixed_t x, wl_fixed_t y) {
+    auto* self = static_cast<WaylandDataDevice*>(data);
+    static_cast<void>(self), static_cast<void>(x), static_cast<void>(y);
+@MOTION@
+    events.push_back("page motion");
+  }
+  static void OnDrop(void* data) {
+    auto* self = static_cast<WaylandDataDevice*>(data);
+    static_cast<void>(self);
+@DROP@
+    events.push_back("page drop");
+  }
+  static void OnLeave(void* data) {
+    auto* self = static_cast<WaylandDataDevice*>(data);
+    static_cast<void>(self);
+@LEAVE@
+    events.push_back("page leave");
+  }
+};
+
+void Expect(const char* what, const std::vector<std::string>& expected) {
+  if (events != expected) {
+    std::fprintf(stderr, "%s:", what);
+    for (const auto& event : events) std::fprintf(stderr, " [%s]", event.c_str());
+    std::fprintf(stderr, "\n");
+    std::exit(1);
+  }
+  events.clear();
+}
+
+std::unique_ptr<Offer> Files(const char* type) {
+  auto offer = std::make_unique<Offer>();
+  offer->types = {type};
+  return offer;
+}
+
+int main() {
+  wl_surface sidebar{false};
+  wl_surface page{true};
+  WaylandDataDevice device;
+
+  device.new_offer_ = Files(kMimeTypeUriList);
+  WaylandDataDevice::OnEnter(&device, 1, &sidebar, 2, 3);
+  Expect("a file drag entering the sidebar was cancelled instead of reaching the app", {"accept", "app enter"});
+  WaylandDataDevice::OnMotion(&device, 4, 5);
+  Expect("motion over the sidebar", {"app motion"});
+  WaylandDataDevice::OnLeave(&device);
+  Expect("leaving the sidebar", {"offer destroyed", "app leave"});
+
+  device.new_offer_ = Files(kMimeTypeUriList);
+  WaylandDataDevice::OnEnter(&device, 6, &page, 2, 3);
+  WaylandDataDevice::OnMotion(&device, 4, 5);
+  WaylandDataDevice::OnDrop(&device);
+  Expect("the same drag over a page stays Chromium's", {"page enter", "page motion", "page drop"});
+  device.new_offer_.reset();
+  events.clear();
+
+  device.new_offer_ = Files(kMimeTypeUriList);
+  WaylandDataDevice::OnEnter(&device, 7, &sidebar, 2, 3);
+  events.clear();
+  WaylandDataDevice::OnDrop(&device);
+  Expect("a drop on the sidebar", {"finish", "offer destroyed", "app drop"});
+  WaylandDataDevice::OnLeave(&device);
+  events.clear();
+
+  device.new_offer_ = Files("text/plain");
+  WaylandDataDevice::OnEnter(&device, 8, &sidebar, 2, 3);
+  Expect("a text drag crossing the sidebar is kept, not accepted", {});
+  std::puts("ok");
+}
+'''
+
+
 def patched_function(patch_text, path, signature):
     sections = file_sections(patch_text)
     assert path in sections, f'{path} is not in the patch'
@@ -61,7 +207,7 @@ class WaylandHostTests(unittest.TestCase):
     def test_the_engine_answers_every_call_the_app_makes_on_wayland(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         for verb in ('keyboard.claim', 'wayland.watchPages', 'wayland.dragTab', 'wayland.cancelTabDrag',
-                     'page.place', 'page.attached', 'keyboard.native'):
+                     'wayland.watchDrags', 'wayland.dragFiles', 'page.place', 'page.attached', 'keyboard.native'):
             self.assertIn(f'verb == "{verb}"', host, verb)
 
     def test_internal_tab_drags_use_the_shared_device_and_keep_selection_separate(self):
@@ -76,6 +222,18 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('std::ranges::contains(self->new_offer_->mime_types(), TabDrag::kMime)', device)
         self.assertIn('drag->offer->Receive(TabDrag::kMime)', device)
         self.assertIn('drag->offer->FinishOffer()', device)
+
+    def test_a_file_drag_over_the_apps_own_surfaces_is_not_cancelled(self):
+        patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()
+        path = 'ui/ozone/platform/wayland/host/wayland_data_device.cc'
+        source = SEAT_DRAG_HARNESS
+        added = added_to_listeners(patch, path)
+        for name, block in zip(('@ENTER@', '@MOTION@', '@DROP@', '@LEAVE@'), added, strict=True):
+            source = source.replace(name, block.replace('std::ranges::contains', 'Contains'))
+        with tempfile.TemporaryDirectory(prefix='ardia-seat-drag-') as directory:
+            program = pathlib.Path(directory) / 'seat_drag.cc'
+            program.write_text(source)
+            self.assertEqual(compile_and_run(self, 'seat-drag', [program]), 'ok\n')
 
     def test_only_unhandled_drags_can_become_desktop_drops(self):
         patch = PATCH.with_name('chromium-linux-wayland-tab-drag.patch').read_text()

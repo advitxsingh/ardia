@@ -16,12 +16,15 @@ use ardia_engine::engine_api::{
     DetachWindowFn, HostCallFn, PostTaskFn, SetDisplayDispatchFn, UnwatchFdFn, WatchFdFn,
 };
 use gpui_platform::{
-    ATTACHED_NEEDS_X11, FdInterest, HostLoop, HostWatch, HostWaylandDisplay, NativeViewFrame,
-    NativeViewNotice,
+    ATTACHED_NEEDS_X11, FdInterest, HostDrag, HostLoop, HostWatch, HostWaylandDisplay,
+    NativeViewFrame, NativeViewNotice,
 };
 use serde_json::{Value, json};
 
 use super::native_notices::{self, notice_watch_ended, parse_notice};
+
+#[path = "host_drags.rs"]
+mod host_drags;
 
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
@@ -382,6 +385,7 @@ impl TableLoop {
         remember_display_dispatch_thread(false);
         native_notices::stop_listening();
         NOTICE_TABLE.take();
+        host_drags::stop();
         REGISTRY.with_borrow_mut(|registry| registry.tab_drag.take());
         let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
             (
@@ -518,6 +522,25 @@ impl HostLoop for TableLoop {
         };
         self.call_host("wayland.cancelTabDrag", "{}", window, ignore_reply);
         true
+    }
+
+    fn watch_drags(&self, drag: Box<dyn FnMut(HostDrag)>) {
+        self.listen_for_drags(drag);
+    }
+
+    fn can_start_file_drag(&self) -> bool {
+        self.can_drag_files()
+    }
+
+    fn start_file_drag(
+        &self,
+        window: u64,
+        origin: u64,
+        serial: u32,
+        uri_list: String,
+        ended: Box<dyn FnOnce()>,
+    ) -> bool {
+        self.drag_files(window, origin, serial, uri_list, ended)
     }
 
     fn set_native_keyboard(&self, window: u64, view: Option<u64>) {
