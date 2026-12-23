@@ -92,7 +92,7 @@ test("a bench registers its browser before open and never blocks on the perflab 
   for (const bench of ["energy.mjs", "xbench.mjs"]) {
     const source = readFileSync(new URL(bench, import.meta.url), "utf8");
     const registered = source.indexOf("live.add(this)");
-    assert.ok(registered !== -1 && registered < source.indexOf("await openApp("), `${bench} registers after open`);
+    assert.ok(registered !== -1 && registered < source.indexOf("await openApp("), `${bench} must call live.add(this) and only then await openApp(argv): an open in the bench's own process group dies on ^C, and a synchronous one holds the cancel`);
     assert.doesNotMatch(source, /spawnSync\([^;]*"--take"/, `${bench} takes perflab with a blocking spawnSync`);
   }
 });
