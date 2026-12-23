@@ -24,6 +24,7 @@ update and keeps their data:
 - one enabled launcher entry, named com.ardia.browser.android.MainActivity like every published Expo release's, so
   home screen icons and pinned shortcuts keep pointing at the app, and a browsable http and https link filter, so
   the default browser choice holds;
+- an enabled, exported MAIN and APP_BROWSER entry, so apps that ask Android for browser apps find Ardia;
 - exactly --abis as native code, the Rust core and Talk to Me's engine for each, every native library 16 KB aligned
   in its ELF LOAD segments and in the zip;
 - the commit and release version stamped in its resources;
@@ -141,6 +142,17 @@ def opens_web_links(application):
     return False
 
 
+def offered_as_a_browser(application):
+    for component in application.children:
+        if component.tag not in ("activity", "activity-alias") or not is_enabled(component) or component.get("exported") != "true":
+            continue
+        for intent_filter in component.find("intent-filter"):
+            categories = named(intent_filter.find("category"))
+            if "android.intent.action.MAIN" in named(intent_filter.find("action")) and {"android.intent.category.DEFAULT", "android.intent.category.APP_BROWSER"} <= categories and not intent_filter.find("data"):
+                return True
+    return False
+
+
 def manifest_checks(manifest, expected):
     results = []
 
@@ -164,6 +176,7 @@ def manifest_checks(manifest, expected):
     enabled_launchers = sorted(entry.get("name") for entry in launcher_entries(application) if is_enabled(entry))
     check("the enabled launcher entries", ", ".join(enabled_launchers) or "none", PUBLISHED_LAUNCHER)
     check("a browsable http and https link filter", opens_web_links(application), True)
+    check("a browser app entry", offered_as_a_browser(application), True)
     return results, "android.permission.REQUEST_INSTALL_PACKAGES" in permissions
 
 

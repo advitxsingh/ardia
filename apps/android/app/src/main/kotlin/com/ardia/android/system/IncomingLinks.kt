@@ -45,6 +45,7 @@ object IncomingLinks {
     private const val LONGEST_QUERY = 2048
     private const val LONGEST_ID = 128
     private val cleanId = Regex("[A-Za-z0-9_-]+")
+    private val webSchemes = setOf("http", "https")
 
     fun fits(link: String): Boolean = link.length <= LONGEST_LINK && link.toByteArray(Charsets.UTF_8).size <= LONGEST_LINK
 
@@ -63,6 +64,9 @@ object IncomingLinks {
     fun signed(context: Context, intent: Intent): Boolean = LinkKey.matches(intent.getStringExtra(LinkKey.EXTRA), LinkKey.of(context))
 
     fun syncOffered(context: Context): Boolean = context.resources.getBoolean(R.bool.ardia_sync_offered)
+
+    fun actionOf(action: String?, scheme: String?): String? =
+        if (action == Intent.ACTION_MAIN && scheme?.lowercase() in webSchemes) Intent.ACTION_VIEW else action
 
     fun sourceOf(scheme: String, signed: Boolean, declared: String?, fromShortcut: Boolean): LinkSource = when {
         fromShortcut -> LinkSource.Shortcut

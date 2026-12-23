@@ -41,6 +41,7 @@ def intent_filter(indent, actions, categories=(), schemes=(), hosts=()):
 
 LAUNCHER = ("android.intent.action.MAIN",), ("android.intent.category.LAUNCHER",)
 WEB = ("android.intent.action.VIEW",), ("android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"), ("http", "https")
+BROWSER_APP = ("android.intent.action.MAIN",), ("android.intent.category.DEFAULT", "android.intent.category.APP_BROWSER")
 PUBLISHED_LAUNCHER = "com.ardia.browser.android.MainActivity"
 
 
@@ -57,7 +58,7 @@ def component(tag, name, filters=(), enabled=None, exported=True, target="com.ar
     return lines
 
 
-NATIVE = [component("activity", "com.ardia.android.MainActivity", [WEB]), component("activity-alias", PUBLISHED_LAUNCHER, [LAUNCHER])]
+NATIVE = [component("activity", "com.ardia.android.MainActivity", [WEB, BROWSER_APP]), component("activity-alias", PUBLISHED_LAUNCHER, [LAUNCHER])]
 NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS"
 PASSKEY_ORIGIN = "android.permission.CREDENTIAL_MANAGER_SET_ORIGIN"
 REQUIRED_PERMISSIONS = (NOTIFICATIONS, PASSKEY_ORIGIN)
@@ -124,9 +125,9 @@ class ManifestRules(unittest.TestCase):
         self.assertTrue(has_updater)
 
     def test_the_launcher_keeps_the_published_component_name(self):
-        renamed = [component("activity", "com.ardia.android.MainActivity", [LAUNCHER, WEB])]
+        renamed = [component("activity", "com.ardia.android.MainActivity", [LAUNCHER, WEB, BROWSER_APP])]
         self.assertEqual(failures(dump(components=renamed)), {"the enabled launcher entries"})
-        as_activity = [component("activity", PUBLISHED_LAUNCHER, [LAUNCHER, WEB])]
+        as_activity = [component("activity", PUBLISHED_LAUNCHER, [LAUNCHER, WEB, BROWSER_APP])]
         self.assertEqual(failures(dump(components=as_activity)), set())
 
     def test_the_shortcut_alias_is_not_a_launcher(self):
@@ -134,22 +135,32 @@ class ManifestRules(unittest.TestCase):
         self.assertEqual(failures(dump(components=components)), set())
 
     def test_zero_or_two_enabled_launchers_fail(self):
-        none = [component("activity", "com.ardia.android.MainActivity", [WEB])]
+        none = [component("activity", "com.ardia.android.MainActivity", [WEB, BROWSER_APP])]
         self.assertEqual(failures(dump(components=none)), {"the enabled launcher entries"})
         two = NATIVE + [component("activity-alias", "com.ardia.browser.android.icon.Midnight", [LAUNCHER])]
         self.assertEqual(failures(dump(components=two)), {"the enabled launcher entries"})
         disabled_second = NATIVE + [component("activity-alias", "com.ardia.browser.android.icon.Midnight", [LAUNCHER], enabled=False)]
         self.assertEqual(failures(dump(components=disabled_second)), set())
-        published_disabled = [component("activity", "com.ardia.android.MainActivity", [WEB]), component("activity-alias", PUBLISHED_LAUNCHER, [LAUNCHER], enabled=False)]
+        published_disabled = [component("activity", "com.ardia.android.MainActivity", [WEB, BROWSER_APP]), component("activity-alias", PUBLISHED_LAUNCHER, [LAUNCHER], enabled=False)]
         self.assertEqual(failures(dump(components=published_disabled)), {"the enabled launcher entries"})
 
     def test_web_links_need_both_schemes_on_any_host(self):
-        https_only = [component("activity", "com.ardia.android.MainActivity", [(WEB[0], WEB[1], ("https",))]), NATIVE[1]]
+        https_only = [component("activity", "com.ardia.android.MainActivity", [(WEB[0], WEB[1], ("https",)), BROWSER_APP]), NATIVE[1]]
         self.assertEqual(failures(dump(components=https_only)), {"a browsable http and https link filter"})
-        one_host = [component("activity", "com.ardia.android.MainActivity", [(WEB[0], WEB[1], WEB[2], ("ardia.dev",))]), NATIVE[1]]
+        one_host = [component("activity", "com.ardia.android.MainActivity", [(WEB[0], WEB[1], WEB[2], ("ardia.dev",)), BROWSER_APP]), NATIVE[1]]
         self.assertEqual(failures(dump(components=one_host)), {"a browsable http and https link filter"})
-        unexported = [component("activity", "com.ardia.android.MainActivity", [WEB], exported=False), NATIVE[1]]
-        self.assertEqual(failures(dump(components=unexported)), {"a browsable http and https link filter"})
+        unexported = [component("activity", "com.ardia.android.MainActivity", [WEB, BROWSER_APP], exported=False), NATIVE[1]]
+        self.assertEqual(failures(dump(components=unexported)), {"a browsable http and https link filter", "a browser app entry"})
+
+    def test_a_browser_app_entry_is_required(self):
+        def with_activity(filters, **state):
+            return failures(dump(components=[component("activity", "com.ardia.android.MainActivity", [WEB]), component("activity", "com.ardia.android.Other", filters, **state), NATIVE[1]]))
+
+        self.assertEqual(with_activity([BROWSER_APP]), set())
+        self.assertEqual(with_activity([]), {"a browser app entry"})
+        self.assertEqual(with_activity([BROWSER_APP], enabled=False), {"a browser app entry"})
+        self.assertEqual(with_activity([BROWSER_APP], exported=False), {"a browser app entry"})
+        self.assertEqual(with_activity([(BROWSER_APP[0], BROWSER_APP[1][1:])]), {"a browser app entry"})
 
     def test_hex_booleans_read_as_booleans(self):
         text = dump(components=NATIVE + [component("activity-alias", "com.ardia.browser.android.icon.Midnight", [LAUNCHER], enabled=False)])
@@ -321,6 +332,11 @@ class PlayBundleRules(unittest.TestCase):
             encode_node("action", (encode_attr("name", "android.intent.action.MAIN"),)),
             encode_node("category", (encode_attr("name", "android.intent.category.LAUNCHER"),)),
         ))
+        browser_filter = encode_node("intent-filter", children=(
+            encode_node("action", (encode_attr("name", "android.intent.action.MAIN"),)),
+            encode_node("category", (encode_attr("name", "android.intent.category.DEFAULT"),)),
+            encode_node("category", (encode_attr("name", "android.intent.category.APP_BROWSER"),)),
+        ))
         manifest_bytes = encode_node("manifest", attrs=(
             encode_attr("package", "com.ardia.browser.android"),
             encode_attr("versionName", "1.1.0"),
@@ -330,7 +346,7 @@ class PlayBundleRules(unittest.TestCase):
             encode_node("uses-permission", (encode_attr("name", NOTIFICATIONS),)),
             encode_node("uses-permission", (encode_attr("name", PASSKEY_ORIGIN),)),
             encode_node("application", (encode_attr("label", "Ardia"), encode_attr("debuggable", bool_val=False)), (
-                encode_node("activity", (encode_attr("name", "com.ardia.android.MainActivity"), encode_attr("exported", bool_val=True)), (web_filter,)),
+                encode_node("activity", (encode_attr("name", "com.ardia.android.MainActivity"), encode_attr("exported", bool_val=True)), (web_filter, browser_filter)),
                 encode_node("activity-alias", (encode_attr("name", PUBLISHED_LAUNCHER), encode_attr("exported", bool_val=True)), (launcher_filter,)),
             )),
         ))

@@ -1,5 +1,6 @@
 package com.ardia.android.system
 
+import android.content.Intent
 import com.ardia.android.share.SharedPage
 import com.ardia.appmodel.SystemLink
 import org.junit.Assert.assertEquals
@@ -14,6 +15,15 @@ class IncomingLinksTest {
         assertEquals(LinkSource.Web, source)
         assertEquals(LinkAction.OpenUrl("https://example.com", LinkSource.Web), IncomingLinks.actionFor(SystemLink.Open(" https://example.com "), source, state))
         assertEquals(true, source.fromAnotherApp)
+    }
+
+    @Test
+    fun webLinksSentToTheBrowserAppOpenLikeOrdinaryLinks() {
+        assertEquals(Intent.ACTION_VIEW, IncomingLinks.actionOf(Intent.ACTION_MAIN, "https"))
+        assertEquals(Intent.ACTION_VIEW, IncomingLinks.actionOf(Intent.ACTION_MAIN, "HTTP"))
+        assertEquals(Intent.ACTION_MAIN, IncomingLinks.actionOf(Intent.ACTION_MAIN, null))
+        assertEquals(Intent.ACTION_MAIN, IncomingLinks.actionOf(Intent.ACTION_MAIN, "ardia"))
+        assertEquals(Intent.ACTION_WEB_SEARCH, IncomingLinks.actionOf(Intent.ACTION_WEB_SEARCH, "https"))
     }
 
     @Test

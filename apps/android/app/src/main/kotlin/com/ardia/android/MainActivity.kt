@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
         val ready = browser ?: return
         val signed = IncomingLinks.signed(this, intent)
         IncomingLinks.counted(intent, signed)?.let(NativeTelemetry::count)
-        when (intent.action) {
+        when (IncomingLinks.actionOf(intent.action, intent.data?.scheme)) {
             Intent.ACTION_PROCESS_TEXT -> {
                 val query = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim().orEmpty()
                 if (query.isNotEmpty()) {
