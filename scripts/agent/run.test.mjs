@@ -95,7 +95,12 @@ case "$*" in
       rid=$(printf '%s' "$*" | sed -n 's/.*actions\\/runs\\/\\([0-9]*\\)\\/jobs.*/\\1/p')
       [ -f "$FAKE_GH_JOBS_DIR/$rid.json" ] && cat "$FAKE_GH_JOBS_DIR/$rid.json"
     fi ;;
-  *"actions/runs/"*"/cancel"*) echo '{}' ;;
+  *"actions/runs/"*"/cancel"*)
+    if [ -n "$FAKE_GH_CANCEL_FAILS" ] && [ -s "$FAKE_GH_CANCEL_FAILS" ]; then
+      sed -i.old 1d "$FAKE_GH_CANCEL_FAILS"
+      exit 1
+    fi
+    echo '{}' ;;
   *"actions/runs/5150 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"'"\${FAKE_GH_5150_STATUS:-completed}"'","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
   *"actions/runs/5151 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5151,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
@@ -1122,6 +1127,30 @@ test("a macos CI run that stays queued past the fallback wait starts on Blacksmi
   assert.match(result.stderr, /GitHub macos-26 run https:\/\/example\.invalid\/runs\/5150 stayed queued for \d+s; switched to Blacksmith blacksmith-6vcpu-macos-27 at https:\/\/example\.invalid\/runs\/5151 and cancelled https:\/\/example\.invalid\/runs\/5150/);
   assert.equal(readFileSync(join(repo, "fb-out", "result.txt"), "utf8"), "from-blacksmith\n");
   assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "both scratch branches are deleted");
+
+  const cancelFails = join(scratch, "cancel-fails");
+  writeFileSync(cancelFails, "fail-once\n");
+  writeFileSync(dispatchIds, "5150\n5151\n");
+  const retryBefore = readFileSync(ghLog, "utf8").length;
+  const retried = spawnSync(runScript, ["--ci", "--runner", "macos", "--", "true"], {
+    cwd: repo,
+    env: env({
+      FAKE_GH_SIGNED_IN: "1",
+      FAKE_GH_CONCLUSION: "success",
+      FAKE_GH_DISPATCH_IDS: dispatchIds,
+      FAKE_GH_5150_STATUS: "queued",
+      FAKE_GH_CANCEL_FAILS: cancelFails,
+      AC_RUN_MACOS_QUEUE_WAIT: "1",
+      AC_CI_POLL: "0.2",
+    }),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(retried.status, 0, retried.stderr);
+  const retryCancels = readFileSync(ghLog, "utf8").slice(retryBefore).split("\n").filter((line) => line.includes("/cancel"));
+  assert.equal(retryCancels.length, 2, retryCancels.join("\n"));
+  assert.match(retried.stderr, /cancelling https:\/\/example\.invalid\/runs\/5150 failed; will retry/);
+  assert.match(retried.stderr, /cancelled previous waiting run https:\/\/example\.invalid\/runs\/5150/);
 });
 
 test("an unknown --runner is refused before anything is pushed or dispatched", () => {
@@ -1167,6 +1196,7 @@ test("the Agent check workflow runs each runner on the expected GitHub or Blacks
   assert.equal(pick("macos-26"), "macos-26");
   assert.equal(pick("macos-blacksmith"), "blacksmith-6vcpu-macos-27");
   assert.match(workflowText, /^run-name: .*inputs\.runner == 'macos-blacksmith' && ' \[blacksmith-6vcpu-macos-27\]'/m);
+  assert.match(workflowText, /CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: \$\{\{ inputs\.runner == 'macos-blacksmith' && '-C link-arg=-Wl,-no_deduplicate' \|\| '' \}\}/);
   assert.match(stepWith(/actions\/cache\/restore@[^]*path: \|[^]*target\n/), /if: runner\.os != 'Windows' && inputs\.runner != 'macos-15'\n/, "macOS 15 can't use what was built on macOS 26");
   assert.equal(pick("windows"), "windows-latest");
   assert.equal(pick("windows-arm"), "windows-11-arm");

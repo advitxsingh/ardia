@@ -50,6 +50,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: ${{ inputs.runner == 'macos-blacksmith' && '-C link-arg=-Wl,-no_deduplicate' || '' }}
       AGENT_SHA: ${{ inputs.sha }}
       AGENT_NONCE: ${{ inputs.nonce }}
       AGENT_COMMAND: ${{ inputs.command }}

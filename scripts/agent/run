@@ -924,9 +924,7 @@ limited_until() {
 }
 clock() { date -r "$1" +%H:%M 2>/dev/null || date -d "@$1" +%H:%M; }
 dispatch_ci_run() {
-  local run_nonce=$1 run_target=$2 limit_deadline shortest until_s soonest
-  limit_deadline=$(($(date +%s) + timeout))
-  shortest=1
+  local run_nonce=$1 run_target=$2 limit_deadline=${3:-$(($(date +%s) + timeout))} shortest=1 until_s soonest
   while :; do
     dispatch=$(start_run "$run_nonce" "$run_target")
     until_s=$(limited_until "$dispatch")
@@ -942,6 +940,7 @@ dispatch_ci_run() {
   dispatch_run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk 'NR == 1')
   if [[ -z "$dispatch_run_id" && -z "$until_s" ]]; then
     for _ in $(seq 1 20); do
+      (($(date +%s) < limit_deadline)) || break
       dispatch_run_id=$(gh api "repos/{owner}/{repo}/actions/workflows/agent-check.yml/runs?event=workflow_dispatch&per_page=30" \
         --jq ".workflow_runs[] | select(.display_title | contains(\"$run_nonce\")) | .id" 2>/dev/null | awk 'NR == 1')
       [[ -n "$dispatch_run_id" ]] && break
@@ -976,6 +975,22 @@ still_going() {
   say "the CI run is still going after ${timeout}s; it keeps going at $url"
   exit 75
 }
+pending_cancel_run_id=""
+pending_cancel_url=""
+cancel_own_run() {
+  local target_id=$1 target_state
+  gh api -X POST "repos/{owner}/{repo}/actions/runs/$target_id/cancel" >/dev/null 2>&1 && return 0
+  target_state=$(gh api "repos/{owner}/{repo}/actions/runs/$target_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null)
+  [[ "$target_state" == completed* ]]
+}
+retry_pending_cancel() {
+  [[ -n "$pending_cancel_run_id" ]] || return 0
+  if cancel_own_run "$pending_cancel_run_id"; then
+    say "cancelled previous waiting run $pending_cancel_url"
+    pending_cancel_run_id=""
+    pending_cancel_url=""
+  fi
+}
 switch_to_blacksmith() {
   local old_run_id=$run_id old_url=$url waited_s=$(($(date +%s) - dispatched_at))
   local fb_nonce="${nonce}-bs" fb_branch="agent-check/${nonce}-bs" fb_push_error
@@ -989,18 +1004,23 @@ switch_to_blacksmith() {
     return 1
   fi
   branches+=("$fb_branch")
-  if ! dispatch_ci_run "$fb_nonce" "macos-blacksmith"; then
+  if ! dispatch_ci_run "$fb_nonce" "macos-blacksmith" "$deadline"; then
     git push -q --no-verify origin --delete "$fb_branch" >/dev/null 2>&1 || true
     say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s, but couldn't start Blacksmith fallback; keeping $old_url"
     return 1
   fi
-  gh api -X POST "repos/{owner}/{repo}/actions/runs/$old_run_id/cancel" >/dev/null 2>&1 || true
   nonce=$fb_nonce
   branch=$fb_branch
   dispatch_runner=macos-blacksmith
   run_id=$dispatch_run_id
   url=$dispatch_url
-  say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s; switched to $(runner_label "$dispatch_runner") at $url and cancelled $old_url"
+  if cancel_own_run "$old_run_id"; then
+    say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s; switched to $(runner_label "$dispatch_runner") at $url and cancelled $old_url"
+  else
+    pending_cancel_run_id=$old_run_id
+    pending_cancel_url=$old_url
+    say "$(runner_label macos) run $old_url stayed queued for ${waited_s}s; switched to $(runner_label "$dispatch_runner") at $url (cancelling $old_url failed; will retry)"
+  fi
   return 0
 }
 while :; do
@@ -1048,6 +1068,7 @@ while :; do
         ;;
     esac
   fi
+  retry_pending_cancel
   left=$((deadline - $(date +%s)))
   ((left > 0)) || still_going
   sleep_for=$((pause < left ? pause : left))
@@ -1058,6 +1079,7 @@ while :; do
   sleep "$sleep_for"
   pause=$((pause * 2 < 300 ? pause * 2 : 300))
 done
+retry_pending_cancel
 delete_branches
 
 gh run view "$run_id" --log 2>/dev/null |
