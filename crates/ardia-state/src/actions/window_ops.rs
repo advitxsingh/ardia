@@ -334,7 +334,7 @@ impl Tx<'_> {
         let mut handed_over = 0;
         let mut pins_heir: Option<PinsHeir> = None;
         if self.s.windows.contains_key(window) {
-            let back = crate::pin_share::return_shared_pages(self.s, window);
+            let back = crate::pin_share::leave_shared_pages(self.s, window);
             self.out.changes.note_settled(self.s, &back);
             *self.s = back;
             pins_heir = self.pins_heir(window);

@@ -11,6 +11,7 @@ mod close_in_group;
 mod close_shared_top_app;
 mod closed_pin_copies;
 mod closed_window_profiles;
+mod closing_window_keeps_page;
 mod cmd_w_termination;
 mod containers;
 mod downloads;
