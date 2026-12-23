@@ -55,7 +55,8 @@ use x11rb::{
 };
 
 use crate::linux::{
-    X11Window, X11WindowStatePtr, XINPUT_ALL_DEVICE_GROUPS, check_reply, get_reply, xcb_flush,
+    X11Window, X11WindowStatePtr, XINPUT_ALL_DEVICE_GROUPS, check_reply, find_visuals, get_reply,
+    xcb_flush,
 };
 
 /// An X11 window's composition state, held by `X11WindowState`.
@@ -88,22 +89,17 @@ impl Composition {
         self.0.borrow_mut().destroy();
     }
 
-    /// What a popup window of the window is made with: the window's ARGB
+    /// What a popup window of the window is made with: the screen's ARGB
     /// visual, when a compositing manager blends such windows.
     pub(crate) fn popup_visual(&self) -> Option<PopupVisual> {
         let mut composition = self.0.borrow_mut();
         if !composition.overlay_supported() {
             return None;
         }
-        let Overlay::Supported { root, colormap, .. } = composition.overlay else {
+        let Overlay::Supported { visual, .. } = composition.overlay else {
             return None;
         };
-        Some(PopupVisual {
-            root,
-            colormap,
-            depth: composition.depth,
-            visual_id: composition.visual_id,
-        })
+        Some(visual)
     }
 }
 
@@ -538,10 +534,9 @@ impl X11Composition {
         self.occluders.clear();
         self.base_surface = None;
         if let Overlay::Supported {
-            colormap,
+            visual,
             window,
             spare_renderer,
-            ..
         } = std::mem::replace(&mut self.overlay, Overlay::Unknown)
         {
             for mut renderer in window
@@ -553,7 +548,7 @@ impl X11Composition {
             }
             check_reply(
                 || "X11 FreeColormap for the overlay window failed.",
-                self.xcb.free_colormap(colormap),
+                self.xcb.free_colormap(visual.colormap),
             )
             .log_err();
             xcb_flush(&self.xcb);
@@ -584,9 +579,8 @@ impl X11Composition {
     fn overlay_supported(&mut self) -> bool {
         if matches!(self.overlay, Overlay::Unknown) {
             self.overlay = match self.detect_overlay_support() {
-                Ok(Some((root, colormap))) => Overlay::Supported {
-                    root,
-                    colormap,
+                Ok(Some(visual)) => Overlay::Supported {
+                    visual,
                     window: None,
                     spare_renderer: None,
                 },
@@ -600,12 +594,9 @@ impl X11Composition {
         matches!(self.overlay, Overlay::Supported { .. })
     }
 
-    /// The root window and a colormap for an overlay window, if the window has
-    /// an ARGB visual and a compositing manager blends such windows.
-    fn detect_overlay_support(&self) -> anyhow::Result<Option<(xproto::Window, xproto::Colormap)>> {
-        if self.depth != 32 {
-            return Ok(None);
-        }
+    /// The root window, ARGB visual and a colormap for an overlay window, if
+    /// the screen has one and a compositing manager blends such windows.
+    fn detect_overlay_support(&self) -> anyhow::Result<Option<PopupVisual>> {
         let root = get_reply(
             || "X11 GetGeometry for the composition window failed.",
             self.xcb.get_geometry(self.x_window),
@@ -618,6 +609,12 @@ impl X11Composition {
             .iter()
             .position(|screen| screen.root == root)
             .context("composition window is on an unknown screen")?;
+        let Some(argb) = find_visuals(&self.xcb, screen)
+            .transparent
+            .filter(|visual| visual.depth == 32)
+        else {
+            return Ok(None);
+        };
         // XWayland always runs under a compositor, which may not claim the
         // X11 compositing manager selection.
         let composited = self
@@ -646,9 +643,14 @@ impl X11Composition {
         check_reply(
             || "X11 CreateColormap for the overlay window failed.",
             self.xcb
-                .create_colormap(xproto::ColormapAlloc::NONE, colormap, root, self.visual_id),
+                .create_colormap(xproto::ColormapAlloc::NONE, colormap, root, argb.id),
         )?;
-        Ok(Some((root, colormap)))
+        Ok(Some(PopupVisual {
+            root,
+            colormap,
+            depth: argb.depth,
+            visual_id: argb.id,
+        }))
     }
 
     /// Draws `scene`, the GPUI content above the native surfaces, into the
@@ -661,8 +663,7 @@ impl X11Composition {
         input: Vec<Bounds<DevicePixels>>,
     ) -> anyhow::Result<()> {
         let Overlay::Supported {
-            root,
-            colormap,
+            visual,
             window: overlay,
             spare_renderer,
         } = &mut self.overlay
@@ -707,10 +708,10 @@ impl X11Composition {
                     window_renderer,
                     spare_renderer.take(),
                     self.x_window,
-                    *root,
-                    *colormap,
-                    self.depth,
-                    self.visual_id,
+                    visual.root,
+                    visual.colormap,
+                    visual.depth,
+                    visual.visual_id,
                     size,
                 )?;
                 INPUT_WINDOWS.with(|windows| {
@@ -730,7 +731,8 @@ impl X11Composition {
 
         let origin = get_reply(
             || "X11 TranslateCoordinates for the overlay window failed.",
-            self.xcb.translate_coordinates(self.x_window, *root, 0, 0),
+            self.xcb
+                .translate_coordinates(self.x_window, visual.root, 0, 0),
         )?;
         overlay.set_geometry(
             &self.xcb,
@@ -851,8 +853,7 @@ enum Overlay {
     Unknown,
     Unsupported,
     Supported {
-        root: xproto::Window,
-        colormap: xproto::Colormap,
+        visual: PopupVisual,
         window: Option<OverlayWindow>,
         /// The renderer of the last destroyed overlay window, reused by the
         /// next one: its pipelines take tens of milliseconds to create.
@@ -1559,8 +1560,8 @@ pub(crate) fn set_composition_order(
     Ok(())
 }
 
-#[test]
-fn native_surface_teardown_preserves_only_foreign_children() -> anyhow::Result<()> {
+#[cfg(test)]
+fn xvfb() -> anyhow::Result<(impl Sized, std::ffi::CString)> {
     use std::{
         ffi::CString,
         io::{BufRead, BufReader},
@@ -1573,7 +1574,7 @@ fn native_surface_teardown_preserves_only_foreign_children() -> anyhow::Result<(
         .stdout(Stdio::piped())
         .spawn()?;
     let output = xvfb.stdout.take().unwrap();
-    let _cleanup = gpui_util::defer(move || {
+    let cleanup = gpui_util::defer(move || {
         let _ = xvfb.kill();
         let _ = xvfb.wait();
     });
@@ -1581,7 +1582,64 @@ fn native_surface_teardown_preserves_only_foreign_children() -> anyhow::Result<(
         .lines()
         .next()
         .context("Xvfb display")??;
-    let display = CString::new(format!(":{number}"))?;
+    Ok((cleanup, CString::new(format!(":{number}"))?))
+}
+
+#[test]
+fn a_window_hears_it_is_covered_when_nothing_blends_its_alpha() -> anyhow::Result<()> {
+    let (_xvfb, display) = xvfb()?;
+    let (xcb, index) = XCBConnection::connect(Some(&display))?;
+    let root = xcb.setup().roots[index].root;
+    let visuals = find_visuals(&xcb, index);
+    let chosen = visuals.for_window(&xcb, false);
+    let argb = visuals.transparent.context("Xvfb ARGB visual")?;
+    let show = |visual: crate::linux::Visual| -> anyhow::Result<xproto::Window> {
+        let colormap = xcb.generate_id()?;
+        xcb.create_colormap(xproto::ColormapAlloc::NONE, colormap, root, visual.id)?
+            .check()?;
+        let window = xcb.generate_id()?;
+        xcb.create_window(
+            visual.depth,
+            window,
+            root,
+            0,
+            0,
+            64,
+            64,
+            0,
+            xproto::WindowClass::INPUT_OUTPUT,
+            visual.id,
+            &xproto::CreateWindowAux::new()
+                .border_pixel(0)
+                .colormap(colormap)
+                .event_mask(xproto::EventMask::VISIBILITY_CHANGE),
+        )?
+        .check()?;
+        xcb.map_window(window)?.check()?;
+        Ok(window)
+    };
+    for (visual, covered) in [
+        (chosen, xproto::Visibility::FULLY_OBSCURED),
+        (argb, xproto::Visibility::UNOBSCURED),
+    ] {
+        let window = show(visual)?;
+        show(chosen)?;
+        let mut last = None;
+        while let Some(event) = xcb.poll_for_event()? {
+            if let Event::VisibilityNotify(event) = event
+                && event.window == window
+            {
+                last = Some(event.state);
+            }
+        }
+        assert_eq!(last, Some(covered), "{visual:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn native_surface_teardown_preserves_only_foreign_children() -> anyhow::Result<()> {
+    let (_xvfb, display) = xvfb()?;
     let (host, index) = XCBConnection::connect(Some(&display))?;
     let (guest, _) = XCBConnection::connect(Some(&display))?;
     let host = Rc::new(host);

@@ -425,11 +425,8 @@ pub(crate) fn opaque_host_pixel(background: Hsla) -> Option<u32> {
     Some((channel(r) << 16) | (channel(g) << 8) | channel(b))
 }
 
-pub(crate) fn opaque_host_visual(
-    window_depth: u8,
-    depths: &[xproto::Depth],
-) -> Option<OpaqueVisual> {
-    let opaque = depths.iter().find_map(|depth| {
+pub(crate) fn opaque_host_visual(depths: &[xproto::Depth]) -> Option<OpaqueVisual> {
+    depths.iter().find_map(|depth| {
         depth
             .visuals
             .iter()
@@ -438,8 +435,7 @@ pub(crate) fn opaque_host_visual(
                 depth: depth.depth,
                 visual: visual.visual_id,
             })
-    })?;
-    (opaque.depth != window_depth).then_some(opaque)
+    })
 }
 
 fn is_opaque_true_color(depth: u8, visual: &xproto::Visualtype) -> bool {
@@ -925,7 +921,7 @@ impl X11NativeViews {
             .roots
             .iter()
             .find(|screen| screen.root == geometry.root)?;
-        let opaque = opaque_host_visual(geometry.depth, &screen.allowed_depths)?;
+        let opaque = opaque_host_visual(&screen.allowed_depths)?;
         if opaque.visual == screen.root_visual {
             return Some(HostVisual {
                 depth: opaque.depth,
@@ -1605,9 +1601,9 @@ mod tests {
     }
 
     #[test]
-    fn a_window_with_alpha_hosts_views_in_an_opaque_visual() {
+    fn a_window_hosts_views_in_the_screens_opaque_visual() {
         assert_eq!(
-            opaque_host_visual(32, &composited_screen()),
+            opaque_host_visual(&composited_screen()),
             Some(OpaqueVisual {
                 depth: 24,
                 visual: 0x21,
@@ -1628,11 +1624,6 @@ mod tests {
         );
         assert_eq!(opaque_host_pixel(gpui::white()), Some(0xFFFFFF));
         assert_eq!(opaque_host_pixel(Hsla::transparent_black()), None);
-    }
-
-    #[test]
-    fn an_opaque_window_hosts_views_in_its_own_visual() {
-        assert_eq!(opaque_host_visual(24, &composited_screen()), None);
     }
 
     #[test]
@@ -1669,7 +1660,7 @@ mod tests {
                 )],
             ),
         ];
-        assert_eq!(opaque_host_visual(32, &depths), None);
+        assert_eq!(opaque_host_visual(&depths), None);
     }
 
     fn placement(container: [i32; 4], view: [i32; 4], round_visible: bool) -> NativeViewPlacement {

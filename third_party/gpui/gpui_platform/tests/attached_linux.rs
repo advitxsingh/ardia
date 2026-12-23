@@ -606,6 +606,34 @@ mod linux_host {
         (window, xid)
     }
 
+    fn open_window_while_compositing(
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        id: u64,
+    ) -> (Box<dyn PlatformWindow>, xproto::Window) {
+        let compositing = atom(engine, b"_NET_WM_CM_S0");
+        let running = engine
+            .get_selection_owner(compositing)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .owner
+            != x11rb::NONE;
+        let manager = (!running).then(|| create_page(engine));
+        if let Some(manager) = manager {
+            engine
+                .set_selection_owner(manager, compositing, x11rb::CURRENT_TIME)
+                .unwrap();
+            engine.sync().unwrap();
+        }
+        let opened = open_window(platform, id);
+        if let Some(manager) = manager {
+            engine.destroy_window(manager).unwrap();
+            engine.sync().unwrap();
+        }
+        opened
+    }
+
     fn create_page(engine: &RustConnection) -> xproto::Window {
         let screen = &engine.setup().roots[0];
         let page = engine.generate_id().expect("a page ID");
@@ -1716,7 +1744,7 @@ mod linux_host {
         engine: &RustConnection,
         required: bool,
     ) {
-        let (window, xid) = open_window(platform, 31);
+        let (window, xid) = open_window_while_compositing(platform, engine, 31);
         host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
         let depth = engine.get_geometry(xid).unwrap().reply().unwrap().depth;
         if depth != 32 {

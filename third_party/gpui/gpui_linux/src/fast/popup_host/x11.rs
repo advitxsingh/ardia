@@ -1,6 +1,6 @@
 //! Popups shown beyond a window on X11.
 //!
-//! Each popup is a transparent override-redirect window with the window's
+//! Each popup is a transparent override-redirect window with the screen's
 //! ARGB visual, like the window composition's overlay window
 //! (`fast::composition::x11::OverlayWindow`), drawn by a renderer sharing the
 //! window's sprite atlas: transient for the window (or for the popup it was

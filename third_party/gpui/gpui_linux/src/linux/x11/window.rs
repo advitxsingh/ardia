@@ -163,21 +163,37 @@ impl EdgeConstraints {
 }
 
 #[derive(Copy, Clone, Debug)]
-struct Visual {
-    id: xproto::Visualid,
+pub(crate) struct Visual {
+    pub(crate) id: xproto::Visualid,
     colormap: u32,
-    depth: u8,
+    pub(crate) depth: u8,
 }
 
-struct VisualSet {
+pub(crate) struct VisualSet {
     inherit: Visual,
-    opaque: Option<Visual>,
-    transparent: Option<Visual>,
+    opaque_root: Option<Visual>,
+    pub(crate) transparent: Option<Visual>,
     root: u32,
     black_pixel: u32,
 }
 
-fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
+impl VisualSet {
+    pub(crate) fn for_window(
+        &self,
+        xcb: &XCBConnection,
+        client_side_decorations_supported: bool,
+    ) -> Visual {
+        let blends_alpha = client_side_decorations_supported
+            || crate::fast::x11_compositor::compositor_present(xcb, self.root);
+        let opaque = self.opaque_root.filter(|_| !blends_alpha);
+        opaque.or(self.transparent).unwrap_or_else(|| {
+            log::warn!("Unable to find a transparent visual",);
+            self.inherit
+        })
+    }
+}
+
+pub(crate) fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
     let screen = &xcb.setup().roots[screen_index];
     let mut set = VisualSet {
         inherit: Visual {
@@ -185,7 +201,7 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
             colormap: screen.default_colormap,
             depth: screen.root_depth,
         },
-        opaque: None,
+        opaque_root: None,
         transparent: None,
         root: screen.root,
         black_pixel: screen.black_pixel,
@@ -221,8 +237,10 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
             let alpha_mask = color_mask as usize ^ ((1usize << depth_info.depth) - 1);
 
             if alpha_mask == 0 {
-                if set.opaque.is_none() {
-                    set.opaque = Some(visual);
+                if visual.id == set.inherit.id
+                    && visual_type.class == xproto::VisualClass::TRUE_COLOR
+                {
+                    set.opaque_root = Some(set.inherit);
                 }
             } else {
                 if set.transparent.is_none() {
@@ -549,13 +567,7 @@ impl X11WindowState {
 
         let visual_set = find_visuals(xcb, x_screen_index);
 
-        let visual = match visual_set.transparent {
-            Some(visual) => visual,
-            None => {
-                log::warn!("Unable to find a transparent visual",);
-                visual_set.inherit
-            }
-        };
+        let visual = visual_set.for_window(xcb, client_side_decorations_supported);
         log::info!("Using {:?}", visual);
 
         let colormap = if visual.colormap != 0 {

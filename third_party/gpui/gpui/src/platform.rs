@@ -102,9 +102,11 @@ pub use keystroke::*;
 ///   not reported either.
 /// * Wayland: the `xdg_toplevel` `suspended` state (xdg-shell v6). Compositors
 ///   that don't support it never report `Hidden`.
-/// * X11: mapped state plus `VisibilityNotify`. Compositing window managers
-///   generally never report a window as fully obscured, so covering is only
-///   detected without compositing.
+/// * X11: mapped state plus `VisibilityNotify`. A compositing manager redirects
+///   every window, and the server redirects a window with an ARGB visual even
+///   without one, and a redirected window is never reported as covered. So
+///   covering is only detected without compositing, for windows opened while no
+///   compositing manager ran, on screens with a 24-bit TrueColor root visual.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowVisibility {
     /// At least part of the window is being presented; frames drawn for it
