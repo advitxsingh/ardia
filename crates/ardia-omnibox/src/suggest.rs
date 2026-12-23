@@ -10,6 +10,8 @@ mod matches;
 mod page_key;
 mod page_use;
 mod ranked;
+mod segments;
+use segments::{Segment, segment_of};
 mod session;
 mod top;
 use matches::{Planes, QueryFilter};
@@ -593,37 +595,6 @@ fn segment_end(q: &str, c: &Candidate) -> Option<usize> {
     folder_end(&c.shown.display, path, q)
 }
 
-struct Segment<'c> {
-    visits: u64,
-    top_s: f64,
-    pick: Option<Ranked<'c>>,
-    pick_cut: bool,
-    folder: Option<Ranked<'c>>,
-}
-
-fn segment_of<'c>(q: &str, c: &'c Candidate) -> Option<(&'c str, Option<usize>, bool)> {
-    let typed = typed_end(&c.shown.display, q)?;
-    let host_len = path_start(&c.shown.display).unwrap_or(0);
-    if let Some(cut) = segment_end(q, c) {
-        return Some((c.shown.display.get(host_len..cut)?, Some(cut), true));
-    }
-    let page_end = c
-        .shown
-        .display
-        .find(['?', '#'])
-        .unwrap_or(c.shown.display.len());
-    if typed > page_end || c.shown.clipped {
-        return None;
-    }
-    let page = c.shown.display.get(host_len.min(page_end)..page_end)?;
-    let page = if page_end < c.shown.display.len() {
-        page.strip_suffix('/').unwrap_or(page)
-    } else {
-        page
-    };
-    Some((page, None, inline_match(c, q)))
-}
-
 fn typed_is_page(c: &Candidate, q: &str) -> bool {
     (!c.shown.clipped && q == c.shown.lower) || q == c.host_lower
 }
@@ -840,13 +811,7 @@ fn suggest(
         if completes && (c.visits > 0 || (by_segment && c.bookmarked)) {
             if by_segment {
                 if let Some((path, cut, completable)) = segment_of(&q, c) {
-                    let segment = segments.entry(path).or_insert_with(|| Segment {
-                        visits: 0,
-                        top_s: f64::NEG_INFINITY,
-                        pick: None,
-                        pick_cut: false,
-                        folder: None,
-                    });
+                    let segment = segments.entry(path).or_insert(Segment::EMPTY);
                     if completable
                         && cut.is_none()
                         && segment
@@ -854,6 +819,9 @@ fn suggest(
                             .is_none_or(|r| ranked.page_key() < r.page_key())
                     {
                         segment.folder = Some(ranked);
+                    }
+                    if !completable && cut.is_none() {
+                        segment.offer_without_anchor(ranked, index, &q);
                     }
                     if c.visits > 0 {
                         if !current && (!c.renamed || segment_counted_pages.insert(c.key.as_ref()))
@@ -915,9 +883,10 @@ fn suggest(
     }
     let mut segment_cut = false;
     let mut segment_folder: Option<&Candidate> = None;
+    let mut segment_saved: Option<&SavedRow> = None;
     if let Some((_, picked)) = segments
         .into_iter()
-        .filter(|(_, segment)| segment.pick.is_some())
+        .filter(|(_, segment)| segment.completes())
         .max_by(|(a, sa), (b, sb)| {
             sa.visits
                 .cmp(&sb.visits)
@@ -927,7 +896,11 @@ fn suggest(
     {
         segment_cut = picked.pick_cut;
         segment_folder = picked.folder.map(|r| r.c);
-        inline = picked.pick;
+        segment_saved = picked
+            .anchored
+            .filter(|_| picked.pick.is_none())
+            .map(|(_, saved)| saved);
+        inline = picked.pick.or(picked.anchored.map(|(page, _)| page));
     }
     let ranked = pages.finish();
     let tab_rows = leading.finish();
@@ -959,6 +932,9 @@ fn suggest(
         .unwrap_or((&[], &action_hits));
     let exact_action = exact.first().copied();
     let target = inline.as_ref().map(|i| {
+        if let Some(saved) = segment_saved {
+            return (display_url(&saved.url), saved.url.to_string());
+        }
         let (text, url) = inline_target(&q, i.c);
         let saved = segment_cut
             .then(|| {
@@ -1093,7 +1069,10 @@ fn suggest(
         } else if let Some(t) = site_tab {
             tag(matching_tab(t), Some(SuggestionVia::MatchingTab))
         } else {
-            let row = tag(row, literal(is_literal && !segment_cut));
+            let row = tag(
+                row,
+                literal(is_literal && !segment_cut && segment_saved.is_none()),
+            );
             let row = tag(
                 row,
                 (!options.website_first).then_some(SuggestionVia::SearchFirstInline),
@@ -2198,6 +2177,86 @@ mod tests {
             ("https://example.com/docs", "Docs", None, true, false)
         );
         assert_eq!(via_of(&result), Some(SuggestionVia::PathSegment));
+    }
+
+    #[test]
+    fn a_leaf_visited_only_with_an_anchor_completes_to_its_saved_address() {
+        let busy = PageRow {
+            visits: 100,
+            ..saved("https://example.com/alpha#overview", "Overview", None)
+        };
+        let team = saved("https://example.com/alpine/team", "Team", None);
+        for address in ["https://example.com/alpha/", "https://example.com/alpha"] {
+            let result = suggest_from(
+                "example.com/al",
+                vec![busy, team],
+                vec![saved(address, "Alpha", None)],
+            );
+            assert_eq!(result.completion, "pha", "saved {address}");
+            assert_eq!(
+                page(&result.items[0]),
+                (address, "Alpha", None, true, false)
+            );
+            assert_eq!(via_of(&result), None, "saved {address}");
+        }
+
+        let visited = suggest_from(
+            "example.com/al",
+            vec![
+                busy,
+                saved("https://example.com/alpha", "Alpha", None),
+                team,
+            ],
+            vec![],
+        );
+        assert_eq!(visited.completion, "pha");
+        assert_eq!(
+            page(&visited.items[0]),
+            ("https://example.com/alpha", "Alpha", None, false, true)
+        );
+    }
+
+    #[test]
+    fn a_saved_address_without_visits_under_it_completes_no_segment() {
+        let team = saved("https://example.com/alpine/team", "Team", None);
+        let mark = || vec![saved("https://example.com/alpha/", "Alpha", None)];
+        let unvisited = suggest_from("example.com/al", vec![team], mark());
+        assert_eq!(unvisited.completion, "pine/");
+
+        let never_saved = PageRow {
+            visits: 100,
+            ..saved("https://example.com/alpha#overview", "Overview", None)
+        };
+        let unsaved = suggest_from("example.com/al", vec![never_saved, team], vec![]);
+        assert_eq!(unsaved.completion, "pine/");
+
+        let route = PageRow {
+            visits: 100,
+            ..saved("https://example.com/alpha#/inbox", "Inbox", None)
+        };
+        let routed = suggest_from("example.com/al", vec![route, team], mark());
+        assert_eq!(routed.completion, "pine/");
+
+        let engines = built_in_engines();
+        let mut options = SuggestOptions::new(&engines[0], NOW);
+        options.current_url = Some("https://example.com/alpha#overview");
+        let index = SuggestionIndex::build(vec![never_saved, team], mark());
+        let current = build_suggestions("example.com/al", &index, &[], &options);
+        assert_eq!(current.completion, "pine/");
+    }
+
+    #[test]
+    fn a_root_visited_only_with_an_anchor_leaves_deeper_segments_to_complete() {
+        let top = PageRow {
+            visits: 100,
+            ..saved("https://example.com/#top", "Top", None)
+        };
+        let result = suggest_from(
+            "example.com/",
+            vec![top, saved("https://example.com/alpine/team", "Team", None)],
+            vec![saved("https://example.com/", "Home", None)],
+        );
+        assert_eq!(result.completion, "alpine/");
     }
 
     #[test]
