@@ -4846,7 +4846,7 @@ mod tests {
             let unsaved = |h: &Harness| h.ledger(|e| e.chromium_store.clone().unwrap().unsaved);
             assert!(unsaved(&h).is_some());
             if quits {
-                h.app.engine_will_shut_down();
+                chromium_saves_page_storage_at_quit();
             }
             assert_eq!(unsaved(&h).is_none(), quits);
         }

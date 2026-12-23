@@ -385,15 +385,39 @@ pub fn save_now() {
     save_now_under(consent);
 }
 
-fn save_now_under(consent: Option<ardia_telemetry::Consent>) {
-    let (path, text) = with_book(|book| {
+fn ledger_to_save() -> Option<(PathBuf, String)> {
+    with_book(|book| {
         book.save_pending = false;
-        (
-            book.path.clone(),
-            book.ledger.as_ref().map(ledger_json).unwrap_or_default(),
-        )
-    });
-    let Some(path) = path else {
+        let text = book.ledger.as_ref().map(ledger_json).unwrap_or_default();
+        Some((book.path.clone()?, text))
+    })
+}
+
+pub fn note_page_storage_saved(saved: impl Fn(&str, &UnsavedChange) -> bool) -> bool {
+    with_book(|book| {
+        let mut changed = false;
+        for (profile, entry) in book.ledger.iter_mut().flatten() {
+            if let Some(store) = &mut entry.chromium_store {
+                changed |= store
+                    .unsaved
+                    .take_if(|change| change.is_from_this_run() && saved(profile, change))
+                    .is_some();
+            }
+        }
+        changed
+    })
+}
+
+pub fn chromium_saves_page_storage_at_quit() {
+    if note_page_storage_saved(|_, _| true)
+        && let Some((path, text)) = ledger_to_save()
+    {
+        write_ledger_file(&path, &text, ardia_telemetry::counts::consent_in_scope());
+    }
+}
+
+fn save_now_under(consent: Option<ardia_telemetry::Consent>) {
+    let Some((path, text)) = ledger_to_save() else {
         return;
     };
     let saving = consent.clone();

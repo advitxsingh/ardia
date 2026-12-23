@@ -243,6 +243,7 @@ fn persist_and_stop_by(
         let _ = done.send(false);
         return;
     }
+    crate::webkit::site_data::chromium_saves_page_storage_at_quit();
     let seal_reserve = std::time::Duration::from_millis(500).min(left() / 2);
     let telemetry_deadline = deadline - seal_reserve;
     let sealed = during(Step::UsageCounts, || {

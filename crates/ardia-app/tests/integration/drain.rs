@@ -38,6 +38,34 @@ fn nothing_reaches_the_profile_after_the_drain() {
 }
 
 #[test]
+fn a_quit_notes_on_disk_that_chromium_saved_the_shared_page_storage() {
+    use ardia_app::webkit::site_data::{ChromiumStore, DOC, UnsavedChange, with_ledger};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(Arc::new(store), engine, CoordinatorConfig::default());
+    app.start();
+    let crashed = UnsavedChange {
+        run: "an earlier run".into(),
+        at: 1.0,
+    };
+    with_ledger(Some(dir.path()), |ledger| {
+        for (profile, unsaved) in [("this", UnsavedChange::now()), ("crashed", crashed.clone())] {
+            ledger.entry(profile.into()).or_default().chromium_store = Some(ChromiumStore {
+                file: "a".into(),
+                unsaved: Some(unsaved),
+            });
+        }
+    });
+    assert!(ardia_app::boot::drain_profile_writers(&app));
+    let saved = std::fs::read_to_string(dir.path().join(DOC)).expect("the quit saved the record");
+    let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let unsaved = |profile: &str| saved["profiles"][profile]["chromium_store"]["unsaved"].clone();
+    assert!(unsaved("this").is_null());
+    assert_eq!(unsaved("crashed")["run"], "an earlier run");
+}
+
+#[test]
 fn a_session_that_may_end_saves_at_once_and_keeps_saving_when_it_goes_on() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();

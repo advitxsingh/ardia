@@ -1,22 +1,18 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::Duration;
 
 use futures::channel::oneshot;
 use serde_json::Value;
 
 use super::{
-    ChromiumStore, StorageItems, UnsavedChange, clear_epoch, enter_storage_write_lane, now_ms,
-    save_now, save_soon, with_ledger,
+    ChromiumStore, StorageItems, UnsavedChange, clear_epoch, enter_storage_write_lane,
+    note_page_storage_saved, save_now, save_soon, with_ledger,
 };
 use crate::coordinator::AppCoordinator;
 
 const STORE_LANE: &str = "chromium-page-storage";
 pub(super) const CHROMIUM_SAVES_WITHIN: Duration = Duration::from_secs(60);
-
-static THIS_RUN: LazyLock<String> =
-    LazyLock::new(|| format!("{}-{:.0}", std::process::id(), now_ms()));
 
 #[cfg(test)]
 thread_local! {
@@ -119,7 +115,7 @@ impl AppCoordinator {
                     && store
                         .unsaved
                         .as_ref()
-                        .is_none_or(|change| change.run == *THIS_RUN)
+                        .is_none_or(UnsavedChange::is_from_this_run)
             });
             if !kept {
                 entry.storage.clear();
@@ -140,20 +136,14 @@ impl AppCoordinator {
     }
 
     pub(super) fn note_shared_page_storage_changed(&self, profile: &str) {
-        let at = now_ms();
+        let change = UnsavedChange::now();
+        let at = change.at;
         let data_dir = self.config().data_dir.clone();
         let noted = with_ledger(data_dir.as_deref(), |ledger| {
             let store = ledger
                 .get_mut(profile)
                 .and_then(|entry| entry.chromium_store.as_mut());
-            store
-                .map(|store| {
-                    store.unsaved = Some(UnsavedChange {
-                        run: THIS_RUN.clone(),
-                        at,
-                    })
-                })
-                .is_some()
+            store.map(|store| store.unsaved = Some(change)).is_some()
         });
         if noted {
             let token = crate::counted::token();
@@ -162,33 +152,12 @@ impl AppCoordinator {
                 "ardia-page-storage-saved",
                 token,
                 CHROMIUM_SAVES_WITHIN,
-                move |c| {
-                    c.note_page_storage_saved(|name, change| name == profile && change.at <= at)
+                move |_| {
+                    if note_page_storage_saved(|name, change| name == profile && change.at <= at) {
+                        save_now();
+                    }
                 },
             );
         }
-    }
-
-    fn note_page_storage_saved(&self, saved: impl Fn(&str, &UnsavedChange) -> bool) {
-        let data_dir = self.config().data_dir.clone();
-        let changed = with_ledger(data_dir.as_deref(), |ledger| {
-            let mut changed = false;
-            for (name, entry) in ledger {
-                if let Some(store) = &mut entry.chromium_store {
-                    changed |= store
-                        .unsaved
-                        .take_if(|change| change.run == *THIS_RUN && saved(name, change))
-                        .is_some();
-                }
-            }
-            changed
-        });
-        if changed {
-            save_now();
-        }
-    }
-
-    pub(crate) fn chromium_saves_page_storage_at_quit(&self) {
-        self.note_page_storage_saved(|_, _| true);
     }
 }
