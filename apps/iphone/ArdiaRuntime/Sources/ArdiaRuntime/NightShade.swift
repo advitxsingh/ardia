@@ -239,16 +239,13 @@ public final class NightShadeController {
         return model.tabs.tabs.compactMap { tab in web.existingTab(tab.id)?.webView.map { ($0, tab.isPrivate) } }
       },
       onActiveChanged: { [weak web, weak model] webView, surface in
+        let tabs = (model?.tabs.tabs ?? []).compactMap { web?.existingTab($0.id) } + [web?.peek?.tab].compactMap(\.self)
+        let state = tabs.first { $0.webView === webView }?.state
+        if surface == nil, let state, state.nightShadeSurface == nil { return }
         let color = surface.map { UIColor(red: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
         webView.underPageBackgroundColor = color
         webView.backgroundColor = color ?? .systemBackground
-        guard let web, let model else { return }
-        for tab in model.tabs.tabs {
-          if let live = web.existingTab(tab.id), live.webView === webView {
-            if live.state.nightShadeSurface != surface { live.state.nightShadeSurface = surface }
-            return
-          }
-        }
+        if let state, state.nightShadeSurface != surface { state.nightShadeSurface = surface }
       }
     )
   }
