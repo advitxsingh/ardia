@@ -19,6 +19,7 @@ struct SkColorSpace {
 };
 struct SkColorSpacePtr {
   std::shared_ptr<SkColorSpace> space;
+  explicit operator bool() const { return static_cast<bool>(space); }
   SkColorSpace* operator->() const {
     assert(space && "null SkColorSpace dereferenced");
     return space.get();
@@ -26,28 +27,34 @@ struct SkColorSpacePtr {
 };
 struct ColorSpace {
   enum class TransferID { PQ, HLG, BT709 };
-  static constexpr float kDefaultSDRWhiteLevel = 80.f;
+  static constexpr float kDefaultSDRWhiteLevel = 203.f;
   TransferID transfer;
   bool full_range_rgb;
+  bool valid = true;
+  float reference_white = 400.f;
+  bool IsValid() const { return valid; }
   TransferID GetTransferID() const { return transfer; }
-  ColorSpace GetAsFullRangeRGB() const { return {transfer, true}; }
+  ColorSpace GetAsFullRangeRGB() const {
+    return IsValid() ? ColorSpace{transfer, true, valid, reference_white} : *this;
+  }
   SkColorSpacePtr ToSkColorSpace() const {
-    if (!full_range_rgb) return {};
-    return {std::make_shared<SkColorSpace>(SkColorSpace{transfer == TransferID::PQ ? 203.f : 100.f})};
+    if (!IsValid() || !full_range_rgb) return {};
+    return {std::make_shared<SkColorSpace>(SkColorSpace{reference_white})};
   }
 };
 
 float GetWaylandReferenceLuminance(const ColorSpace& color_space) {
 @LINES@
-  }
-  return ColorSpace::kDefaultSDRWhiteLevel;
 }
 
 int main() {
+  using enum ColorSpace::TransferID;
   for (const bool full_range_rgb : {true, false}) {
-    assert(GetWaylandReferenceLuminance({ColorSpace::TransferID::PQ, full_range_rgb}) == 203.f);
-    assert(GetWaylandReferenceLuminance({ColorSpace::TransferID::HLG, full_range_rgb}) == 100.f);
-    assert(GetWaylandReferenceLuminance({ColorSpace::TransferID::BT709, full_range_rgb}) == 80.f);
+    for (const auto transfer : {PQ, HLG}) {
+      assert(GetWaylandReferenceLuminance({transfer, full_range_rgb}) == 400.f);
+      assert(GetWaylandReferenceLuminance({transfer, full_range_rgb, false}) == 203.f);
+    }
+    assert(GetWaylandReferenceLuminance({BT709, full_range_rgb}) == 203.f);
   }
 }
 """
@@ -57,7 +64,7 @@ class LinuxHdrVideoReferenceLuminanceTests(unittest.TestCase):
     def test_only_linux_gets_the_patch(self):
         self.assertIn(f'chromium {NAME} linux', (REPO / 'engine/patches/series').read_text().splitlines())
 
-    def test_a_limited_range_yuv_video_has_a_reference_luminance(self):
+    def test_limited_range_yuv_and_invalid_videos_have_a_reference_luminance(self):
         compiler = shutil.which('c++') or shutil.which('clang++')
         self.assertIsNotNone(compiler, 'needs a C++ compiler')
         after = '\n'.join(line[1:] for line in PATCH.read_text().splitlines()
