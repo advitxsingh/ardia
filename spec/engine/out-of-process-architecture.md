@@ -225,8 +225,12 @@ The UI never learns about a hang by blocking on it. The sequence on a hang:
 
 The live test `crates/ardia-engine-ipc/tests/sigstop_engine_freeze_immunity.rs` proves this on a real child process:
 it runs a 120 Hz loop (8.33 ms cadence) that submits two commands and polls events every tick, `SIGSTOP`s the engine
-for over 300 ms, and requires p99 tick work under 1 ms, zero ticks over 8.33 ms, backpressure observed, the frozen
-process and its group gone with no zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order.
+for at least 300 ms, and requires every tick's client calls to finish in under 75 ms, the client calls made during the
+freeze to add up to less than a fifth of it, backpressure observed, the frozen process and its group gone with no
+zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order. During the freeze each tick submits
+64 navigations instead of one, more than the queues and socket can hold, so a single tick is enough to see `Full`. The
+test measures time inside client calls, not how many ticks ran, because sleep wake-ups on CI Macs are late even when
+nothing holds the UI (#15505).
 
 ## Formal verification
 

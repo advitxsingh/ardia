@@ -13,10 +13,12 @@ const TICK: Duration = Duration::from_micros(8_333);
 const FREEZE_AT_LEAST: Duration = Duration::from_millis(300);
 const TICK_BUDGET: Duration = Duration::from_micros(8_333);
 const STALL_LIMIT: Duration = Duration::from_millis(75);
+const HELD_SHARE_LIMIT: f64 = 0.2;
 const DEADLINE: Duration = Duration::from_secs(20);
 const WARM_UP_TICKS: u64 = 120;
 const TAIL_TICKS: usize = 120;
 const MAX_TICKS: usize = 2_400;
+const FROZEN_TICK_NAVIGATIONS: usize = 64;
 
 fn config() -> HostConfig {
     HostConfig {
@@ -96,7 +98,6 @@ fn sigstop_engine_freeze_immunity() {
             url: long_url.clone(),
         })
         .collect();
-    let mut refused: Option<Command> = None;
     let mut ticks: Vec<Duration> = Vec::with_capacity(4_096);
     let mut tick_starts: Vec<Instant> = Vec::with_capacity(4_096);
     let mut events: Vec<Stamped<EngineEvent>> = Vec::with_capacity(4_096);
@@ -111,22 +112,24 @@ fn sigstop_engine_freeze_immunity() {
     let mut tab_seq = 0u64;
 
     while begin.elapsed() < DEADLINE {
+        let frozen = phase == Phase::Frozen && hang_seen_after.is_none();
+        let navigates = if frozen { FROZEN_TICK_NAVIGATIONS } else { 1 };
+        let burst = navigations.split_off(navigations.len().saturating_sub(navigates));
         let work = Instant::now();
         tab_seq += 1;
-        let navigate = refused.take().or_else(|| navigations.pop());
         let resize = Command::Resize {
             tab: 1,
             width: 1280,
             height: 800,
             scale_bits: 2.0f32.to_bits(),
         };
-        for command in [Some(resize), navigate].into_iter().flatten() {
+        for command in std::iter::once(resize).chain(burst) {
             match client.submit_command(command) {
                 Ok(_) => {}
                 Err(BackpressureError::Full(command)) => {
-                    backpressured += 1;
+                    backpressured += usize::from(frozen);
                     if matches!(command, Command::Navigate { .. }) {
-                        refused = Some(command);
+                        navigations.push(command);
                     }
                 }
                 Err(BackpressureError::Disconnected(_)) => {
@@ -218,16 +221,16 @@ fn sigstop_engine_freeze_immunity() {
     let p99 = sorted[(sorted.len() * 99).div_ceil(100).saturating_sub(1)];
     let worst = sorted.last().copied().unwrap_or_default();
     let dropped = ticks.iter().filter(|tick| **tick >= TICK_BUDGET).count();
-    let frozen_window = frozen_at.map(|at: Instant| (at, at + frozen_for));
-    let ticks_while_frozen = frozen_window.map_or(0, |(from, to)| {
-        tick_starts
-            .iter()
-            .filter(|start| **start >= from && **start <= to)
-            .count()
-    });
-    let ticks_the_freeze_allows = (frozen_for.as_micros() / TICK.as_micros()) as usize;
+    let held: Duration = tick_starts
+        .iter()
+        .zip(&ticks)
+        .filter(|(start, _)| {
+            frozen_at.is_some_and(|at| **start >= at && **start <= at + frozen_for)
+        })
+        .map(|(_, tick)| tick)
+        .sum();
     eprintln!(
-        "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} frozen_for={frozen_for:?} ticks_while_frozen={ticks_while_frozen}/{ticks_the_freeze_allows}",
+        "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} frozen_for={frozen_for:?} held={held:?}",
         ticks.len()
     );
     assert!(
@@ -239,8 +242,8 @@ fn sigstop_engine_freeze_immunity() {
         "a UI tick took {worst:?}, a stall on the scale of the {frozen_for:?} engine freeze"
     );
     assert!(
-        ticks_while_frozen * 2 >= ticks_the_freeze_allows,
-        "the UI ran only {ticks_while_frozen} of {ticks_the_freeze_allows} ticks while the engine was frozen"
+        held < frozen_for.mul_f64(HELD_SHARE_LIMIT),
+        "client calls held the UI for {held:?} of the {frozen_for:?} engine freeze"
     );
 
     let mut last_epoch = EngineEpoch::NONE;
