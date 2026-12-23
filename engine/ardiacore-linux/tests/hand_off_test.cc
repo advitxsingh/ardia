@@ -315,7 +315,7 @@ void WebLinksOnly(const std::string& directory) {
   const auto send = [&](Strings args) {
     return hand_off::HandOffWebLinksOnly(directory, args, {"token", false}, pacer).verdict;
   };
-  const Strings valid = {"ardia", "--ardia-hand-off-only", "https://a/", "http://b/"};
+  const Strings valid = {"ardia", "--ardia-hand-off-only", "HTTPS://a/", "hTtP://b/Two"};
   assert(send(valid) == hand_off::Verdict::kFailed);
   assert(access((directory + "/ardia.lock").c_str(), F_OK) != 0);
   hand_off::Descriptor running = HoldExclusive(directory + "/ardia.lock", Mine());
@@ -326,7 +326,7 @@ void WebLinksOnly(const std::string& directory) {
                                                  {"ardia", "--incognito", "https://a/"}}) {
     assert(send(args) == hand_off::Verdict::kFailed);
   }
-  for (const std::string& bad : Strings{"--new-window", "file:///a", "javascript:1", "https://a/\n", "http://",
+  for (const std::string& bad : Strings{"--new-window", "file:///a", "FiLe:///a", "javascript:1", "https://a/\n", "http://",
                                         "https://" + std::string(32768, 'a')}) {
     Strings mixed = valid;
     mixed.push_back(bad);
@@ -334,10 +334,14 @@ void WebLinksOnly(const std::string& directory) {
   }
   Strings too_many = valid;
   too_many.resize(67, "https://a/");
-  assert(send(too_many) == hand_off::Verdict::kFailed);
+  const auto refused = hand_off::HandOffWebLinksOnly(directory, too_many, {}, pacer);
+  assert(refused.verdict == hand_off::Verdict::kFailed);
+  assert(Has(refused.err, "at most 64 links"));
   assert(pacer.events.empty());
-  assert(send(valid) == hand_off::Verdict::kHandedOff);
-  assert((server.lines == Strings{hand_off::OpenUrlsRequest(1, {"https://a/", "http://b/"}, {"token", false})}));
+  const auto accepted = hand_off::HandOffWebLinksOnly(directory, valid, {"token", false}, pacer);
+  assert(accepted.verdict == hand_off::Verdict::kHandedOff);
+  assert(Has(accepted.out, "accepted the 2 links"));
+  assert((server.lines == Strings{hand_off::OpenUrlsRequest(1, {"HTTPS://a/", "hTtP://b/Two"}, {"token", false})}));
   running = hand_off::Descriptor();
   assert(send(valid) == hand_off::Verdict::kFailed);
   assert(server.lines.size() == 1);
@@ -363,7 +367,7 @@ void EarlierReleasesFirst(const std::string& directory) {
       hand_off::HandOffToEarlier(LaunchFor(directory, {"https://a/", "https://b/"}), pacer, release, false);
   assert(outcome.verdict == hand_off::Verdict::kHandedOff);
   assert(outcome.out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " +
-                            directory + ", so it opened the 2 links.");
+                            directory + ", so it accepted the 2 links.");
   assert(pacer.events.front() == "release");
   assert(std::count(pacer.events.begin(), pacer.events.end(), "release") == 1);
   assert(pacer.sleeps == 4);
@@ -506,14 +510,14 @@ void Deliver(const std::string& directory) {
   assert(outcome.verdict == hand_off::Verdict::kHandedOff);
   assert(outcome.err.empty());
   assert(outcome.out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " +
-                            directory + ", so it opened the 2 links.");
+                            directory + ", so it accepted the 2 links.");
   assert((running.server.lines == Strings{hand_off::OpenUrlsRequest(1, urls)}));
   assert(running.pacer.sleeps == 0);
   assert(running.pacer.now == kStart);
   Running one(directory + "/one", Mine());
   assert(one.HandOff({"https://a/"}).out ==
          "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " + directory +
-             "/one, so it opened the link.");
+             "/one, so it accepted the link.");
   Running none(directory + "/none", Mine());
   const hand_off::Outcome bare = none.HandOff({});
   assert(bare.verdict == hand_off::Verdict::kHandedOff);
@@ -524,7 +528,7 @@ void Deliver(const std::string& directory) {
   const hand_off::Outcome capped = many.HandOff(Strings(70, "https://a/"));
   assert(capped.verdict == hand_off::Verdict::kFailed);
   assert(capped.err == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " + directory +
-                           "/many, but it opened only 64 of 70 links, because it takes at most 64 links at once from "
+                           "/many, but it accepted only 64 of 70 links, because it takes at most 64 links at once from "
                            "another app.");
   assert((many.server.lines == Strings{hand_off::OpenUrlsRequest(1, Strings(64, "https://a/"))}));
   Running mixed(directory + "/mixed", Mine());
@@ -532,7 +536,7 @@ void Deliver(const std::string& directory) {
   links.push_back("mailto:a@b.c");
   assert(mixed.HandOff(links).err ==
          "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " + directory +
-             "/mixed, but it opened only 64 of 66 links, because it takes at most 64 links at once, and only http, https "
+             "/mixed, but it accepted only 64 of 66 links, because it takes at most 64 links at once, and only http, https "
              "and file links, from another app.");
   assert(mixed.server.lines.size() == 1);
   Running odd(directory + "/odd", Mine());
@@ -548,20 +552,20 @@ void Batch(const std::string& directory) {
   Running running(directory, Mine());
   const hand_off::Outcome outcome = running.HandOff(urls);
   assert(outcome.out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " + directory +
-                            ", so it opened the 3 links.");
+                            ", so it accepted the 3 links.");
   assert((running.server.lines == Strings{hand_off::OpenUrlsRequest(1, urls)}));
   Running older(directory + "/older", Mine());
   older.server.answer = BeforeBatches;
   const hand_off::Outcome one_by_one = older.HandOff(urls);
   assert(one_by_one.verdict == hand_off::Verdict::kHandedOff);
   assert(one_by_one.out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " +
-                               directory + "/older, so it opened the 3 links.");
+                               directory + "/older, so it accepted the 3 links.");
   assert((older.server.lines == Strings{hand_off::OpenUrlsRequest(1, urls), hand_off::OpenUrlRequest(2, urls[0]),
                                         hand_off::OpenUrlRequest(3, urls[1]), hand_off::OpenUrlRequest(4, urls[2])}));
   Running launch_only(directory + "/launch-only", Mine());
   launch_only.server.answer = BeforeBatchesToALaunch;
   assert(launch_only.HandOff(urls).out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) +
-                                               ") is running with " + directory + "/launch-only, so it opened the 3 links.");
+                                               ") is running with " + directory + "/launch-only, so it accepted the 3 links.");
   assert(launch_only.server.lines.size() == 4);
   Running other_refusal(directory + "/other-refusal", Mine());
   other_refusal.server.answer = [](const std::string&, size_t index) {
@@ -572,7 +576,7 @@ void Batch(const std::string& directory) {
   Running partly(directory + "/partly", Mine());
   partly.server.answer = [](const std::string&, size_t index) { return OpenedCount(index, 2); };
   assert(partly.HandOff(urls).err == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " +
-                                         directory + "/partly, but it opened only 2 of 3 links, because it refused a link.");
+                                         directory + "/partly, but it accepted only 2 of 3 links, because it refused a link.");
   Running none(directory + "/none", Mine());
   none.server.answer = [](const std::string&, size_t index) { return OpenedCount(index, 0); };
   assert(none.HandOff(urls).err == Refusal(directory + "/none", "it refused 3 links"));
@@ -664,7 +668,7 @@ void Window(const std::string& directory) {
   Running mixed_unread(directory + "/mixed-unread", Mine());
   assert(mixed_unread.HandOff({"https://a/", ""}).err ==
          "Ardia hand-off: Another Ardia (pid " + pid + ") is running with " + directory +
-             "/mixed-unread, but it opened only 1 of 2 links, because it takes only http, https and file links from "
+             "/mixed-unread, but it accepted only 1 of 2 links, because it takes only http, https and file links from "
              "other apps.");
   assert((mixed_unread.server.lines == Strings{hand_off::OpenUrlRequest(1, "https://a/")}));
   Running only_unread(directory + "/only-unread", Mine());
@@ -679,7 +683,7 @@ void Window(const std::string& directory) {
     mixed_older.server.answer = older;
     assert(mixed_older.HandOff({"https://a/", "mailto:a@b.c"}).err ==
            "Ardia hand-off: Another Ardia (pid " + pid + ") is running with " + folder +
-               ", but it opened only 1 of 2 links, because it takes only http, https and file links from other apps.");
+               ", but it accepted only 1 of 2 links, because it takes only http, https and file links from other apps.");
     assert((mixed_older.server.lines == Strings{hand_off::OpenWindowRequest(1, false, {"https://a/", "mailto:a@b.c"}),
                                                 hand_off::OpenUrlRequest(2, "https://a/")}));
   }
@@ -703,7 +707,7 @@ void RefusedLink(const std::string& directory) {
   const hand_off::Outcome outcome = running.HandOff({"https://a/", "https://b/", "https://c/"});
   assert(outcome.verdict == hand_off::Verdict::kFailed);
   assert(outcome.err == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " +
-                            directory + ", but it opened only 2 of 3 links, because it refused a link: no\\nway.");
+                            directory + ", but it accepted only 2 of 3 links, because it refused a link: no\\nway.");
   assert(running.server.lines.size() == 4);
 }
 
@@ -2250,7 +2254,7 @@ void GraceNeedsAReply(const std::string& directory) {
     });
     assert(outcome.verdict == hand_off::Verdict::kHandedOff);
     assert(outcome.out == "Ardia hand-off: Another Ardia (pid " + std::to_string(getpid()) + ") is running with " + data +
-                              ", so it opened the 3 links.");
+                              ", so it accepted the 3 links.");
     assert(releases == 1 && asked_before_release == 1 && pacer.sleeps == 0);
     assert((server.lines == Strings{hand_off::OpenUrlsRequest(1, links)}));
   }

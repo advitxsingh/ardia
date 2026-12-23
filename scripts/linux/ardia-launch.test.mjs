@@ -313,11 +313,11 @@ test("a sandbox refusal lets only AppImage web links reach a running browser in 
       executable(join(root, "lib/ardia/ardia"), 'printf "browser %s\n" "$@"\n: --ardia-hand-off-only');
     },
   };
-  const links = ["https://example.org/?a=1&b=2", "http://example.org/two"];
+  const links = ["HTTPS://example.org/?a=1&b=2", "hTtP://example.org/Two", "https://example.org/"];
   const expected = ["browser --ardia-hand-off-only", ...links.map((url) => "browser " + url)];
   assert.deepEqual(launch(t, links, blocked), expected);
   assert.deepEqual(launch(t, ["--", ...links], blocked), expected);
-  for (const args of [[], ["--"], ["file:///tmp/doc"], ["--incognito", ...links], [...links, "--new-window"], ["--", "--no-sandbox"]]) {
+  for (const args of [[], ["--"], ["file:///tmp/doc"], ["FiLe:///tmp/doc"], ["--incognito", ...links], [...links, "--new-window"], ["--", "--no-sandbox"]]) {
     assert.deepEqual(launch(t, args, { ...blocked, status: 1 }), [""]);
   }
   const oldEngine = (root) => {

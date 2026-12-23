@@ -51,8 +51,11 @@ class HandOffTests(unittest.TestCase):
         self.assertIn('kWebLinksOnly[] __attribute__((used, retain)) = "--ardia-hand-off-only";',
                       (LINUX / 'ac_linux_hand_off.cc').read_text())
         patch = (PATCHES / 'chromium-linux-launch-config.patch').read_text()
+        startup = patch.index('std::optional<int> ChromeMainDelegate::BasicStartupComplete() {')
+        configured = patch.index('+  ardiacore::InitializeLinuxLaunchConfig();', startup)
+        browser = patch.index('   std::string ardia_features =', configured)
         self.assertIn('+  if (ardia_command->HasSwitch("ardia-hand-off-only")) {\n'
-                      '+    return ardiacore::HandOffWebLinksOnly();\n+  }', patch)
+                      '+    return ardiacore::HandOffWebLinksOnly();\n+  }', patch[configured:browser])
 
     def test_an_earlier_ardia_gets_the_singleton_released_before_any_wait_and_takes_the_links(self):
         self.run_case('earlier-releases-first')
