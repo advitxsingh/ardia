@@ -131,6 +131,8 @@ class DevelopmentWebViewEngine(
 
     internal val supportsMessageListener: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }
 
+    internal val supportsMessageBytes: Boolean by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER) }
+
     override val livePageIds: List<String> get() = roster.liveIds
 
     val shownPage = ShownPage()

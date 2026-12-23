@@ -33,6 +33,7 @@ class DownloadCenter internal constructor(
 
     private val system = SystemDownloads(context, engine)
     private val records = ConcurrentHashMap<Long, DownloadRecord>()
+    private val resendable = ResendableDownloads()
     private val countWindows = ConcurrentHashMap<Long, Long>()
     private val finishedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val finished = finishedFlow.asSharedFlow()
@@ -57,6 +58,7 @@ class DownloadCenter internal constructor(
                     is DownloadOutcome.Finished -> record.copy(fileName = outcome.fileName, state = DownloadState.FINISHED, finishedMs = System.currentTimeMillis(), receivedBytes = maxOf(record.receivedBytes, record.expectedBytes ?: 0L))
                     is DownloadOutcome.Failed -> record.copy(state = DownloadState.FAILED, failure = outcome.reason.name, finishedMs = System.currentTimeMillis())
                 }
+                if (outcome is DownloadOutcome.Finished) resendable.forget(record.id)
                 if (!outcome.isPrivate) put(done)
                 val opened = countWindows.remove(identified.id)
                 if (!outcome.isPrivate) NativeTelemetry.countIn(if (outcome is DownloadOutcome.Finished) Counted.DownloadsSaved else Counted.DownloadsFailed, opened)
@@ -88,13 +90,19 @@ class DownloadCenter internal constructor(
             startedMs = System.currentTimeMillis(),
             finishedMs = null,
         )
+        resendable.keep(record.id, download)
         records[started.id] = record
         if (!download.isPrivate) NativeTelemetry.window()?.let { countWindows[started.id] = it }
         if (!download.isPrivate) put(record)
         return true
     }
 
+    fun retry(recordId: String): Boolean = resendable.take(recordId)?.let(::start) ?: false
+
+    fun forget(recordIds: List<String>) = recordIds.forEach(resendable::forget)
+
     fun cancel(id: Long) {
+        records[id]?.let { resendable.forget(it.id) }
         val opened = countWindows.remove(id)
         system.cancel(id)
         NativeTelemetry.countIn(Counted.DownloadsCancelled, opened)
@@ -102,6 +110,29 @@ class DownloadCenter internal constructor(
 
     private fun put(record: DownloadRecord) {
         scope.launch { runCatching { save(record) } }
+    }
+}
+
+class ResendableDownloads(private val most: Int = MOST_KEPT, private val mostBytes: Int = MOST_BYTES) {
+    private val kept = LinkedHashMap<String, PageDownload>()
+
+    @Synchronized
+    fun keep(recordId: String, download: PageDownload) {
+        if (download.form == null || download.isPrivate) return
+        kept[recordId] = download
+        while (kept.size > most || kept.values.mapNotNull { it.form?.body?.size }.sum() > mostBytes) kept.remove(kept.keys.first())
+    }
+
+    @Synchronized
+    fun take(recordId: String): PageDownload? = kept.remove(recordId)
+
+    fun forget(recordId: String) {
+        take(recordId)
+    }
+
+    companion object {
+        const val MOST_KEPT = 8
+        const val MOST_BYTES = 16 * 1024 * 1024
     }
 }
 

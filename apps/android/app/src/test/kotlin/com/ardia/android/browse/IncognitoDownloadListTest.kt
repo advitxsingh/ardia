@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import com.ardia.browser.DownloadResponse
 import com.ardia.browser.DownloadSource
 import com.ardia.browser.PageDownload
+import com.ardia.browser.PostedForm
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import java.io.File
@@ -24,12 +25,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -87,6 +91,16 @@ class IncognitoDownloadListTest {
         }
     }
 
+    private fun posted(name: String, bytes: Int = 1, isPrivate: Boolean = false, source: DownloadSource? = null) =
+        PageDownload("https://shop.example/$name", name, "text/plain", 5, null, null, null, isPrivate, source = source, form = PostedForm(ByteArray(bytes), "text/plain", "https://shop.example", "https://shop.example/"))
+
+    private fun awaitSaved(state: DownloadState, count: Int): List<DownloadRecord> = runBlocking {
+        withTimeout(30_000) {
+            while (saved.count { it.state == state } < count) delay(5)
+            saved.filter { it.state == state }
+        }
+    }
+
     @After
     fun stop() = job.cancel()
 
@@ -96,5 +110,40 @@ class IncognitoDownloadListTest {
         assertEquals(emptyList<DownloadRecord>(), saved.toList())
         download("open.txt", isPrivate = false)
         assertEquals(setOf("open.txt" to DownloadState.RUNNING, "open.txt" to DownloadState.FINISHED), saved.map { it.fileName to it.state }.toSet())
+    }
+
+    @Test
+    fun retrySendsAFailedFormAgainUntilItSucceedsOrItsRowGoes() {
+        val opens = AtomicLong()
+        val source = DownloadSource {
+            if (opens.incrementAndGet() != 2L) throw java.io.IOException("offline")
+            DownloadResponse(200, mapOf("content-length" to listOf("5")), "hello".byteInputStream())
+        }
+        assertTrue(downloads.start(posted("report.txt", source = source)))
+        val failed = awaitSaved(DownloadState.FAILED, 1).single()
+        assertTrue(downloads.retry(failed.id))
+        assertFalse(downloads.retry(failed.id))
+        assertFalse(downloads.retry(awaitSaved(DownloadState.FINISHED, 1).single().id))
+        assertTrue(downloads.start(posted("report.txt", source = source)))
+        val removed = awaitSaved(DownloadState.FAILED, 2).last()
+        downloads.forget(listOf(removed.id))
+        assertFalse(downloads.retry(removed.id))
+        assertEquals(3L, opens.get())
+    }
+
+    @Test
+    fun keptFormsStayWithinTheirCountAndBytesAndNeverComeFromIncognito() {
+        val kept = ResendableDownloads(most = 2, mostBytes = 10)
+        val large = posted("large", bytes = 9)
+        for (name in listOf("a", "b", "c")) kept.keep(name, posted(name))
+        assertEquals(null, kept.take("a"))
+        kept.keep("large", large)
+        assertEquals(null, kept.take("b"))
+        assertSame(large, kept.take("large"))
+        kept.keep("c", posted("c", bytes = 2))
+        kept.keep("large", large)
+        assertEquals(null, kept.take("c"))
+        kept.keep("secret", posted("secret", isPrivate = true))
+        assertEquals(null, kept.take("secret"))
     }
 }

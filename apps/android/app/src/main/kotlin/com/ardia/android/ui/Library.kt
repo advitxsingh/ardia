@@ -611,6 +611,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
                 TextButton(onClick = {
                     onConfirmed()
                     val ids = records.orEmpty().map { it.id }
+                    browser.downloads.forget(ids)
                     scope.launch { runCatching { browser.store.downloads.remove(ids) } }
                 }) { Text("Delete All", color = scheme.error) }
             },
@@ -646,10 +647,10 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
                     headline = record.fileName,
                     supporting = shownHost(record.sourceUrl),
                     onClick = { },
-                    onLongClick = { scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } } },
+                    onLongClick = { browser.downloads.forget(listOf(record.id)); scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } } },
                     trailingContent = {
                         FilledTonalButton(onClick = {
-                            browser.openTab(record.sourceUrl, TabOrigin.TYPED, isPrivate = false, select = false)
+                            if (!browser.downloads.retry(record.id)) browser.openTab(record.sourceUrl, TabOrigin.TYPED, isPrivate = false, select = false)
                             scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } }
                         }) { Text("Retry") }
                     },

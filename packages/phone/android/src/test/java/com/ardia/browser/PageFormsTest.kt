@@ -109,6 +109,60 @@ class PageFormsTest {
     }
 
     @Test
+    fun aNewTabsFormComesFromTheOneFrameOfEitherPageThatNamedIt() {
+        val tab = PageForms { _, task -> timers += task }
+        val opener = forms to "https://shop.example/orders"
+        fun download() {
+            tab.requested(target, "POST")
+            tab.formFor(target, null, opener) { answers += it }
+        }
+        say("posts $target")
+        download()
+        say("form ${told.last().split(' ')[1]} $urlencoded a=1")
+        assertEquals("https://shop.example/orders", answers.single()!!.page)
+        say("posts $target")
+        tab.heard("${PageForms.PREFIX}posts $target", "https://ad.example", "popup") { told += it }
+        download()
+        assertNull(answers.last())
+        assertEquals(1, told.size)
+        tab.heard("${PageForms.PREFIX}bye", "https://ad.example", "popup") {}
+        download()
+        assertEquals(2, told.size)
+    }
+
+    @Test
+    fun uploadedBytesArriveUnchangedAndOnlyWithinTheirLimit() {
+        val every = ByteArray(256) { it.toByte() }
+        fun answer(token: String, body: ByteArray, frame: String = "top", origin: String = "https://shop.example") =
+            forms.heardBytes("${PageForms.PREFIX}form $token ".toByteArray() + body, origin, frame)
+        val token = ask()
+        assertEquals(PageForms.MAX_FILES_BODY_BYTES.toString(), told.last().split(' ')[4])
+        answer(token, every, frame = "ad")
+        answer(token, every, origin = "null")
+        forms.heardBytes(every, "https://shop.example", "top")
+        forms.heardBytes(ByteArray(0), "https://shop.example", "top")
+        for ((_, value) in SharedHostileInputs.strings()) forms.heardBytes(value.toByteArray(), "https://shop.example", "top")
+        answer(token, ByteArray(PageForms.MAX_FILES_BODY_BYTES + 1))
+        assertTrue(answers.isEmpty())
+        answer(token, every)
+        assertTrue(every.contentEquals(answers.single()!!.body))
+        assertTrue(answers.single()!!.contentType.startsWith("multipart/form-data; boundary=----ArdiaForm"))
+    }
+
+    @Test
+    fun aFormWithFilesGetsLongerToAnswer() {
+        val waits = mutableListOf<Long>()
+        val timed = PageForms({ false }) { delay, _ -> waits += delay }
+        for (end in listOf("", " files", " file")) {
+            timed.requested(target, "POST")
+            timed.heard("${PageForms.PREFIX}posts $target$end", "https://shop.example", "top") { told += it }
+            timed.formFor(target, null) { answers += it }
+        }
+        assertEquals(listOf(PageForms.ANSWER_MILLIS, PageForms.FILES_ANSWER_MILLIS), waits)
+        assertTrue(told.all { it.endsWith(" 0") })
+    }
+
+    @Test
     fun equalMultipartFormsCompareEqualAndEachAddressHasItsOwnBoundary() {
         repeat(2) { say("form ${ask()} multipart/form-data same") }
         assertEquals(answers[0], answers[1])
@@ -137,7 +191,15 @@ class PageFormsTest {
             assertEquals("", seen.getString("plainText"))
             assertEquals("", seen.getString("overriddenToGet"))
             assertEquals("", seen.getString("plainGet"))
-            assertEquals("", seen.getString("withFile"))
+            assertEquals("", seen.getString("tooLarge"))
+            assertEquals("", seen.getString("unreadable"))
+            assertEquals("$urlencoded month=1", seen.getString("shadowClicked"))
+            assertEquals("$urlencoded month=1", seen.getString("shadowScripted"))
+            assertEquals("", seen.getString("newTabTwice"))
+            assertEquals(
+                "ardiaForm:form tok --edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x%22.bin\"\r\nContent-Type: image/png\r\n\r\n\u0000\u00ff\r\n--edge--\r\n",
+                seen.getString("withFile"),
+            )
             assertEquals("", seen.getString("afterLeaving"))
             assertEquals("", seen.getString("askedTwice"))
             for (name in listOf("editedThenBuilt", "otherBuilt", "otherBuiltAfterSubmit", "builtInHandler", "keptAndEdited", "editedByLastListener")) {
@@ -166,7 +228,12 @@ let listeners = [];
 let timers = [];
 let received = null;
 const fields = new WeakMap();
+class ShadowRoot {
+  listeners = [];
+  addEventListener(type, run, options) { this.listeners.push({ type, run, capture: options === true, once: Boolean(options && options.once) }); }
+}
 class HTMLFormElement {
+  getRootNode() { return fields.get(this).root; }
   submit(...given) {
     if (!fields.has(this)) throw new TypeError("Illegal invocation");
     received = given;
@@ -181,7 +248,7 @@ const context = {
   document: { characterSet: "UTF-8" },
   addEventListener: listen,
   setTimeout: (run) => timers.push(run),
-  HTMLFormElement, URLSearchParams,
+  HTMLFormElement, URLSearchParams, ShadowRoot, Blob,
 };
 context.window = context;
 vm.createContext(context);
@@ -193,9 +260,12 @@ const form = (given) => {
   return made;
 };
 const fire = (event) => {
+  const root = event.target && fields.get(event.target).root;
+  event.currentTarget = root || context;
   for (const capture of [true, false]) {
     event.eventPhase = capture ? 1 : 3;
-    for (const listener of listeners.filter((one) => one.type === event.type && one.capture === capture)) {
+    for (const listener of (root ? root.listeners : listeners).filter((one) => one.type === event.type && one.capture === capture)) {
+      if (listener.once && root) root.listeners = root.listeners.filter((one) => one !== listener);
       if (listener.once) listeners = listeners.filter((one) => one !== listener);
       listener.run(event);
     }
@@ -215,11 +285,11 @@ const click = (target, submitter = null, handler = () => {}) => {
   fire(event);
   return build(target);
 };
-const ask = () => {
+const ask = (limit = 1000) => {
   tasks();
   posted.length = 0;
-  heard.forEach((listener) => listener({ data: "ardiaForm:ask tok " + url + " edge" }));
-  return posted[0].slice("ardiaForm:form tok".length).slice(1);
+  heard.forEach((listener) => listener({ data: "ardiaForm:ask tok " + url + " edge " + limit }));
+  return (posted[0] || "ardiaForm:form tok").slice("ardiaForm:form tok".length).slice(1);
 };
 const button = (given) => ({ formMethod: "", formEnctype: "", formAction: "https://a.example/page", hasAttribute: (name) => name in given, ...given });
 const a = [["a", "1"]];
@@ -239,8 +309,16 @@ form({ method: "get" }).submit();
 seen.plainGet = ask();
 form({ enctype: "multipart/form-data", entries: [["a\"\nb", "1\r2"], ["none", new File([], "")]] }).submit();
 seen.multipart = ask();
-form({ enctype: "multipart/form-data", entries: [["file", new File(["x"], "x.txt")]] }).submit();
-seen.withFile = ask();
+const root = new ShadowRoot();
+fire({ type: "click", isTrusted: true, composedPath: () => [root, context] });
+fire({ type: "click", isTrusted: true, composedPath: () => [root, context] });
+click(form({ root }));
+seen.shadowClicked = ask();
+form({ root: new ShadowRoot() }).submit();
+seen.shadowScripted = ask();
+click(form({ target: "_blank" }));
+click(form({ target: "_blank" }));
+seen.newTabTwice = ask();
 form({}).submit();
 fire({ type: "pagehide" });
 seen.afterLeaving = ask();
@@ -278,6 +356,19 @@ let refused = "";
 try { HTMLFormElement.prototype.submit.call({}); } catch (error) { refused = error.name; }
 const answer = form({}).submit(1, 2);
 seen.wrapper = [answer === received, refused, answer];
-console.log(JSON.stringify(seen));
+const upload = async (file, limit) => {
+  form({ enctype: "multipart/form-data", entries: [["file", file]] }).submit();
+  ask(limit);
+  for (let tries = 0; !posted.length && tries < 200; tries += 1) await new Promise((done) => setTimeout(done, 5));
+  return typeof posted[0] === "string" ? posted[0].slice("ardiaForm:form tok".length) : Buffer.from(posted[0]).toString("latin1");
+};
+(async () => {
+  const file = new File([new Uint8Array([0, 255])], 'x".bin', { type: "image/png" });
+  seen.withFile = await upload(file);
+  seen.tooLarge = await upload(file, 100);
+  context.Blob = class extends Blob { arrayBuffer() { return Promise.reject(new Error("changed")); } };
+  seen.unreadable = await upload(file);
+  console.log(JSON.stringify(seen));
+})();
 """.trimIndent()
 }

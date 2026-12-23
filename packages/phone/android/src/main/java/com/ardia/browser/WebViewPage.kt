@@ -109,7 +109,7 @@ internal class WebViewPage(
     internal var filterReadyTimeoutMs: Long = PageFilter.DEFAULT_READY_TIMEOUT_MS
     internal var webViewFactory: ((android.content.Context) -> WebView)? = null
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    internal val forms = PageForms { delay, task -> mainHandler.postDelayed(task, delay) }
+    internal val forms = PageForms({ engine.supportsMessageBytes }) { delay, task -> mainHandler.postDelayed(task, delay) }
     private var mediaDocument: PageMediaDocument<JavaScriptReplyProxy>? = null
     private fun isCurrentMediaFrame(reply: JavaScriptReplyProxy): Boolean = mediaDocument?.admits(reply) == true
     internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying, ::isCurrentMediaFrame) {
@@ -190,6 +190,7 @@ internal class WebViewPage(
     internal var visibleDocument = 0L
         private set
     private var lastCommittedUrl: String? = null
+    private var openerId: String? = popup?.openerId
     internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
     private var failedUrl: String? = null
     private var pageTitle = PageTitle(setup.title, setup.url)
@@ -779,7 +780,8 @@ internal class WebViewPage(
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (web === webView) coverNavigation.legacyDownload(url)
             val download = pageDownload(url, userAgent, contentDisposition, mimeType, contentLength)
-            forms.formFor(url, lastCommittedUrl) { form -> emit(PageEvent.Download(download.copy(form = form))) }
+            val opener = openerId?.let(engine.roster::page)
+            forms.formFor(url, lastCommittedUrl, opener?.let { it.forms to it.lastCommittedUrl }) { form -> emit(PageEvent.Download(download.copy(form = form))) }
         }
         web.setFindListener { ordinal, count, isDone ->
             if (findQuery.isNotEmpty()) mutableFind.value = FindResult(findQuery, if (count == 0) -1 else ordinal, count, isDone)
@@ -851,6 +853,7 @@ internal class WebViewPage(
             WebViewCompat.addWebMessageListener(web, PageScripts.BRIDGE_NAME, setOf("*")) { _, message, origin, isMainFrame, reply ->
                 val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
                 when {
+                    message.type == WebMessageCompat.TYPE_ARRAY_BUFFER -> forms.heardBytes(message.arrayBuffer, origin.toString(), reply)
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
                     forms.heard(data, origin.toString(), reply) { reply.postMessage(it) } -> Unit
                     documents?.heard(reply, isMainFrame, data) == true -> Unit
@@ -1208,6 +1211,7 @@ internal class WebViewPage(
         viewMoved()
         val previous = lastCommittedUrl
         lastCommittedUrl = url
+        if (BrowserUrl.withoutFragment(url) != "about:blank") openerId = null
         if (previous == null || BrowserUrl.withoutFragment(previous) != BrowserUrl.withoutFragment(url)) logins.navigated()
         val kind = pendingVisit
         pendingVisit = null
