@@ -144,8 +144,8 @@ impl BrowserWindowView {
         }
         if matches!(event, InputEvent::Cancel)
             && self.panel.is_hero()
-            && self.panel.is_clean(cx)
-            && self.fresh_tab_returns_to().is_some()
+            && (self.bookmarks_menu_open(cx)
+                || (self.panel.is_clean(cx) && self.fresh_tab_returns_to().is_some()))
         {
             self.dismiss_by_key(window, cx);
             return;

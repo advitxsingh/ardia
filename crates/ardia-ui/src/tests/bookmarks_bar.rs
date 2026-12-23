@@ -12,11 +12,11 @@ use super::support::{
 use crate::UiHost;
 use crate::pages::bookmarks::edits;
 
-fn show_bar(browser: &Browser, cx: &mut TestAppContext) {
+pub(super) fn show_bar(browser: &Browser, cx: &mut TestAppContext) {
     browser.patch(cx, SettingsPatch::new().set("bookmarksBar", "always"));
 }
 
-fn seed(browser: &Browser) -> BookmarkId {
+pub(super) fn seed(browser: &Browser) -> BookmarkId {
     let profile = profile(browser);
     let store = browser.host.store();
     edits::add_url_to_bar(store, &profile, "Alpha", "https://alpha.example/").unwrap();
@@ -44,7 +44,7 @@ fn seed(browser: &Browser) -> BookmarkId {
     folder
 }
 
-fn right_click(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
+pub(super) fn right_click(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
     let at = browser.drawn(cx, selector).center();
     let mut visual = browser.visual(cx);
     visual.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());

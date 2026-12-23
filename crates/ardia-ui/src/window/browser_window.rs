@@ -3636,7 +3636,7 @@ impl BrowserWindowView {
             || self.host.native_menu_open()
     }
 
-    fn bookmarks_menu_open(&self, cx: &App) -> bool {
+    pub(crate) fn bookmarks_menu_open(&self, cx: &App) -> bool {
         let active = self.active_tab().map(|tab| tab.id.clone());
         crate::bookmarks_bar::menu_open_over(&self.window_id, active.as_ref(), cx)
     }

@@ -3,6 +3,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
+use super::bookmarks_bar::{right_click, seed, show_bar};
 use super::support::Browser;
 use crate::host::UiHost;
 
@@ -282,5 +283,58 @@ fn escape_closes_downloads_opened_over_a_new_tab_before_cancelling_it(cx: &mut T
             "{layout:?}: the next Esc cancels the new tab"
         );
         assert_eq!(browser.active(), previous, "{layout:?}");
+    }
+}
+
+#[gpui::test]
+fn escape_closes_an_open_bookmarks_menu_before_the_new_tab_field(cx: &mut TestAppContext) {
+    const MENU: &str = "bookmarks-bar-menu";
+    const FOLDER_LIST: &str = "bookmark-folder-menu:0";
+    for (typed, shown) in [("weather", MENU), ("weather", FOLDER_LIST), ("", MENU)] {
+        for layout in LAYOUTS {
+            let case = format!("{layout:?}, {typed:?}, {shown}");
+            let browser = open_in(cx, layout);
+            seed(&browser);
+            show_bar(&browser, cx);
+            let previous = browser.active();
+            let opened = press_new_tab(&browser, cx);
+            if typed.is_empty() {
+                browser.activate_tab(cx, &previous);
+                browser.activate_tab(cx, &opened);
+                browser.redraw(cx);
+            } else {
+                browser.typed(cx, typed);
+            }
+            let field =
+                |cx: &mut TestAppContext| browser.view(cx, |view| view.panel().typed().to_owned());
+            if shown == MENU {
+                right_click(&browser, cx, "bookmarks-bar-item:Alpha");
+            } else {
+                browser.click(cx, "bookmarks-bar-item:Work");
+            }
+            browser.drawn(cx, shown);
+            assert_eq!(field(cx), typed, "{case}: opening the menu keeps the text");
+
+            browser.keys(cx, "escape");
+            browser.redraw(cx);
+            let open = cx.update(|cx| {
+                crate::bookmarks_bar::menu_open_over(&browser.window, Some(&opened), cx)
+            });
+            assert!(!open, "{case}: the first Esc closes the menu");
+            assert_eq!(field(cx), typed, "{case}: the first Esc keeps the text");
+            assert_eq!(
+                browser.active(),
+                opened,
+                "{case}: the first Esc keeps the tab"
+            );
+
+            browser.keys(cx, "escape");
+            assert_eq!(field(cx), "", "{case}: the next Esc clears the text");
+            assert_eq!(
+                browser.active(),
+                opened,
+                "{case}: the next Esc keeps the tab"
+            );
+        }
     }
 }
