@@ -148,6 +148,7 @@ public final class LiveServices {
     web.summarizer = OnDeviceSummarizer(isEnabled: { [weak settings] in
       settings?.bool(.pageSummaries) ?? UserDefaults.standard.bool(forKey: OnDeviceSummarizer.enabledKey)
     })
+    TalkToMe.preferences = settings
     web.background = SystemBackgroundWork()
     web.prewarm()
     web.blocker.source = rules
@@ -195,7 +196,7 @@ public final class LiveServices {
       clearOnExit.coreOpened()
       await settings.start()
       if let model, onboarding.needsOnboarding, !model.shell.isOnboarding {
-        model.send(.beginOnboarding)
+        model.send(.beginOnboarding, by: .app)
       }
       if settings.bool(.autoOpenSearch) { model?.openSearchOnLaunch() }
       await sync.start()
@@ -209,7 +210,8 @@ public final class LiveServices {
     unlistedIconsWatch = Task { [runtime, sync] in
       for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
         await FaviconLoader.shared.dropUnlisted {
-          try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: []).sites
+          let listed = try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: [])
+          return listed.map { (sites: $0.sites, icons: $0.icons) }
         }
       }
     }

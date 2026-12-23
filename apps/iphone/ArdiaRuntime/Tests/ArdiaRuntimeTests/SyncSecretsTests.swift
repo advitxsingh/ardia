@@ -13,12 +13,14 @@ struct SyncSecretsTests {
       var failing: Set<KeychainItem> = []
       var readProblem: KeychainProblem?
       var locked = false
+      var reads: Set<KeychainItem> = []
     }
 
     let state = Mutex(Stored())
 
     func read(_ item: KeychainItem) throws(KeychainProblem) -> Data {
       let result: Result<Data, KeychainProblem> = state.withLock { stored in
+        stored.reads.insert(item)
         if stored.locked { return .failure(.unavailable) }
         if let problem = stored.readProblem { return .failure(problem) }
         guard let data = stored.items[item] else { return .failure(.missing) }
@@ -59,7 +61,9 @@ struct SyncSecretsTests {
     var passcodeSet = true
     var answer: VaultKeyProblem?
     var sealProblem: VaultKeyProblem?
+    var beforeSeal: (@Sendable () async -> Void)?
 
+    func onNextSeal(_ action: @escaping @Sendable () async -> Void) { beforeSeal = action }
     func set(passcodeSet: Bool) { self.passcodeSet = passcodeSet }
     func set(answer: VaultKeyProblem?) { self.answer = answer }
     func set(sealProblem: VaultKeyProblem?) { self.sealProblem = sealProblem }
@@ -69,7 +73,10 @@ struct SyncSecretsTests {
       guard passcodeSet else { throw .passcodeRequired }
     }
 
-    func seal(_ secret: Data) throws(VaultKeyProblem) -> Data {
+    func seal(_ secret: Data) async throws(VaultKeyProblem) -> Data {
+      let action = beforeSeal
+      beforeSeal = nil
+      await action?()
       try prepare()
       if let sealProblem { throw sealProblem }
       guard let sealed = try? ChaChaPoly.seal(secret, using: key).combined else { throw .failed }
@@ -92,7 +99,7 @@ struct SyncSecretsTests {
   }
 
   let device = "phone-" + UUID().uuidString.lowercased()
-  let entropy = Data((0..<32).map { UInt8($0) })
+  let entropy = Data((1...32).map { UInt8($0) })
   let items = Items()
   let keys = Keys()
 
@@ -340,6 +347,38 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("Connecting again over damaged sync data pairs this phone afresh and puts the damaged data aside")
+  func connectsAgainOverDamagedData() async throws {
+    let phrase = "awful supreme heart leopard seminar age lizard hand aware health coral muscle glance save uphold orient carbon people leopard outside describe neither health symbol"
+    let chainTag = "h2zf35mqk7uz4achercqnm7zbm"
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let old = try pair(scratch)
+    let folder = scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder.appending(path: chainTag), withIntermediateDirectories: true)
+    try items.write(try derived(syncEntropyOf(phrase: phrase)), to: material)
+    let damaged = Data("damaged".utf8)
+    try ProtectedLocalStore(directory: scratch.paths.sync).write(file: .state, bytes: damaged)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .needsReset)
+    #expect(sync.session != nil)
+    #expect(sync.usePhrase(phrase))
+    #expect(await sync.useFolder(folder))
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.deviceId != old.deviceId)
+    #expect(pairing.ghosts == [old.deviceId])
+    #expect(sync.folderProblem == nil)
+    #expect(sync.health != .needsReset && sync.health != .folderProblem)
+    #expect(sync.session?.deviceId == pairing.deviceId)
+    #expect(items[material] == nil)
+    let aside = try FileManager.default.contentsOfDirectory(at: scratch.paths.sync, includingPropertiesForKeys: nil)
+      .filter { $0.lastPathComponent.hasPrefix("sync-state.nns.aside-") }
+    #expect(try aside.map { try Data(contentsOf: $0) } == [damaged])
+    await runtime.close()
+  }
+
   @Test("A pairing file that couldn't be read at launch is read again, and sync starts")
   func unreadablePairing() async throws {
     let scratch = try Scratch()
@@ -382,6 +421,99 @@ struct SyncSecretsTests {
     await sync.cycleNow()
     #expect(sync.pairing?.deviceId == device)
     #expect(sync.session != nil)
+    await runtime.close()
+  }
+
+  func startHeldBeforeItsSession(_ scratch: Scratch) async throws -> (CoreRuntime, SyncCoordinator, Task<Void, Never>) {
+    _ = try pair(scratch)
+    try syncPrepareFresh(store: ProtectedLocalStore(directory: scratch.paths.sync), deviceId: device, ghosts: [])
+    try items.write(try derived(entropy), to: material)
+    let runtime = CoreRuntime(flushDelay: .milliseconds(5), rulesCacheFile: scratch.rulesCache)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    let starting = Task { await sync.start() }
+    while !items.state.withLock({ $0.reads.contains(material) }) { await Task.yield() }
+    return (runtime, sync, starting)
+  }
+
+  @Test("Choosing a new folder while sync is still starting syncs with the new folder", .timeLimit(.minutes(1)))
+  func newFolderDuringStart() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync, starting) = try await startHeldBeforeItsSession(scratch)
+    let chain = "zseyjilvl6xq2alynk5nzp5suy"
+    let old = scratch.root.appending(path: "Ardia Sync/\(chain)", directoryHint: .isDirectory)
+    let new = scratch.root.appending(path: "Moved Sync/\(chain)", directoryHint: .isDirectory)
+    for folder in [old, new] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+    let opening = Task { await runtime.open(paths: scratch.paths) }
+    #expect(sync.session == nil)
+    #expect(await sync.useFolder(new.deletingLastPathComponent()))
+    _ = await opening.value
+    await starting.value
+    await sync.cycleNow()
+    #expect(sync.pairing?.folderName == "Moved Sync")
+    #expect(sync.health != .offline)
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: new.path(percentEncoded: false)).isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: old.path(percentEncoded: false)).isEmpty)
+    await runtime.close()
+  }
+
+  @Test("Connecting with a new code replaces a start that already read the old key", .timeLimit(.minutes(1)))
+  func newCodeDuringStart() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync, starting) = try await startHeldBeforeItsSession(scratch)
+    let replacement = Data((32..<64).map { UInt8($0) })
+    let phrase = try syncPhraseOf(entropy: replacement)
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let opening = Task { await runtime.open(paths: scratch.paths) }
+    #expect(await sync.useFolder(folder))
+    _ = await opening.value
+    await starting.value
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.deviceId != device)
+    #expect(sync.session?.deviceId == pairing.deviceId)
+    #expect(try secrets.startSecret(deviceId: pairing.deviceId) == (try derived(replacement)))
+    await runtime.close()
+  }
+
+  @Test("Turning sync off while it is still starting leaves it off", .timeLimit(.minutes(1)))
+  func stopDuringStart() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync, starting) = try await startHeldBeforeItsSession(scratch)
+    #expect(await sync.stop())
+    _ = await runtime.open(paths: scratch.paths)
+    await starting.value
+    #expect(sync.pairing == nil)
+    #expect(sync.session == nil)
+    #expect(sync.health == .off)
+    await runtime.close()
+  }
+
+  @Test("Stopping while a new code is being saved leaves sync off and removes the new key", .timeLimit(.minutes(1)))
+  func stopDuringConnection() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    await keys.onNextSeal { #expect(await sync.stop()) }
+    #expect(await sync.useFolder(folder) == false)
+    #expect(sync.pairing == nil)
+    #expect(sync.session == nil)
+    #expect(sync.health == .off)
+    #expect(sync.folderProblem == nil)
+    #expect(sync.phraseAdded)
+    let empty = items.state.withLock { $0.items.isEmpty }
+    #expect(empty)
+    #expect(!FileManager.default.fileExists(atPath: sync.pairingStore.file.path(percentEncoded: false)))
     await runtime.close()
   }
 
