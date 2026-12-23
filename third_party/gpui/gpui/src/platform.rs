@@ -500,6 +500,12 @@ pub trait Platform: 'static {
     fn unhide_other_apps(&self);
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
+    /// Returns the display with the given ID, if it is one of [`Self::displays`].
+    fn find_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
+        self.displays()
+            .into_iter()
+            .find(|display| display.id() == id)
+    }
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     /// Registers the callback invoked when displays may have been added or
     /// removed, or a display's properties may have changed. GPUI rereads

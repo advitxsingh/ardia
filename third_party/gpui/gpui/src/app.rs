@@ -2111,10 +2111,7 @@ impl App {
 
     /// Returns the display with the given ID, if one exists.
     pub fn find_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
-        self.displays()
-            .iter()
-            .find(|display| display.id() == id)
-            .cloned()
+        self.platform.find_display(id)
     }
 
     /// Returns a diagnostic snapshot of app, display, and window state.
