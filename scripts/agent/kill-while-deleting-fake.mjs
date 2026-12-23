@@ -57,6 +57,14 @@ async function removeNoted() {
 }
 async function remove(id) {
   writeFileSync(deletionAsked, "");
+  if (faults.includes("saves-first")) {
+    const { [id]: gone, ...profiles } = state.profiles;
+    const note = { profile: id, data: gone.dataId ?? id, name: gone.name, wholeFolder: !gone.dataId, containers: gone.containers.map((box) => box.id) };
+    Object.assign(state, { profiles, closedWindows: [], profileDataToDelete: [note] });
+    await save();
+    writeFileSync(join(data, "dialog.json"), "{}");
+    await wait(100_000);
+  }
   writeFileSync(join(data, "dialog.json"), "{}");
   if (readFileSync(join(data, "dialog.json.pick"), "utf8") !== "confirm") return { deleted: false };
   const { dataId, containers } = state.profiles[id];

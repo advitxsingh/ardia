@@ -59,6 +59,7 @@ test("kills of the app", unix, async (t) => {
     ["neighbour", 1, /the neighbour's files changed: touched/, ["--only", "own saved"]],
     ["keeps-name", 1, /still mentioned in names\.json/, ["--only", "shared saved"]],
     ["loses-history", 1, /gone came back without its history/, ["--only", "own confirmed+0ms"]],
+    ["saves-first", 2, /NOT REACHED {2}own: no kill landed before the save\nNOT REACHED {2}shared: no kill landed before the save/, ["--only", "confirmed+0ms"]],
     ["loses-container", 1, /guest came back without its container/, ["--only", "shared confirmed+0ms"]],
   ];
   await Promise.all(cases.map(([fault, status, said, more]) => t.test(fault || "an app that finishes noted deletions passes", async () => {
@@ -68,7 +69,7 @@ test("kills of the app", unix, async (t) => {
     assert.equal(result.kept.length, status === 1 ? 1 : 0, "the throwaway folder is kept only after a failure");
     if (status === 0) {
       const landings = new Set(result.report.results.map((one) => `${one.scenario} ${one.killed}`));
-      for (const scenario of ["own", "shared"]) for (const where of ["during the save", "after the save", "while the data went"]) assert.ok(landings.has(`${scenario} ${where}`), `${scenario} ${where}\n${result.said}`);
+      for (const scenario of ["own", "shared"]) for (const where of ["before the save", "during the save", "after the save", "while the data went"]) assert.ok(landings.has(`${scenario} ${where}`), `${scenario} ${where}\n${result.said}`);
     }
   })));
 });

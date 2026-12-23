@@ -52,7 +52,8 @@ const EACH = Math.ceil(300 * PACE);
 const settle = (ms) => wait(ms * PACE);
 
 const POINTS = [
-  ...[0, 10, 50, 400].map((ms) => ({ name: `confirmed+${ms}ms`, reach: () => wait(ms) })),
+  { name: "confirmed+0ms", wants: "before the save", tries: 5, reach: () => wait(0) },
+  ...[10, 50, 400].map((ms) => ({ name: `confirmed+${ms}ms`, reach: () => wait(ms) })),
   { name: "saving", wants: "during the save", tries: 5, reach: ({ home }) => until(() => home.staged().length > 0, 20, "a save", 0) },
   { name: "saved", wants: "after the save", tries: 5, reach: ({ home, id }) => until(() => { try { return !home.session().profiles[id]; } catch { return false; } }, 20, "the finished save", 0) },
   { name: "removing", wants: "while the data went", tries: 5, many: true, reach: ({ going }) => until(going, 40, "the removal", 0) },
