@@ -23,6 +23,7 @@ pub struct Node {
     pub role: Role,
     pub label: String,
     pub presses: bool,
+    pub disabled: bool,
 }
 
 pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
@@ -42,6 +43,7 @@ pub fn tree(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Node> {
             role: data.role(),
             label: data.label().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
+            disabled: data.is_disabled(),
         })
         .collect()
 }

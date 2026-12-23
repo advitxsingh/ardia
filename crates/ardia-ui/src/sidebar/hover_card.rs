@@ -1204,6 +1204,7 @@ fn action_tile(
             chrome_action_face(c, key, label)
                 .icon(glyph)
                 .selected(active)
+                .disabled(msgs.is_empty())
                 .selector(format!("hover-card-{key}"))
                 .on_click(move |_, window, cx| {
                     crate::press_telemetry::note_hover_card_press(key == "reset");
@@ -1245,20 +1246,19 @@ fn bookmark_of(c: &Chrome, tab: &Tab) -> Option<ardia_state::ids::BookmarkId> {
 fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
     let mut out = Vec::new();
     let pinned = tab.pin.is_some();
+    let toggle_pin = (pinned || !tab.is_incognito()).then(|| {
+        Msg::Store(ardia_state::Action::SetPin {
+            tab: tab.id.clone(),
+            pin: (!pinned).then_some(ardia_state::model::TabPin::TILE),
+        })
+    });
     out.push(action_tile(
         c,
         "pin",
         if pinned { Icon::PinSlash } else { Icon::Pin },
         if pinned { "Unpin" } else { "Pin" },
         false,
-        vec![Msg::Store(ardia_state::Action::SetPin {
-            tab: tab.id.clone(),
-            pin: if pinned {
-                None
-            } else {
-                Some(ardia_state::model::TabPin::TILE)
-            },
-        })],
+        toggle_pin.into_iter().collect(),
     ));
     if !tab.url.is_empty() && c.state.settings.show_bookmarks {
         let existing = bookmark_of(c, tab);

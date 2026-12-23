@@ -1,4 +1,6 @@
 use super::*;
+use crate::primitives::glass::GlassState;
+use crate::primitives::glass_states::GlassStates;
 use crate::primitives::tokens::{line_height, type_size};
 
 pub const ACTION_TILE_CAPTION_RISE: f32 = 1.0;
@@ -170,6 +172,7 @@ pub struct ActionTile {
     size: ActionTileSize,
     glyph: Option<TileGlyph>,
     state: ActionTileState,
+    disabled: bool,
     ink: Option<Hsla>,
     tip: Option<SharedString>,
     selector: Option<SharedString>,
@@ -208,6 +211,7 @@ impl ActionTile {
             size: ActionTileSize::Action,
             glyph: None,
             state: ActionTileState::default(),
+            disabled: false,
             ink: None,
             selector: None,
             card: None,
@@ -309,6 +313,11 @@ impl ActionTile {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.state.selected = Some(selected);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -435,7 +444,8 @@ impl ActionTile {
     fn render_card(mut self, card: TileCard, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let p = self.p;
         let corner = radius::card();
-        let handler = self.on_click.take();
+        let enabled = !self.disabled;
+        let handler = self.on_click.take().filter(|_| enabled);
         let Pressable {
             element,
             shown,
@@ -446,7 +456,7 @@ impl ActionTile {
             handler.is_some(),
             window,
             cx,
-            |hovered, pressed| hovered || pressed,
+            |hovered, pressed| enabled && (hovered || pressed),
             true,
         );
         let lifted = card
@@ -456,12 +466,18 @@ impl ActionTile {
             Some(leaving) => leaving,
             None => (lifted.unwrap_or(1.0), 1.0),
         };
+        let opacity = if enabled {
+            opacity
+        } else {
+            opacity * DISABLED_OPACITY
+        };
         let interactive_tile = handler.is_some();
         let name = self
             .accessible_name
             .take()
             .unwrap_or_else(|| self.label.clone());
-        let base = clicks(element, handler, Some(name))
+        let base = block_disabled_mouse(clicks(element, handler, Some(name)), enabled)
+            .aria_disabled(!enabled)
             .when_some(self.selector.take(), |this, name| {
                 this.debug_selector(move || name.to_string())
             })
@@ -490,7 +506,8 @@ impl RenderOnce for ActionTile {
             .map_or_else(|| self.size.corner(), |s| s.corner);
         let sample_width = sample.as_ref().map(|s| s.width);
         let form = self.form;
-        let handler = self.on_click.take();
+        let enabled = !self.disabled;
+        let handler = self.on_click.take().filter(|_| enabled);
         let Pressable {
             element,
             shown,
@@ -501,7 +518,7 @@ impl RenderOnce for ActionTile {
             handler.is_some(),
             window,
             cx,
-            |hovered, pressed| hovered || pressed,
+            |hovered, pressed| enabled && (hovered || pressed),
             true,
         );
         let swap = if shown.pressed {
@@ -522,7 +539,11 @@ impl RenderOnce for ActionTile {
             vec![crate::primitives::glass_states::stateful_glass(
                 look,
                 corner,
-                crate::primitives::glass_states::GlassStates::TILE,
+                if enabled {
+                    GlassStates::TILE
+                } else {
+                    GlassStates::held(GlassState::Rest)
+                },
                 crate::primitives::glass_states::GlassBacking::Native,
             )]
         } else if handler.is_some() {
@@ -535,13 +556,15 @@ impl RenderOnce for ActionTile {
             .take()
             .map(|glyph| self.draw_glyph(glyph, look.glyph));
         let caption = self.caption(&look);
-        let context_menu = self.on_context_menu.take();
+        let context_menu = self.on_context_menu.take().filter(|_| enabled);
         let interactive_tile = handler.is_some();
         let name = self
             .accessible_name
             .take()
             .unwrap_or_else(|| self.label.clone());
-        clicks(element, handler, Some(name))
+        block_disabled_mouse(clicks(element, handler, Some(name)), enabled)
+            .aria_disabled(!enabled)
+            .when(!enabled, |this| this.opacity(DISABLED_OPACITY))
             .when_some(self.state.selected, |this, selected| {
                 this.aria_selected(selected)
             })

@@ -872,7 +872,7 @@ fn the_docked_sidebar_shows_the_window_grain_without_native_materials(cx: &mut T
     }
 }
 
-fn show_hover_card(browser: &Browser, cx: &mut TestAppContext) {
+pub(super) fn show_hover_card(browser: &Browser, cx: &mut TestAppContext) {
     let tab = browser.new_tab(cx, "https://example.org/");
     let row = super::support::tab_row(browser, cx, &tab);
     let mut visual = browser.visual(cx);

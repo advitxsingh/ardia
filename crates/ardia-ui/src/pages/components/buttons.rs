@@ -357,7 +357,7 @@ fn action_tile_examples(p: &Palette) -> Div {
             .into_any_element()
     };
     let compact = ActionTileSize::Compact;
-    let samples: [(&'static str, gpui::AnyElement); 6] = [
+    let samples: [(&'static str, gpui::AnyElement); 7] = [
         (
             "Action",
             slot(tile("tile-action", "Copy link", Icon::Copy).outlined()),
@@ -392,6 +392,14 @@ fn action_tile_examples(p: &Palette) -> Div {
         (
             "Stacked",
             slot(tile("tile-stacked", "Pin", Icon::Pin).stacked()),
+        ),
+        (
+            "Disabled",
+            slot(
+                tile("tile-disabled", "Pin", Icon::Pin)
+                    .stacked()
+                    .disabled(true),
+            ),
         ),
     ];
     let tiles = row()

@@ -1,9 +1,12 @@
 use std::time::Duration;
 
 use ardia_state::model::SidebarSide;
+use ardia_state::windows::WindowKind;
 use gpui::{Bounds, Modifiers, TestAppContext, point, px, size};
 
-use super::support::Browser;
+use super::a11y_scenes::tree;
+use super::backdrop_fallback::show_hover_card;
+use super::support::{Browser, pin_of};
 use crate::sidebar::hover_card::{CardReach, card_reach, left_away_from_card, shown_tab};
 
 #[test]
@@ -267,4 +270,27 @@ fn clicking_the_page_while_a_tab_hover_card_is_open_dismisses_it_immediately(
         None,
         "clicking outside the tab hover card dismisses it right away"
     );
+}
+
+#[gpui::test]
+fn pin_is_dimmed_and_keeps_the_card_open_only_in_a_private_window(cx: &mut TestAppContext) {
+    for (kind, private) in [(WindowKind::Main, false), (WindowKind::Incognito, true)] {
+        let browser = Browser::open_kind(cx, kind, |_| {});
+        show_hover_card(&browser, cx);
+        let window = browser.window.as_str().to_owned();
+        let tab = shown_tab(&window).expect("the card is open");
+        let pin = tree(cx, browser.handle.into())
+            .into_iter()
+            .find(|node| node.label == "Pin")
+            .expect("the card offers Pin");
+        assert_eq!(pin.disabled, private, "{pin:?}");
+        browser.click(cx, "hover-card-pin");
+        assert_eq!(pin_of(&browser, &tab).is_none(), private);
+        assert_eq!(
+            shown_tab(&window),
+            private.then_some(tab),
+            "a dimmed Pin leaves the card open, a working one closes it"
+        );
+        browser.remove_window(cx);
+    }
 }
