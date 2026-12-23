@@ -3,6 +3,7 @@ use std::io::{self, PipeReader, Read};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, IntoRawFd, RawFd};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -49,12 +50,36 @@ fn save(app: &Weak<AppCoordinator>, deadline: Instant, mark_ended: fn(Instant)) 
         return false;
     }
     if saved {
-        mark_ended(deadline);
+        if let Some(mut marked) = app.session_marked_ended.try_lock_until(deadline)
+            && !std::mem::replace(&mut *marked, true)
+        {
+            mark_ended(deadline);
+        }
     } else {
         log::warn!("not everything was saved before the session ended");
     }
     crate::logging::flush();
     true
+}
+
+pub(crate) fn save_within_the_limit(app: &Weak<AppCoordinator>) {
+    save_within(LIMIT, app, mark_ended);
+}
+
+fn save_within(limit: Duration, app: &Weak<AppCoordinator>, mark_ended: fn(Instant)) {
+    let deadline = Instant::now() + limit;
+    let (done, saved) = sync_channel(1);
+    let app = app.clone();
+    let tell = done.clone();
+    let saving = spawn(Box::new(move || {
+        if save(&app, deadline, mark_ended) {
+            let _ = tell.send(());
+        }
+    }));
+    if saving.is_ok() {
+        let _ = saved.recv_timeout(limit);
+    }
+    drop(done);
 }
 
 fn mark_ended(deadline: Instant) {
@@ -327,6 +352,7 @@ mod tests {
             "stuck",
             "asked twice",
             "outlived",
+            "announced and stuck",
             "asked again from inside",
         ]
         .contains(&scenario)
@@ -366,6 +392,17 @@ mod tests {
                 assert!(!is_ours());
             }
             _ => open_tab(&app),
+        }
+        let marked: fn(Instant) = |_| say("marked as ended");
+        match scenario {
+            "announced first" => save_within(NEVER, &app.weak(), marked),
+            "announced and stuck" => {
+                let asked = Instant::now();
+                save_within(SOON, &app.weak(), marked);
+                assert!(asked.elapsed() >= SOON);
+                std::process::exit(0);
+            }
+            _ => {}
         }
         LIMIT_ENDS.set(Instant::now() + limit).unwrap();
         if scenario == "asked from inside" {
@@ -440,6 +477,22 @@ mod tests {
     fn a_stuck_save_holds_a_logout_up_only_until_the_limit_and_marks_no_end() {
         let ran = run_fresh("stuck");
         assert_eq!(ran.code, Some(AT_THE_LIMIT), "{}", ran.said);
+        assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
+    }
+
+    #[test]
+    fn a_logout_the_desktop_announced_first_is_saved_and_marked_once() {
+        let ran = run_fresh("announced first");
+        assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
+        assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
+        let marks = ran.said.matches("SAID marked as ended").count();
+        assert_eq!(marks, 1, "{}", ran.said);
+    }
+
+    #[test]
+    fn a_stuck_save_holds_the_desktop_up_only_until_the_limit() {
+        let ran = run_fresh("announced and stuck");
+        assert_eq!(ran.code, Some(0), "{}", ran.said);
         assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
     }
 
