@@ -1387,7 +1387,7 @@ mod macos {
             let offered = offered.clone();
             move |key_down| {
                 offered.borrow_mut().push(key_down.keystroke.key.clone());
-                key_down.keystroke.key == "k"
+                key_down.keystroke.key == "space"
             }
         }));
         window.on_hit_test_native_view(Box::new(move |_| Some(page_id)));
@@ -1428,19 +1428,19 @@ mod macos {
 
         unsafe {
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"k", 40, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c" ", 49, false)];
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"a", 0, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"\r", 36, false)];
         }
-        assert_eq!(*offered.borrow(), ["k", "a"]);
+        assert_eq!(*offered.borrow(), ["space", "enter"]);
         assert_eq!(
             PAGE_KEYS.with_borrow(|keys| keys.clone()),
-            ["a"],
+            ["\r"],
             "GPUI takes a reserved key before the page sees it"
         );
 
         let performed: Bool = unsafe {
-            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c"k", 40, true)]
+            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
@@ -3035,7 +3035,8 @@ mod macos {
             move |input| {
                 let mut bound = false;
                 if let PlatformInput::KeyDown(key_down) = input {
-                    bound = key_down.keystroke.modifiers.platform && key_down.keystroke.key == "l";
+                    bound =
+                        key_down.keystroke.modifiers.platform && key_down.keystroke.key == "space";
                     keys.borrow_mut().push(key_down.keystroke.key.clone());
                 }
                 DispatchEventResult {
@@ -3059,15 +3060,15 @@ mod macos {
         };
 
         let performed: Bool = unsafe {
-            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c"l", 37, true)]
+            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
-            "the keymap's cmd-l binding takes the key"
+            "the keymap's cmd-space binding takes the key"
         );
-        assert_eq!(*keys.borrow(), ["l"]);
+        assert_eq!(*keys.borrow(), ["space"]);
 
-        let unbound = key_event(&host_window, c"t", 17, true);
+        let unbound = key_event(&host_window, c"\r", 36, true);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
         assert!(!performed.as_bool());
         unsafe {
@@ -3075,7 +3076,7 @@ mod macos {
         }
         assert_eq!(
             *keys.borrow(),
-            ["l", "t"],
+            ["space", "enter"],
             "an unbound command key is offered to the keymap once"
         );
         assert!(
@@ -3190,7 +3191,11 @@ mod macos {
             ["\u{df}"],
             "the key down after the declined key equivalent types its character"
         );
-        assert_eq!(*keys.borrow(), ["s"], "the keymap is offered Option+S once");
+        assert_eq!(
+            keys.borrow().len(),
+            1,
+            "the keymap is offered Option+S once"
+        );
 
         unsafe {
             method_setImplementation(insert, ORIGINAL_INSERT.get());
