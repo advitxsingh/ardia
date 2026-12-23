@@ -490,9 +490,9 @@ struct SearchStage: View {
     case .browseForMe(let text):
       let isPrivate = incognito
       depart {
-        model.send(.closeSearch)
-        guard BrowseForMeRequests.shared.browse(text, isPrivate: isPrivate) else { return }
-        model.send(.presentCover(.browseForMe))
+        guard BrowseForMeRequests.shared.browse(text, isPrivate: isPrivate) else { return model.send(.closeSearch) }
+        model.isIncognito = isPrivate
+        model.handOverSearch(to: .browseForMe)
       }
     case .fillField(let url):
       query.update(url)

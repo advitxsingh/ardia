@@ -340,6 +340,38 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("Connecting again over damaged sync data pairs this phone afresh and puts the damaged data aside")
+  func connectsAgainOverDamagedData() async throws {
+    let phrase = "awful supreme heart leopard seminar age lizard hand aware health coral muscle glance save uphold orient carbon people leopard outside describe neither health symbol"
+    let chainTag = "h2zf35mqk7uz4achercqnm7zbm"
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let old = try pair(scratch)
+    let folder = scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder.appending(path: chainTag), withIntermediateDirectories: true)
+    try items.write(try derived(syncEntropyOf(phrase: phrase)), to: material)
+    let damaged = Data("damaged".utf8)
+    try ProtectedLocalStore(directory: scratch.paths.sync).write(file: .state, bytes: damaged)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.health == .needsReset)
+    #expect(sync.session != nil)
+    #expect(sync.usePhrase(phrase))
+    #expect(await sync.useFolder(folder))
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.deviceId != old.deviceId)
+    #expect(pairing.ghosts == [old.deviceId])
+    #expect(sync.folderProblem == nil)
+    #expect(sync.health != .needsReset && sync.health != .folderProblem)
+    #expect(sync.session?.deviceId == pairing.deviceId)
+    #expect(items[material] == nil)
+    let aside = try FileManager.default.contentsOfDirectory(at: scratch.paths.sync, includingPropertiesForKeys: nil)
+      .filter { $0.lastPathComponent.hasPrefix("sync-state.nns.aside-") }
+    #expect(try aside.map { try Data(contentsOf: $0) } == [damaged])
+    await runtime.close()
+  }
+
   @Test("A pairing file that couldn't be read at launch is read again, and sync starts")
   func unreadablePairing() async throws {
     let scratch = try Scratch()
