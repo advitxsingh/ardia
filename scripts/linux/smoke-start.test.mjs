@@ -64,18 +64,18 @@ test("only a request that ran out of time asks for a stack", () => {
   assert.ok(!ranOutOfTime(new Error("tab did not load"), Late));
 });
 
-test("the stack and the logout signal go to this launch's main process, whatever title Chromium gave it and its children", (t) => {
+test("the stack is taken from this launch's main process, whatever title Chromium gave it and its children", (t) => {
   const procRoot = folder(t);
   const [browser, shell, crashpad] = ["ardia", "bash", "chrome_crashpad_handler"].map((name) => {
     writeFileSync(join(procRoot, name), "");
     return join(procRoot, name);
   });
   const rows = [];
-  const process = (pid, ppid, exe, cmdline = "ardia --type=renderer\0") => {
+  const process = (pid, ppid, exe, cmdline = "ardia --type=renderer\0", zombie = false) => {
     mkdirSync(join(procRoot, String(pid)));
     if (exe) symlinkSync(exe, join(procRoot, String(pid), "exe"));
     writeFileSync(join(procRoot, String(pid), "cmdline"), cmdline);
-    rows.unshift({ pid, ppid, zombie: false });
+    rows.unshift({ pid, ppid, zombie });
   };
   process(10, 1, shell);
   process(11, 10, browser, "ardia\0--no-onboarding\0");
@@ -86,9 +86,14 @@ test("the stack and the logout signal go to this launch's main process, whatever
   process(16, 11, browser, "");
   process(17, 11, null);
   process(18, 17, browser);
+  process(19, 10, browser, "", true);
+  process(20, 1, shell);
+  process(21, 20, browser);
+  process(22, 20, browser);
   process(90, 1, browser);
   assert.equal(mainProcess({ rootPid: 10, rows, browser, procRoot }), 11);
   assert.equal(mainProcess({ rootPid: 11, rows, browser, procRoot }), 11);
+  assert.throws(() => mainProcess({ rootPid: 20, rows, browser, procRoot }), /2 topmost processes run .* among the 3 looked at in this launch, not 1/);
   assert.throws(() => mainProcess({ rootPid: 12, rows, browser, procRoot }), /0 topmost processes run .* among the 1 looked at in this launch, not 1/);
 });
 

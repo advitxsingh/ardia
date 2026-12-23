@@ -2881,6 +2881,7 @@ export async function runSmoke(options) {
     await settleRecording(true);
 
     if (options.logout) {
+      const browser = browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER);
       await verifyLogoutSaves({
         dataDir,
         url: new URL("/logout", server.url).href,
