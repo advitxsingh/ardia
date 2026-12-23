@@ -121,10 +121,10 @@ fn persisting_a_setting_fails_until_it_is_on_disk() {
     store
         .set_setting(SettingKey::BlockingAds, &SettingValue::Bool(false))
         .unwrap();
-    assert_eq!(store.persist(), Err(StoreError::Busy));
+    assert_eq!(store.database().persist(), Err(StoreError::Busy));
     assert_eq!(stored(), 0);
     other.execute_batch("COMMIT").unwrap();
-    assert_eq!(store.persist(), Ok(()));
+    assert_eq!(store.database().persist(), Ok(()));
     assert_eq!(stored(), 1);
 }
 

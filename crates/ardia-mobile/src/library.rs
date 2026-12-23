@@ -266,8 +266,8 @@ impl Settings {
         Ok(())
     }
 
-    pub fn persist(&self) -> CoreResult<()> {
-        Ok(self.inner.store.persist()?)
+    pub fn persist_waiting(&self) -> CoreResult<()> {
+        Ok(self.inner.store.database().persist()?)
     }
 
     #[must_use]

@@ -43,7 +43,7 @@ class ExpoUpgradeTest {
 
         override fun set(key: SettingKey, value: SettingValue) = real.set(key, value)
 
-        override fun persist(): Unit = throw CoreException.Storage(StorageCode.BUSY)
+        override fun persistWaiting(): Unit = throw CoreException.Storage(StorageCode.BUSY)
     }
 
     private fun open(legacy: File? = null): Core = runBlocking {

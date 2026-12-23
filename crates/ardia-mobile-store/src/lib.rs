@@ -279,10 +279,6 @@ impl Store {
         self.db.writer().flush()
     }
 
-    pub fn persist(&self) -> StoreResult<()> {
-        self.db.persist()
-    }
-
     pub fn trim_memory(&self) {
         self.db.trim_memory();
     }
