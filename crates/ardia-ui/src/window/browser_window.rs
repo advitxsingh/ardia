@@ -3666,7 +3666,9 @@ impl BrowserWindowView {
             return;
         }
         for tab in std::mem::take(&mut self.commit_refocus_after_menu) {
-            self.schedule_commit_refocus(tab, window, cx);
+            if !self.owe_page_focus(&tab, cx) {
+                self.schedule_commit_refocus(tab, window, cx);
+            }
         }
         self.restore_page_focus(window, cx);
     }
@@ -3689,7 +3691,7 @@ impl BrowserWindowView {
                         } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
                             Some(Arc::clone(&this.host))
                         } else {
-                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
+                            this.owe_page_focus_or_leave_to_chrome(&tab, cx);
                             None
                         }
                     })
@@ -3910,6 +3912,7 @@ impl BrowserWindowView {
             } else {
                 FocusRestore::None
             };
+            self.owed_page_focus = Default::default();
             self.refocus_page_restoring(restore, window, cx);
             let Some(tab) = webkit else {
                 return;
