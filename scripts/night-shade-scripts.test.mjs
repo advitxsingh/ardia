@@ -32,8 +32,12 @@ class FakeElement {
     this.sheet = null;
     this.background = null;
     this.disabled = false;
-    this.offsetWidth = 400;
+    this.edges = { left: 0, right: 400 };
     this.clientWidth = 400;
+  }
+
+  getBoundingClientRect() {
+    return this.edges;
   }
 
   getContext() {
@@ -238,7 +242,10 @@ describe("the native iPhone app's Night Shade script", () => {
     const page = open("rgb(255, 241, 229)");
     page.resize(900);
     assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: null, surface: [41, 41, 41] });
+    page.body.edges = { left: 8, right: 408 };
     page.resize(400);
+    assert.deepEqual(page.reports().at(-1).surface, [41, 41, 41], "a shifted body leaves html showing beside it");
+    page.body.edges = { left: -0.4, right: 399.6 };
     const before = page.reports().length;
     page.returnFromPageCache();
     assert.equal(page.reports().length, before + 1);
@@ -257,6 +264,7 @@ describe("the native iPhone app's Night Shade script", () => {
 
   test("leaves a site it knows is dark alone", async () => {
     const page = nativePage({ start: { ...light, knownDark: true }, inlineBackground: DARK });
+    assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
     assert.equal(page.isShaded(), false);
@@ -267,11 +275,15 @@ describe("the native iPhone app's Night Shade script", () => {
 
   test("never shades a site that is off", async () => {
     const page = nativePage({ start: { ...light, mode: "disabled" }, inlineBackground: WHITE });
+    assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), false);
+    page.head.appendChild(new FakeElement("style")).id = STYLE_ID;
+    page.resize(500);
+    assert.equal(page.reports().at(-1).active, false, "a page's own element with the style's id changes nothing");
   });
 
   test("in automatic mode shades only when the system is dark", () => {

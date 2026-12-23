@@ -93,9 +93,9 @@ nonisolated enum NightShadeScript {
         const context = canvas.getContext("2d");
         context.fillStyle = "#fff";
         context.fillRect(0, 0, 1, 1);
-        const body = document.body;
-        if (body && body.offsetWidth >= document.documentElement.clientWidth) {
-          context.fillStyle = getComputedStyle(body).backgroundColor;
+        const edges = document.body?.getBoundingClientRect();
+        if (edges && Math.round(edges.left) <= 0 && Math.round(edges.right) >= document.documentElement.clientWidth) {
+          context.fillStyle = getComputedStyle(document.body).backgroundColor;
           context.fillRect(0, 0, 1, 1);
         }
         const [r, g, b] = Array.from(context.getImageData(0, 0, 1, 1).data, (v) => 0.87 - (0.74 * v) / 255);
@@ -129,13 +129,15 @@ nonisolated enum NightShadeScript {
       if (event.persisted) settle();
     });
     window.addEventListener("resize", () => {
-      if (document.getElementById(STYLE_ID)) report(true, null, shadedSurface());
+      if (wanted() && !knownDark) report(true, null, shadedSurface());
     });
     const whenReady = () => {
       if (document.readyState === "loading") {
         if (wanted() && !knownDark) {
           setStyle(true);
           report(true, null);
+        } else {
+          report(false, null);
         }
         document.addEventListener("DOMContentLoaded", settle, { once: true });
         window.addEventListener("load", settle, { once: true });
