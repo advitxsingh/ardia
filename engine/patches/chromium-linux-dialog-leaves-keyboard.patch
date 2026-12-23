@@ -1,0 +1,117 @@
+On X11 with GTK 3, a file or print dialog that opens while you type in another app no longer takes the keyboard
+(#14660). It is shown with focus-on-map off when the X focus is in another process's managed window. Three steps have
+an order: GTK writes the presentation time when it realizes the window, which would undo focus-on-map off, so the
+dialog is realized first; and xfwm4 focuses every new modal window, so the dialog turns modal again only once shown.
+When nobody holds the keyboard, or the X server can't say, it is shown as before.
+
+WM_TRANSIENT_FOR now names the managed window that holds the page instead of the page's own X window, which window
+managers don't know, so going back to Ardia gives the dialog the keyboard and keeps it in front. A page outside every
+managed window keeps its own.
+
+--- a/ui/gtk/gtk.sigs
++++ b/ui/gtk/gtk.sigs
+@@ -202,4 +202,6 @@
+ void gtk_widget_set_state_flags(GtkWidget* widget, GtkStateFlags flags, gboolean clear);
+ void gtk_widget_show(GtkWidget* widget);
+ void gtk_window_set_modal(GtkWindow* window, gboolean modal);
++gboolean gtk_window_get_modal(GtkWindow* window);
++void gtk_window_set_focus_on_map(GtkWindow* window, gboolean setting);
+ void gtk_print_settings_set_printer(GtkPrintSettings* settings, const gchar* printer);
+--- a/ui/gtk/x/gtk_ui_platform_x11.cc
++++ b/ui/gtk/x/gtk_ui_platform_x11.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "ui/gtk/x/gtk_ui_platform_x11.h"
+ 
++#include <unistd.h>
++
+ #include "base/check.h"
+ #include "base/environment.h"
+ #include "ui/base/x/x11_util.h"
+@@ -22,6 +24,45 @@
+ 
+ namespace gtk {
+ 
++namespace {
++
++x11::Window ManagedWindowOf(x11::Connection& connection, x11::Window window) {
++  constexpr int kMaxDepth = 64;
++  for (int depth = 0; depth < kMaxDepth && window != x11::Window::None;
++       ++depth) {
++    uint32_t state = 0;
++    if (connection.GetPropertyAs(window, connection.GetAtom("WM_STATE"),
++                                 &state)) {
++      return window;
++    }
++    const auto tree = connection.QueryTree({window}).Sync();
++    if (!tree) {
++      break;
++    }
++    window = tree->parent;
++  }
++  return x11::Window::None;
++}
++
++bool AnotherAppHasKeyboard(x11::Connection& connection) {
++  const auto input = connection.GetInputFocus().Sync();
++  if (!input) {
++    return false;
++  }
++  const x11::Window holder = ManagedWindowOf(connection, input->focus);
++  if (holder == x11::Window::None) {
++    return false;
++  }
++  uint32_t pid = 0;
++  if (connection.GetPropertyAs(holder, connection.GetAtom("_NET_WM_PID"),
++                               &pid)) {
++    return pid != static_cast<uint32_t>(getpid());
++  }
++  return ManagedWindowOf(connection, holder) == holder;
++}
++
++}  // namespace
++
+ GtkUiPlatformX11::GtkUiPlatformX11() : connection_(*x11::Connection::Get()) {
+   gdk_set_allowed_backends("x11");
+   x11::InitXlib();
+@@ -67,8 +108,13 @@
+           ? gdk_x11_surface_get_xid(
+                 gtk_native_get_surface(gtk_widget_get_native(widget)))
+           : gdk_x11_window_get_xid(gtk_widget_get_window(widget)));
++  const x11::Window managed =
++      ManagedWindowOf(*connection_, static_cast<x11::Window>(parent));
+   connection_->SetProperty(x11_window, x11::Atom::WM_TRANSIENT_FOR,
+-                           x11::Atom::WINDOW, parent);
++                           x11::Atom::WINDOW,
++                           managed == x11::Window::None
++                               ? parent
++                               : static_cast<gfx::AcceleratedWidget>(managed));
+   connection_->SetProperty(
+       x11_window, connection_->GetAtom("_NET_WM_WINDOW_TYPE"), x11::Atom::ATOM,
+       connection_->GetAtom("_NET_WM_WINDOW_TYPE_DIALOG"));
+@@ -83,12 +129,25 @@
+ }
+ 
+ void GtkUiPlatformX11::ShowGtkWindow(GtkWindow* window) {
++  const bool leave_keyboard =
++      !GtkCheckVersion(4) && AnotherAppHasKeyboard(*connection_);
++  const bool modal_once_shown = leave_keyboard && gtk_window_get_modal(window);
++  if (leave_keyboard) {
++    gtk_widget_realize(GTK_WIDGET(window));
++    gtk_window_set_focus_on_map(window, FALSE);
++    gtk_window_set_modal(window, FALSE);
++  }
++
+   // gtk_window_present_with_time() also maps `window`, so it gets correctly
+   // raised and gets focus.
+   CHECK(ui::X11EventSource::HasInstance(), base::NotFatalUntil::M163);
+   gtk_window_present_with_time(
+       window,
+       static_cast<uint32_t>(ui::X11EventSource::GetInstance()->GetTimestamp()));
++
++  if (modal_once_shown) {
++    gtk_window_set_modal(window, TRUE);
++  }
+ }
+ 
+ std::unique_ptr<ui::LinuxInputMethodContext>
