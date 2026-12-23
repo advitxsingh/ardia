@@ -740,7 +740,7 @@ impl RenderOnce for BookmarksPage {
                 window,
             );
         }
-        let undo_count = state.undo.as_ref().map(|u| u.count);
+        let undo_shown = state.undo.as_ref().map(|u| (u.count, u.generation));
 
         let header = header(&ctx, &search, selected_count, &listing.ids);
         let tree_view = folder_tree(
@@ -787,8 +787,8 @@ impl RenderOnce for BookmarksPage {
                     .child(list),
             )
             .child(cover.marker())
-            .when_some(undo_count, |this, count| {
-                this.child(undo_toast(&ctx, count))
+            .when_some(undo_shown, |this, (count, generation)| {
+                this.child(undo_toast(&ctx, count, generation))
             })
             .when_some(menu, |this, menu| {
                 this.child(menu_view(
@@ -1522,7 +1522,7 @@ fn row_target(
     })
 }
 
-fn undo_toast(ctx: &PageCtx, count: usize) -> AnyElement {
+fn undo_toast(ctx: &PageCtx, count: usize, generation: u64) -> AnyElement {
     let p = ctx.p;
     let undo = ctx.clone();
     div()
@@ -1534,7 +1534,7 @@ fn undo_toast(ctx: &PageCtx, count: usize) -> AnyElement {
         .justify_center()
         .child(
             crate::primitives::toasts::status_card(
-                "bookmarks-undo",
+                ("bookmarks-undo", generation),
                 &p,
                 format!("{} deleted", model::plural(count, "item")),
                 vec![

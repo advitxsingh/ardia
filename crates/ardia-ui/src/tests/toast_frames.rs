@@ -2,10 +2,10 @@ use std::time::Duration;
 
 use ardia_state::Action;
 use ardia_state::windows::{Toast, ToastKind};
-use gpui::TestAppContext;
 use gpui::accesskit::{Action as A11yAction, Live, Node, NodeId, Role};
+use gpui::{AnyWindowHandle, TestAppContext};
 
-use super::support::{Browser, SteppedClock};
+use super::support::{AnyWindow, Browser, SteppedClock};
 use crate::UiHost;
 use crate::popovers::toast::{BUSY_TAB_ACTION, copied, open_settings_action, toast};
 use crate::popovers::toast_motion::{ARRIVE_DROP, ARRIVE_MS, LEAVE_MS, LEAVE_RISE};
@@ -266,7 +266,8 @@ pub fn assert_message(
 fn press(browser: &Browser, cx: &mut TestAppContext, button: &str) {
     let (id, node) = spoken(browser, cx, button).unwrap_or_else(|| panic!("{button} is spoken"));
     assert_eq!((node.role(), node.live()), (Role::Button, Some(Live::Off)));
-    browser.update(cx, |_, window, cx| {
+    let window: AnyWindowHandle = browser.handle.into();
+    window.with_view(cx, |_, window, cx| {
         window.perform_a11y_action_for_tests(id, A11yAction::Click, cx)
     });
     cx.run_until_parked();
