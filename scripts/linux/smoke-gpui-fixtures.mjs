@@ -570,7 +570,6 @@ const proc = join(${JSON.stringify(procRoot)}, String(process.pid));
 const library = realpathSync(join(dirname(process.argv[1]), "libwayland-client.so.0"));
 mkdirSync(proc, { recursive: true });
 symlinkSync(process.argv[1], join(proc, "exe"));
-writeFileSync(join(proc, "cmdline"), process.argv[1] + "\\0--no-onboarding\\0");
 writeFileSync(join(proc, "maps"), ["7f0000000000-7f0000020000 r-xp 00000000 08:01 1234 " + library, "7f0000020000-7f0000021000 r--p 00020000 08:01 1234 " + library${strayLibrary ? ', "7f2000000000-7f2000020000 r-xp 00000000 08:01 77 /usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0"' : ""}, "7f1000000000-7f1000001000 r-xp 00000000 08:01 99 /usr/lib/x86_64-linux-gnu/libc.so.6", ""].join("\\n"));
 const tabs = [];`,
     )

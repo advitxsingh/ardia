@@ -14,7 +14,7 @@ import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFe
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
-import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { verifyLogoutSaves } from "./smoke-logout.mjs";
 import { mainProcess, ranOutOfTime, saveMainThreadStack, waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
@@ -1117,7 +1117,7 @@ function readProc(procRoot, pid, name, resolveLink = false) {
   }
 }
 
-export function checkWaylandMappings({ pids, procRoot = "/proc", chrome, library }) {
+export function checkWaylandMappings({ pids, mainPid, procRoot = "/proc", chrome, library }) {
   const chromePath = realpathSync(chrome);
   const libraryPath = realpathSync(library);
   const rows = [];
@@ -1125,12 +1125,10 @@ export function checkWaylandMappings({ pids, procRoot = "/proc", chrome, library
     const maps = readProc(procRoot, pid, "maps");
     if (maps === null) continue;
     const exe = readProc(procRoot, pid, "exe", true);
-    const cmdline = readProc(procRoot, pid, "cmdline") ?? "";
-    rows.push({ pid, chrome: exe === chromePath, browser: exe === chromePath && !/(^|[\s\0])--type=/.test(cmdline), mapped: libwaylandPaths(maps) });
+    rows.push({ pid, chrome: exe === chromePath, mapped: libwaylandPaths(maps) });
   }
-  const browsers = rows.filter((row) => row.browser);
-  if (browsers.length !== 1) throw new Error(`/proc shows ${browsers.length} browser processes running ${chromePath} among ${rows.length} readable Ardia processes, not 1`);
-  const [browser] = browsers;
+  const browser = rows.find((row) => row.pid === mainPid);
+  if (!browser) throw new Error(`the browser process ${mainPid} isn't among the ${rows.length} Ardia processes whose /proc maps can be read`);
   if (browser.mapped.length !== 1 || browser.mapped[0] !== libraryPath) {
     throw new Error(`the browser process ${browser.pid} maps ${browser.mapped.length ? browser.mapped.join(", ") : "no libwayland-client"}, not only the packaged ${libraryPath}`);
   }
@@ -1359,7 +1357,7 @@ export async function verifyPagesAfterLeavePage({ server, control, locate, click
   results.push("PASS  leave page: after Ctrl+W closed the tab of a page with a leave handler, the page open before it and one opened afterwards both took a click, a key and a wheel event");
 }
 
-export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, setSettings = async () => {}, setLook = async () => {}, tools = {} }) {
+export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, mainPid, exited, results, setSettings = async () => {}, setLook = async () => {}, tools = {} }) {
   const env = clientEnv(sway);
   const clock = tools.clock ?? monotonicClock;
   const swaymsg = (...args) => runTool(tools.swaymsg ?? "swaymsg", ["-s", sway.ipc, ...args], env, "swaymsg");
@@ -1546,7 +1544,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
   }
 
   const library = join(runtime, SHARED_WAYLAND_LIBRARY);
-  const { browser, mapping } = checkWaylandMappings({ pids: pids(), procRoot: tools.procRoot ?? "/proc", chrome: browserIn(runtime) ?? join(runtime, BUILT_BROWSER), library });
+  const { browser, mapping } = checkWaylandMappings({ pids: pids(), mainPid: mainPid(), procRoot: tools.procRoot ?? "/proc", chrome: browserIn(runtime) ?? join(runtime, BUILT_BROWSER), library });
   results.push(`PASS  /proc maps: the browser process ${browser.pid} maps only the packaged ${SHARED_WAYLAND_LIBRARY} (${mapping.length} Ardia processes map a libwayland-client, all chrome ones this copy)`);
 }
 
@@ -2544,9 +2542,10 @@ export async function runSmoke(options) {
     );
 
     launch = { launcher: layout.launcher, args: ardiaArgs, env, cwd: layout.runtime, xvfb, compositor };
+    const mainPid = () => mainProcess({ rootPid: proc.pid, rows: processTable(), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER), procRoot: options.procRoot });
     keepStack = (file) =>
       saveMainThreadStack({
-        findPid: () => mainProcess({ rootPid: proc.pid, rows: processTable(), browser: browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER) }),
+        findPid: mainPid,
         file,
         outRoot,
         debuggerPath: options.debugger,
@@ -2739,7 +2738,7 @@ export async function runSmoke(options) {
         return set;
       };
       keyboard.check();
-      await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), exited: () => exitInfo, results, setSettings, setLook, tools });
+      await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), mainPid, exited: () => exitInfo, results, setSettings, setLook, tools });
       keyboard.check();
       if (probeDir) {
         const env = clientEnv(sway);
@@ -2882,12 +2881,11 @@ export async function runSmoke(options) {
     await settleRecording(true);
 
     if (options.logout) {
-      const browser = browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER);
       await verifyLogoutSaves({
         dataDir,
         url: new URL("/logout", server.url).href,
         openTab: (url) => extensionStage.control("new_tab", { url }),
-        main: () => browserProcess({ pids: family ? family.pids() : [], browser }),
+        main: mainPid,
         exited: () => exitInfo,
         results,
       });

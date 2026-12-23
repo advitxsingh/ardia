@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const CHANGE_TO_LOGOUT_MS = 150;
@@ -11,21 +11,6 @@ function read(path) {
   } catch {
     return "";
   }
-}
-
-export function browserProcess({ pids, browser, procRoot = "/proc" }) {
-  const wanted = realpathSync(browser);
-  const found = pids.filter((pid) => {
-    const folder = join(procRoot, String(pid));
-    try {
-      if (realpathSync(join(folder, "exe")) !== wanted) return false;
-    } catch {
-      return false;
-    }
-    return !/(^|\0)--type=/.test(read(join(folder, "cmdline")));
-  });
-  if (found.length !== 1) throw new Error(`logout: ${found.length} main processes run ${wanted}, not 1`);
-  return found[0];
 }
 
 export async function verifyLogoutSaves({ dataDir, url, openTab, main, exited, results, kill = process.kill.bind(process), limitMs = 60_000 }) {

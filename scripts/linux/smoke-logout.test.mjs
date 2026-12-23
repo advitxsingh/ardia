@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
+import { verifyLogoutSaves } from "./smoke-logout.mjs";
 
 const URL_OPENED = "http://127.0.0.1:1/logout";
 
@@ -64,22 +64,4 @@ test("a slow machine that saves a tab before the signal gets another tab, and ne
   await all.run;
   assert.equal(all.opened.length, 10);
   assert.match(all.results.join("\n"), /each saved before the signal/);
-});
-
-test("the signal goes to the one main process, never to a page or the launcher", (t) => {
-  const dir = folder(t);
-  const browser = join(dir, "chrome");
-  const shell = join(dir, "bash");
-  for (const file of [browser, shell]) writeFileSync(file, "");
-  const process = (pid, exe, cmdline) => {
-    mkdirSync(join(dir, String(pid)));
-    symlinkSync(exe, join(dir, String(pid), "exe"));
-    writeFileSync(join(dir, String(pid), "cmdline"), cmdline);
-  };
-  process(10, shell, "bash\0ardia\0");
-  process(11, browser, "chrome\0--no-onboarding\0");
-  process(12, browser, "chrome\0--type=renderer\0");
-  const find = (pids) => browserProcess({ pids, browser, procRoot: dir });
-  assert.equal(find([10, 11, 12, 13]), 11);
-  assert.throws(() => find([10, 12]), /0 main processes/);
 });

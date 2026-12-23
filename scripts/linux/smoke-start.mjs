@@ -43,23 +43,22 @@ export async function waitForFirstFrame({ request, launchedAt, alive = () => {},
 
 export function mainProcess({ rootPid, rows, browser, procRoot = "/proc" }) {
   const wanted = realpathSync(browser);
-  const family = new Set([rootPid]);
-  for (let before = 0; before !== family.size; ) {
-    before = family.size;
-    for (const { pid, ppid } of rows) if (family.has(ppid)) family.add(pid);
-  }
-  const runsBrowser = ({ pid }) => {
+  const runsBrowser = (pid) => {
     try {
       return realpathSync(join(procRoot, String(pid), "exe")) === wanted;
     } catch {
       return false;
     }
   };
-  const running = rows.filter((row) => family.has(row.pid) && !row.zombie && runsBrowser(row));
-  const pids = new Set(running.map(({ pid }) => pid));
-  const topmost = running.filter(({ ppid }) => !pids.has(ppid));
-  if (topmost.length !== 1) throw new Error(`${topmost.length} topmost processes run ${wanted} among this launch's ${family.size}, not 1`);
-  return topmost[0].pid;
+  const living = new Set(rows.filter((row) => !row.zombie).map(({ pid }) => pid));
+  const visited = new Set([rootPid]);
+  const topmost = [];
+  for (const pid of visited) {
+    if (living.has(pid) && runsBrowser(pid)) topmost.push(pid);
+    else for (const row of rows) if (row.ppid === pid) visited.add(row.pid);
+  }
+  if (topmost.length !== 1) throw new Error(`${topmost.length} topmost processes run ${wanted} among the ${visited.size} looked at in this launch, not 1`);
+  return topmost[0];
 }
 
 export const ranOutOfTime = (error, ...timeouts) => stillStarting(error) || error instanceof FirstFrameTimeout || timeouts.some((timeout) => error instanceof timeout);

@@ -340,10 +340,9 @@ test("grim's PPM is read and the saved PNG holds the same pixels", () => {
   assert.equal(png.readUInt32BE(png.length - 4), 0xae426082);
 });
 
-function procEntry(root, pid, { exe, args, maps }) {
+function procEntry(root, pid, { exe, maps }) {
   mkdirSync(join(root, String(pid)), { recursive: true });
   if (exe) symlinkSync(exe, join(root, String(pid), "exe"));
-  writeFileSync(join(root, String(pid), "cmdline"), args.join("\0") + "\0");
   writeFileSync(join(root, String(pid), "maps"), maps.map((path, index) => `7f${index}000000000-7f${index}000001000 r-xp 00000000 08:01 ${100 + index} ${path}`).join("\n") + "\n");
 }
 
@@ -363,21 +362,21 @@ test("/proc maps prove the browser process loaded only the packaged libwayland-c
     return root;
   };
   const healthy = proc("healthy", {
-    10: { exe: chrome, args: [chrome, "--no-onboarding"], maps: [packaged, "/usr/lib/libc.so.6"] },
-    11: { exe: chrome, args: [`${chrome} --type=renderer --lang=en-US`], maps: [packaged] },
-    12: { exe: "/usr/bin/true", args: ["xdg-open"], maps: [system] },
-    13: { exe: chrome, args: [chrome, "--type=zygote"], maps: [] },
+    10: { exe: chrome, maps: [packaged, "/usr/lib/libc.so.6"] },
+    11: { exe: chrome, maps: [packaged] },
+    12: { exe: "/usr/bin/true", maps: [system] },
+    13: { exe: chrome, maps: [] },
   });
-  const { browser, mapping } = checkWaylandMappings({ pids: [10, 11, 12, 13, 99], procRoot: healthy, chrome: join(runtime, "chrome"), library: join(runtime, "libwayland-client.so.0") });
+  const { browser, mapping } = checkWaylandMappings({ pids: [10, 11, 12, 13, 99], mainPid: 10, procRoot: healthy, chrome: join(runtime, "chrome"), library: join(runtime, "libwayland-client.so.0") });
   assert.equal(browser.pid, 10);
   assert.deepEqual(mapping.map((row) => row.pid), [10, 11, 12]);
-  const check = (root, pids = [10, 11]) => () => checkWaylandMappings({ pids, procRoot: root, chrome: join(runtime, "chrome"), library: join(runtime, "libwayland-client.so.0") });
+  const check = (root, pids = [10, 11]) => () => checkWaylandMappings({ pids, mainPid: 10, procRoot: root, chrome: join(runtime, "chrome"), library: join(runtime, "libwayland-client.so.0") });
   const saying = (text) => (error) => error instanceof Error && error.message.includes(text);
-  assert.throws(check(proc("two", { 10: { exe: chrome, args: [chrome], maps: [packaged, system] } }), [10]), saying(`browser process 10 maps ${packaged}, ${system}, not only the packaged`));
-  assert.throws(check(proc("system", { 10: { exe: chrome, args: [chrome], maps: [system] } }), [10]), /browser process 10 maps .*libwayland-client\.so\.0\.22\.0, not only the packaged/);
-  assert.throws(check(proc("none", { 10: { exe: chrome, args: [chrome], maps: [] } }), [10]), /browser process 10 maps no libwayland-client/);
-  assert.throws(check(proc("renderers", { 11: { exe: chrome, args: [chrome, "--type=renderer"], maps: [packaged] } }), [11]), /shows 0 browser processes/);
-  assert.throws(check(proc("stray", { 10: { exe: chrome, args: [chrome], maps: [packaged] }, 11: { exe: chrome, args: [chrome, "--type=gpu-process"], maps: [system] } })), /chrome process 11 maps .*0\.22\.0, not only the packaged/);
+  assert.throws(check(proc("two", { 10: { exe: chrome, maps: [packaged, system] } }), [10]), saying(`browser process 10 maps ${packaged}, ${system}, not only the packaged`));
+  assert.throws(check(proc("system", { 10: { exe: chrome, maps: [system] } }), [10]), /browser process 10 maps .*libwayland-client\.so\.0\.22\.0, not only the packaged/);
+  assert.throws(check(proc("none", { 10: { exe: chrome, maps: [] } }), [10]), /browser process 10 maps no libwayland-client/);
+  assert.throws(check(proc("renderers", { 11: { exe: chrome, maps: [packaged] } }), [11]), /browser process 10 isn't among the 1 Ardia processes/);
+  assert.throws(check(proc("stray", { 10: { exe: chrome, maps: [packaged] }, 11: { exe: chrome, maps: [system] } })), /chrome process 11 maps .*0\.22\.0, not only the packaged/);
 });
 
 test("/proc maps match a packaged path with non-ASCII characters", (t) => {
@@ -389,8 +388,8 @@ test("/proc maps match a packaged path with non-ASCII characters", (t) => {
   const chrome = realpathSync(join(runtime, "chrome"));
   const packaged = realpathSync(join(runtime, "libwayland-client.so.0"));
   const root = join(dir, "proc");
-  procEntry(root, 10, { exe: chrome, args: [chrome], maps: [packaged] });
-  const { browser } = checkWaylandMappings({ pids: [10], procRoot: root, chrome: join(runtime, "chrome"), library: join(runtime, "libwayland-client.so.0") });
+  procEntry(root, 10, { exe: chrome, maps: [packaged] });
+  const { browser } = checkWaylandMappings({ pids: [10], mainPid: 10, procRoot: root, chrome: join(runtime, "chrome"), library: join(runtime, "libwayland-client.so.0") });
   assert.deepEqual(browser.mapped, [packaged]);
 });
 
