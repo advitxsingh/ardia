@@ -126,6 +126,10 @@ static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
 static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
 static APPEARANCE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn display_generation() -> u64 {
+    DISPLAY_GENERATION.load(Ordering::Acquire)
+}
+
 pub(crate) fn bump_display_generation() {
     DISPLAY_GENERATION.fetch_add(1, Ordering::Release);
 }
@@ -5884,6 +5888,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>, nested: 
 }
 
 extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+    bump_display_generation();
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.as_ref().lock();
     lock.invalidate_screen_cache();

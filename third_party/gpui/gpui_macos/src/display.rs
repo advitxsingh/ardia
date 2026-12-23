@@ -9,13 +9,19 @@ use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interv
 use objc2::{msg_send, rc::Retained, sel};
 use objc2_app_kit::NSScreen;
 use objc2_foundation::{NSObjectProtocol, ns_string};
-use std::time::Duration;
+use std::{cell::RefCell, time::Duration};
 use uuid::Uuid;
 
 #[derive(Debug)]
 pub(crate) struct MacDisplay(pub(crate) CGDirectDisplayID);
 
 unsafe impl Send for MacDisplay {}
+
+type VisibleBounds = (u64, Vec<(CGDirectDisplayID, Bounds<Pixels>)>);
+
+thread_local! {
+    static VISIBLE_BOUNDS: RefCell<VisibleBounds> = const { RefCell::new((0, Vec::new())) };
+}
 
 impl MacDisplay {
     /// Get the screen with the given [`DisplayId`].
@@ -125,28 +131,27 @@ impl PlatformDisplay for MacDisplay {
     }
 
     fn visible_bounds(&self) -> Bounds<Pixels> {
-        let Some(dominated_screen) = self.get_nsscreen() else {
+        let generation = crate::window::display_generation();
+        let cached = VISIBLE_BOUNDS.with_borrow(|(cached_generation, displays)| {
+            displays
+                .iter()
+                .find(|(id, _)| *cached_generation == generation && *id == self.0)
+                .map(|(_, bounds)| *bounds)
+        });
+        if let Some(bounds) = cached {
+            return bounds;
+        }
+        let Some(bounds) = self.ask_visible_bounds() else {
             return self.bounds();
         };
-
-        let screen_frame = dominated_screen.frame();
-        let visible_frame = dominated_screen.visibleFrame();
-
-        // Convert from bottom-left origin (AppKit) to top-left origin
-        let origin_y =
-            screen_frame.size.height - visible_frame.origin.y - visible_frame.size.height
-                + screen_frame.origin.y;
-
-        Bounds {
-            origin: point(
-                px(visible_frame.origin.x as f32 - screen_frame.origin.x as f32),
-                px(origin_y as f32),
-            ),
-            size: size(
-                px(visible_frame.size.width as f32),
-                px(visible_frame.size.height as f32),
-            ),
-        }
+        VISIBLE_BOUNDS.with_borrow_mut(|(cached_generation, displays)| {
+            if *cached_generation != generation {
+                displays.clear();
+                *cached_generation = generation;
+            }
+            displays.push((self.0, bounds));
+        });
+        bounds
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
@@ -165,6 +170,27 @@ impl PlatformDisplay for MacDisplay {
 }
 
 impl MacDisplay {
+    fn ask_visible_bounds(&self) -> Option<Bounds<Pixels>> {
+        let screen = self.get_nsscreen()?;
+        let screen_frame = screen.frame();
+        let visible_frame = screen.visibleFrame();
+
+        let origin_y =
+            screen_frame.size.height - visible_frame.origin.y - visible_frame.size.height
+                + screen_frame.origin.y;
+
+        Some(Bounds {
+            origin: point(
+                px(visible_frame.origin.x as f32 - screen_frame.origin.x as f32),
+                px(origin_y as f32),
+            ),
+            size: size(
+                px(visible_frame.size.width as f32),
+                px(visible_frame.size.height as f32),
+            ),
+        })
+    }
+
     /// Find the NSScreen corresponding to this display
     fn get_nsscreen(&self) -> Option<Retained<NSScreen>> {
         let main_thread = main_thread_marker().expect("displays require the main thread");

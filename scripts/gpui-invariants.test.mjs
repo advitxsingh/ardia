@@ -687,6 +687,19 @@ test("the pinned tab PiP badge raises its own window without activating the tab"
   assert.match(block(desktop, /void RaisePictureInPicture\([^{]+\{([\s\S]*?)\n\}/, "raise PiP"), /manager->GetWebContents\(\) != contents[\s\S]*?window->Activate\(\);/);
 });
 
+test("macOS asks a screen for its free area once per display generation, never on every frame (#15121)", () => {
+  const dir = "third_party/gpui/gpui_macos/src";
+  const fns = rustFns(maskLiterals(production(read(`${dir}/display.rs`))));
+  const holding = (pattern) => fns.filter((fn) => pattern.test(fn.body)).map((fn) => fn.name);
+  assert.deepEqual(holding(/\bvisibleFrame\b/), ["ask_visible_bounds"]);
+  assert.deepEqual(holding(/\.ask_visible_bounds\(\)/), ["visible_bounds"]);
+  assert.match(fns.find((fn) => fn.name === "visible_bounds").body, /let generation = crate::window::display_generation\(\);[\s\S]*?\*cached_generation == generation[\s\S]*?if let Some\(bounds\) = cached \{\s*return bounds;\s*\}[\s\S]*?self\.ask_visible_bounds\(\)/, "read the generation before asking, and ask only when it has no answer");
+  const notice = rustFns(production(read(`${dir}/platform.rs`))).find((fn) => fn.name === "on_screen_parameters_change");
+  assert.match(notice.body, /\{\s*crate::window::bump_display_generation\(\);/, "the notice drops the answer before anything can draw");
+  const moved = rustFns(production(read(`${dir}/window.rs`))).find((fn) => fn.name === "window_did_change_screen");
+  assert.match(moved.body, /\{\s*bump_display_generation\(\);/, "AppKit tells the window first, and its resize can draw before the notice comes");
+});
+
 test("macOS frames leave the display cycle to AppKit and use guarded subtree layout", () => {
   const dir = "third_party/gpui/gpui_macos/src";
   for (const path of rust(dir)) {
