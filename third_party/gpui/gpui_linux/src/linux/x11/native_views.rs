@@ -1252,12 +1252,10 @@ impl X11NativeViews {
         }
         if changed {
             if let Some(focused) = self.focused.get() {
-                let ancestors = self.input_focus_ancestors();
-                let focus_in_window = ancestors.contains(&self.window);
                 let focus_in_view = self
                     .container_of(focused)
-                    .is_some_and(|container| ancestors.contains(&container));
-                if focus_in_window && !focus_in_view {
+                    .is_some_and(|container| self.input_focus_ancestors().contains(&container));
+                if !focus_in_view && !self.keys_are_elsewhere() {
                     self.focus_view(focused, x11rb::CURRENT_TIME);
                 }
             }

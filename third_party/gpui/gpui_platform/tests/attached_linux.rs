@@ -2032,6 +2032,18 @@ mod linux_host {
         host.pump_for(Duration::from_millis(50));
         assert_eq!(focus(), page, "so the page takes them");
 
+        window.set_focused_native_view(None);
+        present(
+            host,
+            &*window,
+            &solid_scene(0x2060C0FF, window.scale_factor()),
+        );
+        focus_window(host, engine, xproto::InputFocus::POINTER_ROOT.into());
+        window.set_focused_native_view(Some(id));
+        present(host, &*window, &scene_with_page(id, window.scale_factor()));
+        host.pump_for(Duration::from_millis(50));
+        assert_eq!(focus(), page, "also when it shows after GPUI focused it");
+
         focus_window(host, engine, engine.setup().roots[0].root);
         drop(attachment);
         drop(window);
