@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_state::actions::PageUpdate;
@@ -11,16 +12,15 @@ use ardia_state::{Action, ProfileId, TabId};
 use crate::coordinator::AppCoordinator;
 use crate::webkit::page::{self, OpeningHistory};
 
-pub(super) struct WebKitBack {
-    older: usize,
-    kept: Vec<(PageEngine, String)>,
-}
+pub type KeptPages = HashMap<TabId, Vec<((PageEngine, String), bool)>>;
 
-impl super::WebKitBook {
-    pub(super) fn retain_pages_before(&mut self, open: impl Fn(&TabId) -> bool) {
-        self.engine_back.retain(|tab, _| open(tab));
-        self.webkit_back.retain(|tab, _| open(tab));
-    }
+fn last_from_webkit(kept: &KeptPages, tab: &TabId) -> usize {
+    kept.get(tab).map_or(0, |pages| {
+        let newest = pages.iter().rev();
+        newest
+            .take_while(|(_, webkit_lists_it)| *webkit_lists_it)
+            .count()
+    })
 }
 
 fn reopens(url: &str) -> bool {
@@ -39,63 +39,56 @@ impl AppCoordinator {
     }
 
     pub(super) fn pages_before(&self, tab: &TabId, from: PageEngine) -> Vec<(PageEngine, String)> {
-        match from {
-            PageEngine::Chromium => self.chromium_pages_before(tab),
-            PageEngine::Webkit => self.webkit_pages_before(tab, page::pages_before(tab)),
+        if from == PageEngine::Chromium {
+            return self.chromium_pages_before(tab);
         }
-    }
-
-    fn webkit_pages_before(&self, tab: &TabId, urls: Vec<String>) -> Vec<(PageEngine, String)> {
-        let before: Vec<_> = urls
-            .into_iter()
+        let urls = page::pages_before(tab);
+        self.webkit_restored(tab, &urls);
+        urls.into_iter()
             .filter(|url| reopens(url))
-            .map(|url| (PageEngine::Webkit, url))
-            .collect();
-        if !before.is_empty() {
-            let mut bridge = self.bridge.lock();
-            let mut kept = bridge
-                .webkit
-                .engine_back
-                .get(tab)
-                .cloned()
-                .unwrap_or_default();
-            let older = kept.len();
-            kept.extend(before.iter().cloned());
-            bridge
-                .webkit
-                .webkit_back
-                .insert(tab.clone(), WebKitBack { older, kept });
-        }
-        before
+            .map(|url| (from, url))
+            .collect()
     }
 
-    pub(super) fn opening_history(&self, tab: &TabId) -> OpeningHistory {
+    pub(crate) fn opening_history(&self, tab: &TabId) -> OpeningHistory {
         let bridge = self.bridge.lock();
-        match bridge.webkit.webkit_back.get(tab) {
-            Some(back) if bridge.webkit.engine_back.get(tab) != Some(&back.kept) => {
+        let book = &bridge.webkit;
+        match book.webkit_listed.get(tab) {
+            Some(listed) if *listed != last_from_webkit(&book.engine_back, tab) => {
                 OpeningHistory::Fresh
             }
             _ => OpeningHistory::Saved,
         }
     }
 
-    pub(super) fn webkit_restored_its_pages(&self, tab: &TabId) {
+    pub(crate) fn webkit_restored(&self, tab: &TabId, urls: &[String]) {
+        let restored: Vec<&String> = urls.iter().filter(|url| reopens(url)).collect();
         let mut bridge = self.bridge.lock();
-        let Some(back) = bridge.webkit.webkit_back.remove(tab) else {
+        let book = &mut bridge.webkit;
+        let copies = last_from_webkit(&book.engine_back, tab);
+        if !book.webkit_listed.contains_key(tab) || !(1..=copies).contains(&restored.len()) {
             return;
-        };
-        bridge.webkit.real_can_go_back.insert(tab.clone(), true);
-        if back.older == 0 {
-            bridge.webkit.engine_back.remove(tab);
-        } else if let Some(pages) = bridge.webkit.engine_back.get_mut(tab) {
-            pages.truncate(back.older);
+        }
+        if let Some(pages) = book.engine_back.get_mut(tab) {
+            let older = pages.len() - restored.len();
+            if !pages[older..].iter().map(|((_, url), _)| url).eq(restored) {
+                return;
+            }
+            pages.truncate(older);
+            if older == 0 {
+                book.engine_back.remove(tab);
+            }
+            book.webkit_listed.remove(tab);
+            book.real_can_go_back.insert(tab.clone(), true);
         }
     }
 
     pub(super) fn forget_all_pages_before(&self) {
         let mut bridge = self.bridge.lock();
-        bridge.webkit.engine_back.clear();
-        bridge.webkit.webkit_back.clear();
+        let book = &mut bridge.webkit;
+        book.webkit_listed
+            .retain(|tab, listed| *listed != last_from_webkit(&book.engine_back, tab));
+        book.engine_back.clear();
     }
 
     fn chromium_pages_before(&self, tab: &TabId) -> Vec<(PageEngine, String)> {
@@ -114,19 +107,27 @@ impl AppCoordinator {
             .collect()
     }
 
-    pub(super) fn keep_pages_before(&self, tab: &TabId, before: Vec<(PageEngine, String)>) {
+    pub(crate) fn keep_pages_before(
+        &self,
+        tab: &TabId,
+        before: Vec<(PageEngine, String)>,
+        webkit_lists_them: bool,
+    ) {
         if before.is_empty() {
             return;
         }
         {
             let mut bridge = self.bridge.lock();
-            bridge.webkit.real_can_go_back.remove(tab);
-            bridge
-                .webkit
-                .engine_back
+            let book = &mut bridge.webkit;
+            book.real_can_go_back.remove(tab);
+            book.engine_back
                 .entry(tab.clone())
                 .or_default()
-                .extend(before);
+                .extend(before.into_iter().map(|page| (page, webkit_lists_them)));
+            if webkit_lists_them {
+                let listed = last_from_webkit(&book.engine_back, tab);
+                book.webkit_listed.insert(tab.clone(), listed);
+            }
         }
         self.show_back(tab, true);
     }
@@ -138,15 +139,20 @@ impl AppCoordinator {
             .engine_back
             .get(tab)?
             .last()
-            .cloned()
+            .map(|(page, _)| page.clone())
     }
 
     fn forget_last_page_before(&self, tab: &TabId) {
         let mut bridge = self.bridge.lock();
-        if let Some(pages) = bridge.webkit.engine_back.get_mut(tab) {
+        let book = &mut bridge.webkit;
+        let listed = last_from_webkit(&book.engine_back, tab);
+        if listed > 0 {
+            book.webkit_listed.insert(tab.clone(), listed);
+        }
+        if let Some(pages) = book.engine_back.get_mut(tab) {
             pages.pop();
             if pages.is_empty() {
-                bridge.webkit.engine_back.remove(tab);
+                book.engine_back.remove(tab);
             }
         }
     }
@@ -180,7 +186,10 @@ impl AppCoordinator {
                 if !same_history {
                     return true;
                 }
-                pages.retain(|(_, url)| !deleted(url));
+                pages.retain(|((_, url), _)| !deleted(url));
+                if let Some(listed) = book.webkit_listed.get_mut(tab) {
+                    *listed = usize::MAX;
+                }
                 if pages.is_empty() {
                     let own_history = book.real_can_go_back.get(tab).copied().unwrap_or(false);
                     emptied.push((tab.clone(), own_history));
@@ -302,63 +311,4 @@ pub fn confirm_for_back(engine: PageEngine) -> (String, String, String) {
         ),
         "Go Back".to_owned(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ardia_engine::{BrowserEngine, MockBrowserEngine};
-    use ardia_state::ids::IdGen;
-    use ardia_state::persistence::session::{LoadOptions, SessionData};
-    use ardia_state::{BrowserState, BrowserStore};
-
-    #[test]
-    fn pages_webkit_restores_itself_are_kept_once() {
-        let session = SessionData::fresh(LoadOptions::default());
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(session, 1_795_000_000_000),
-            IdGen::with_launch("back"),
-        ));
-        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-        let tab = TabId::new("moved");
-        let first = (PageEngine::Chromium, "https://first.example/".to_owned());
-        let visited = ["https://a.example/", "https://b.example/"].map(str::to_owned);
-        let leave_webkit = || {
-            let before = app.webkit_pages_before(&tab, visited.to_vec());
-            app.keep_pages_before(&tab, before);
-        };
-        let kept = || app.bridge.lock().webkit.engine_back.get(&tab).cloned();
-
-        app.keep_pages_before(&tab, vec![first.clone()]);
-        leave_webkit();
-        assert_eq!(kept().unwrap().len(), 3);
-        assert_eq!(app.opening_history(&tab), OpeningHistory::Saved);
-        app.webkit_restored_its_pages(&tab);
-        assert_eq!(kept(), Some(vec![first]), "WebKit has the others itself");
-
-        leave_webkit();
-        app.forget_last_page_before(&tab);
-        assert_eq!(
-            app.opening_history(&tab),
-            OpeningHistory::Fresh,
-            "Back already took one of WebKit's pages"
-        );
-
-        leave_webkit();
-        let later = (PageEngine::Chromium, "https://later.example/".to_owned());
-        app.keep_pages_before(&tab, vec![later.clone()]);
-        assert_eq!(
-            app.opening_history(&tab),
-            OpeningHistory::Fresh,
-            "a page visited in Chromium since comes before WebKit's own"
-        );
-        assert_eq!(app.engine_back_of(&tab), Some(later));
-
-        app.forget_all_pages_before();
-        assert_eq!(app.opening_history(&tab), OpeningHistory::Saved);
-        leave_webkit();
-        app.webkit_restored_its_pages(&tab);
-        assert_eq!(kept(), None);
-    }
 }

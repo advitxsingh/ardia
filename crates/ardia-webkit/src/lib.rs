@@ -69,7 +69,7 @@ pub struct WebKitNavigation {
 pub enum WebKitEvent {
     Navigation(WebKitNavigation),
     Progress(f64),
-    HistoryRestored,
+    HistoryRestored(Vec<String>),
     Committed {
         url: String,
         finished_pending: bool,
