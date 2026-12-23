@@ -1,6 +1,6 @@
 use ardia_state::{Action, TabId};
 
-use super::{HostCall, MockUiHost};
+use super::MockUiHost;
 
 #[derive(Default)]
 pub(super) struct Menus {
@@ -8,12 +8,17 @@ pub(super) struct Menus {
     pub(super) menu_pick: Option<Option<String>>,
     pub(super) held_menus: Option<Vec<futures::channel::oneshot::Sender<Option<String>>>>,
     pub(super) native_menu_open: bool,
+    sleeps: Vec<Vec<TabId>>,
 }
 
 impl MockUiHost {
     pub(super) fn sleep_from_menu(&self, tabs: Vec<TabId>) {
-        self.record(HostCall::SleepFromMenu(tabs.clone()));
+        self.recorded.lock().menus.sleeps.push(tabs.clone());
         self.act(Action::SleepTabs { tabs });
+    }
+
+    pub fn take_sleeps_from_menu(&self) -> Vec<Vec<TabId>> {
+        std::mem::take(&mut self.recorded.lock().menus.sleeps)
     }
 
     #[cfg(all(feature = "preview", target_os = "macos"))]

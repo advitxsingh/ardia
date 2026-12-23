@@ -104,7 +104,6 @@ pub enum HostCall {
         url: String,
     },
     BarLoad(TabId),
-    SleepFromMenu(Vec<TabId>),
     Back(TabId),
     Forward(TabId),
     Reload {
