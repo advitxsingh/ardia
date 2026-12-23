@@ -4747,6 +4747,24 @@ test("native popovers receive the shared style fields and use role-based corners
   }
 });
 
+test("native popovers grow under their arrow only where macOS grows the content with them", () => {
+  const swift = "crates/ardia-app/swift/popovers";
+  const controls = withoutComments(read(swift + "/Controls.swift"));
+  const popovers = withoutComments(read(swift + "/Popovers.swift"));
+  assert.match(
+    controls,
+    /static var fillsUnderArrow: Bool \{\s*if #available\(macOS 26\.0, \*\) \{ return true \}\s*return false\s*\}/,
+    "below macOS 26 a full-size popover is wider and taller than its content, which then sits in the lower left corner",
+  );
+  assert.match(
+    controls,
+    /static func fill\(glass: Bool\) -> NSColor \{\s*usesGlass\(glass\) \? \.clear : \.windowBackgroundColor\s*\}/,
+    "without glass a popover keeps its own background on every macOS",
+  );
+  const uses = matches(popovers + controls, /hasFullSizeContent\s*=\s*([^\s}]+)/g);
+  assert.deepEqual(uses, ["PopoverContent.fillsUnderArrow"], "fillsUnderArrow alone decides about full-size popovers");
+});
+
 test("badge corners count conditional activation on the same element only", () => {
   const found = designFindings([
     "div().rounded(px(radius::badge())).when(enabled, |this| this.on_click(handler));",
