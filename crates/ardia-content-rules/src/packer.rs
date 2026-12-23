@@ -36,6 +36,10 @@ fn header(text: &str) -> Vec<Option<i64>> {
 }
 
 pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
+    lists_within(texts, user, usize::MAX)
+}
+
+pub fn lists_within(texts: &[String], user: &[NetworkRule], longest: usize) -> Vec<String> {
     let mut groups: std::collections::BTreeMap<i64, Vec<Rule>> = Default::default();
     let mut blocks: Vec<Rule> = Vec::new();
     let mut allows: Vec<Rule> = Vec::new();
@@ -111,11 +115,16 @@ pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
         .saturating_sub(allowed_weight)
         .saturating_sub(1)
         .max(1000);
+    let shared: usize = allows.iter().map(|rule| rule.json.len() + 1).sum();
+    let room = longest
+        .saturating_sub(shared + IGNORE_TOP_DOCUMENTS.len() + 2)
+        .max(longest / 4);
     let mut out = Vec::new();
     let mut pack = |mut rules: Vec<Rule>| {
         rules.sort_by(ordered);
         let mut chunk: Vec<Rule> = Vec::new();
         let mut weight = 0usize;
+        let mut size = 0usize;
         let flush = |chunk: &mut Vec<Rule>, out: &mut Vec<String>| {
             let mut parts: Vec<Rule> = chunk.drain(..).chain(allows.iter().cloned()).collect();
             parts.sort_by(ordered);
@@ -124,11 +133,14 @@ pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
             out.push(format!("[{}]", joined.join(",")));
         };
         for rule in rules {
-            if !chunk.is_empty() && weight + rule.weight > budget {
+            let length = rule.json.len() + 1;
+            if !chunk.is_empty() && (weight + rule.weight > budget || size + length > room) {
                 flush(&mut chunk, &mut out);
                 weight = 0;
+                size = 0;
             }
             weight += rule.weight;
+            size += length;
             chunk.push(rule);
         }
         if !chunk.is_empty() {
@@ -139,8 +151,21 @@ pub fn lists(texts: &[String], user: &[NetworkRule]) -> Vec<String> {
         pack(rules);
     }
     pack(std::mem::take(&mut blocks));
-    for slice in cosmetic.chunks(RULE_BUDGET) {
+    let mut left = cosmetic.as_slice();
+    while !left.is_empty() {
+        let mut size = 1;
+        let fits = left
+            .iter()
+            .take(RULE_BUDGET)
+            .take_while(|json| {
+                size += json.len() + 1;
+                size <= longest
+            })
+            .count()
+            .max(1);
+        let (slice, rest) = left.split_at(fits);
         out.push(format!("[{}]", slice.join(",")));
+        left = rest;
     }
     out
 }

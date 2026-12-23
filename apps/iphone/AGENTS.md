@@ -71,7 +71,9 @@ Rust and packaging
   vectors from `scripts/mobile/sync-vectors.mjs`.
 - `crates/ardia-sync-merge`: the HLC and merge, shared with the Mac. `ardia-state` re-exports it.
 - `crates/ardia-omnibox`: omnibox ranking and the single URL and input safety gate. `ardia-state` re-exports it.
-- `crates/ardia-content-rules`: compiles filter lists into WKContentRuleList chunks.
+- `crates/ardia-content-rules`: compiles filter lists into WKContentRuleList chunks. Hiding rules get
+  their own chunks, and no chunk is over 16 MiB (`LONGEST_GROUP`, the same as `ContentRuleListSpec.longestJSON`), because
+  the app leaves out longer ones.
 - `crates/ardia-uniffi-bindgen`: the bindgen binary, built from the same pinned UniFFI.
 - `scripts/mobile/build-core.sh`: builds the xcframework (`aarch64-apple-ios` and `aarch64-apple-ios-sim`, cargo
   profile `mobile`) and generates the Swift. It hashes its inputs and skips the build when nothing changed.

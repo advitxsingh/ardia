@@ -714,7 +714,87 @@ pub fn parse(text: &str) -> UserFilters {
     out
 }
 
+fn by_selector(sites: &BTreeMap<String, Vec<String>>) -> BTreeMap<&str, Vec<&str>> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (host, selectors) in sites {
+        for selector in selectors {
+            out.entry(selector).or_default().push(host);
+        }
+    }
+    out
+}
+
+fn is_under(host: &str, parent: &str) -> bool {
+    host.strip_suffix(parent)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+fn is_entity(host: &str) -> bool {
+    host.ends_with(".*")
+}
+
+fn host_pattern(host: &str) -> String {
+    format!("{HOST_ANCHOR}{}[:/]", host.replace('.', "\\."))
+}
+
+fn hide_rule(selector: &str, pattern: &str, scope: Option<(&str, Vec<String>)>) -> String {
+    let mut trigger = serde_json::Map::new();
+    trigger.insert("url-filter".into(), pattern.into());
+    if let Some((name, hosts)) = scope {
+        trigger.insert(name.into(), hosts.into());
+    }
+    encode(&serde_json::json!({
+        "action": { "type": "css-display-none", "selector": selector },
+        "trigger": Value::Object(trigger),
+    }))
+}
+
 impl UserFilters {
+    #[must_use]
+    pub fn hiding_rules(&self) -> Vec<String> {
+        let hidden = by_selector(&self.hide);
+        let shown = by_selector(&self.unhide);
+        let mut out = Vec::new();
+        for (selector, hosts) in hidden {
+            let exceptions = shown.get(selector).map_or(&[][..], Vec::as_slice);
+            if selector.starts_with('{') || exceptions.contains(&"*") {
+                continue;
+            }
+            if hosts.contains(&"*") {
+                let left_alone: Vec<String> = exceptions
+                    .iter()
+                    .filter(|host| !is_entity(host))
+                    .map(|host| format!("*{host}"))
+                    .collect();
+                let scope = (!left_alone.is_empty()).then_some(("unless-domain", left_alone));
+                out.push(hide_rule(selector, ".*", scope));
+                continue;
+            }
+            let mut sites = Vec::new();
+            for host in hosts {
+                if is_entity(host) || exceptions.iter().any(|other| is_under(host, other)) {
+                    continue;
+                }
+                let inside: Vec<String> = exceptions
+                    .iter()
+                    .filter(|other| is_under(other, host))
+                    .map(|other| format!("*{other}"))
+                    .collect();
+                if inside.is_empty() {
+                    sites.push(format!("*{host}"));
+                } else {
+                    let scope = Some(("unless-domain", inside));
+                    out.push(hide_rule(selector, &host_pattern(host), scope));
+                }
+            }
+            if !sites.is_empty() {
+                let scope = Some(("if-domain", sites));
+                out.push(hide_rule(selector, ".*", scope));
+            }
+        }
+        out
+    }
+
     pub fn network_rules(&self, left_out: &BTreeSet<String>) -> Vec<NetworkRule> {
         self.network
             .iter()

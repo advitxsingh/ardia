@@ -40,6 +40,8 @@ nonisolated struct ContentRulesManifest: Codable, Hashable, Sendable {
 }
 
 nonisolated struct ContentRulesCache: Sendable {
+  static let format = 2
+
   let file: URL?
 
   static func standard() -> ContentRulesCache {
@@ -49,7 +51,7 @@ nonisolated struct ContentRulesCache: Sendable {
 
   static func signature(bundledDir: String?, lists: [CoreFilterList], coreVersion: String) -> String {
     var hasher = SHA256()
-    hasher.update(data: Data(coreVersion.utf8))
+    hasher.update(data: Data("\(format)/\(coreVersion)".utf8))
     for list in lists {
       hasher.update(data: Data("\u{0}\(list.id)\u{0}".utf8))
       switch list.source {

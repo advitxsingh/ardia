@@ -65,13 +65,22 @@ public final class ContentBlocker {
     let specs = await activeSource.ruleLists(isPrivate: isPrivate)
     guard isCurrent(), let store = WKContentRuleListStore.default() else { return }
     var lists: [String: WKContentRuleList] = [:]
+    var missing: [ContentRuleListSpec] = []
     for spec in specs {
       guard isCurrent() else { return }
       if let ready = compiled[spec.storeIdentifier] {
         lists[spec.storeIdentifier] = ready
       } else if let found = try? await store.contentRuleList(forIdentifier: spec.storeIdentifier) {
         lists[spec.storeIdentifier] = found
-      } else if let json = spec.json.isEmpty ? await activeSource.json(for: spec.identifier) : spec.json,
+      } else {
+        missing.append(spec)
+      }
+    }
+    let startsEmpty = current.isEmpty
+    for spec in missing {
+      guard isCurrent() else { return }
+      if startsEmpty { install(lists, from: specs) }
+      if let json = spec.json.isEmpty ? await activeSource.json(for: spec.identifier) : spec.json,
         json.utf8.count <= ContentRuleListSpec.longestJSON,
         let made = try? await store.compileContentRuleList(forIdentifier: spec.storeIdentifier, encodedContentRuleList: json)
       {
@@ -87,6 +96,10 @@ public final class ContentBlocker {
       }
     }
     guard isCurrent() else { return }
+    install(lists, from: specs)
+  }
+
+  private func install(_ lists: [String: WKContentRuleList], from specs: [ContentRuleListSpec]) {
     compiled = lists
     current = specs.filter { lists[$0.storeIdentifier] != nil }
     for entry in installedOn.values {

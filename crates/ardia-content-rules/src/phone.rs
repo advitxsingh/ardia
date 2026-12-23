@@ -10,6 +10,7 @@ use crate::user_filters;
 
 pub const PHONE_PREFIX: &str = "ardia-phone-";
 pub const LONGEST_LIST_TEXT: usize = 16 * 1024 * 1024;
+pub const LONGEST_GROUP: usize = 16 * 1024 * 1024;
 pub const LONGEST_INFLATED: u64 = 128 * 1024 * 1024;
 pub const MOST_LISTS: usize = 64;
 pub const LONGEST_LIST_ID: usize = 64;
@@ -129,10 +130,13 @@ fn load(
                 .into_iter()
                 .partition(|rule| rule.exception);
             allows.extend(exceptions);
-            Ok(Loaded {
-                lines: String::new(),
-                blocks,
-            })
+            let mut lines = String::new();
+            for rule in parsed.hiding_rules() {
+                lines.push_str("c\t");
+                lines.push_str(&rule);
+                lines.push('\n');
+            }
+            Ok(Loaded { lines, blocks })
         }
     }
 }
@@ -175,7 +179,7 @@ pub fn build(bundled_dir: Option<&Path>, lists: &[PhoneList]) -> Built {
         } else {
             vec![list.lines]
         };
-        let lists: Vec<String> = packer::lists(&texts, &extra)
+        let lists: Vec<String> = packer::lists_within(&texts, &extra, LONGEST_GROUP)
             .into_iter()
             .filter(|json| json.contains(ACTION_MARK))
             .collect();
