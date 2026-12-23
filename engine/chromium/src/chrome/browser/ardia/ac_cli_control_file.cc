@@ -54,8 +54,13 @@ base::Lock& PublishLock() {
 
 uint64_t g_live_generation = 0;
 
-std::string ErrnoText() {
-  return base::ToLowerASCII(strerror(errno));
+ControlFileError SystemFailure(std::string_view step,
+                               std::string_view verb,
+                               const base::FilePath& path,
+                               int code) {
+  return {base::StrCat({"Couldn't ", verb, " ", path.value(), ": ",
+                        base::ToLowerASCII(strerror(code))}),
+          step, static_cast<uint32_t>(code)};
 }
 
 #if BUILDFLAG(IS_MAC)
@@ -157,53 +162,59 @@ MountCheck PermissionsOfMount(int dir_fd) {
 }
 #endif
 
-std::string UnsafeControlFolder(int dir_fd, const base::FilePath& dir) {
+ControlFileError UnsafeControlFolder(int dir_fd, const base::FilePath& dir) {
   struct stat info;
   if (fstat(dir_fd, &info) != 0) {
-    return base::StrCat({"Couldn't read ", dir.value(), ": ", ErrnoText()});
+    return SystemFailure("readFolder", "read", dir, errno);
   }
   if (!S_ISDIR(info.st_mode)) {
-    return base::StrCat({dir.value(), " isn't a folder."});
+    return {base::StrCat({dir.value(), " isn't a folder."}), "openFolder"};
   }
   if (info.st_uid != geteuid()) {
-    return base::StrCat({dir.value(), " belongs to another user."});
+    return {base::StrCat({dir.value(), " belongs to another user."}), "owner"};
   }
   if (info.st_mode & (S_IWGRP | S_IWOTH)) {
-    return base::StrCat({"Others can write to ", dir.value(), "."});
+    return {base::StrCat({"Others can write to ", dir.value(), "."}),
+            "accessList"};
   }
 #if BUILDFLAG(IS_LINUX)
   switch (PermissionsOfMount(dir_fd)) {
     case MountCheck::kEnforced:
       break;
     case MountCheck::kShared:
-      return base::StrCat(
-          {dir.value(), " is on a shared mount that doesn't check "
-                        "permissions (FUSE allow_other without "
-                        "default_permissions, or SMB noperm), so other users "
-                        "could read the control token there."});
+      return {base::StrCat(
+                  {dir.value(),
+                   " is on a shared mount that doesn't check "
+                   "permissions (FUSE allow_other without "
+                   "default_permissions, or SMB noperm), so other users "
+                   "could read the control token there."}),
+              "noPermissions"};
     case MountCheck::kUnknown:
-      return base::StrCat({"Couldn't check the mount ", dir.value(),
-                           " is on (/proc/self/mountinfo), so the control "
-                           "token isn't published there."});
+      return {base::StrCat({"Couldn't check the mount ", dir.value(),
+                            " is on (/proc/self/mountinfo), so the control "
+                            "token isn't published there."}),
+              "readFolder"};
   }
 #endif
 #if BUILDFLAG(IS_MAC)
   struct statfs volume;
   if (fstatfs(dir_fd, &volume) != 0) {
-    return base::StrCat({"Couldn't read ", dir.value(), ": ", ErrnoText()});
+    return SystemFailure("readFolder", "read", dir, errno);
   }
   if (volume.f_flags & MNT_IGNORE_OWNERSHIP) {
-    return base::StrCat(
-        {dir.value(), " is on a disk that ignores ownership, so anyone "
-                      "could read the control token there."});
+    return {base::StrCat(
+                {dir.value(), " is on a disk that ignores ownership, so "
+                              "anyone could read the control token there."}),
+            "noPermissions"};
   }
   if (const AclState acl = ExtendedAcl(dir_fd);
       acl != AclState::kNone && acl != AclState::kDenyOnly) {
-    return base::StrCat({dir.value(),
-                         " has an access list that lets someone else in."});
+    return {base::StrCat({dir.value(),
+                          " has an access list that lets someone else in."}),
+            "accessList"};
   }
 #endif
-  return std::string();
+  return {};
 }
 
 bool OnlyOwnerCanRead(int fd) {
@@ -249,20 +260,20 @@ void SetLiveGeneration(uint64_t generation) {
   g_live_generation = generation;
 }
 
-std::string WriteControlFile(const base::FilePath& path,
-                             const std::string& contents,
-                             uint64_t generation) {
+ControlFileError WriteControlFile(const base::FilePath& path,
+                                  const std::string& contents,
+                                  uint64_t generation) {
   if (path.empty()) {
-    return "Ardia has no data folder.";
+    return {"Ardia has no data folder.", "openFolder"};
   }
   const base::FilePath dir_path = path.DirName();
   base::ScopedFD dir(HANDLE_EINTR(
       open(dir_path.value().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)));
   if (!dir.is_valid()) {
-    return base::StrCat({"Couldn't open ", dir_path.value(), ": ", ErrnoText()});
+    return SystemFailure("openFolder", "open", dir_path, errno);
   }
-  if (std::string unsafe = UnsafeControlFolder(dir.get(), dir_path);
-      !unsafe.empty()) {
+  if (ControlFileError unsafe = UnsafeControlFolder(dir.get(), dir_path);
+      !unsafe.message.empty()) {
     return unsafe;
   }
   const std::string name = path.BaseName().value();
@@ -272,37 +283,42 @@ std::string WriteControlFile(const base::FilePath& path,
       openat(dir.get(), temp.c_str(),
              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
   if (fd < 0) {
-    return base::StrCat({"Couldn't write ", path.value(), ": ", ErrnoText()});
+    return SystemFailure("create", "write", path, errno);
   }
   bool written = OnlyOwnerCanRead(fd);
-  std::string error =
-      written ? std::string() : "it couldn't be made readable only by you";
-  if (written) {
+  ControlFileError error;
+  if (!written) {
+    error = {base::StrCat({"Couldn't write ", path.value(),
+                           ": it couldn't be made readable only by you"}),
+             "notPrivate"};
+  } else {
     written = base::WriteFileDescriptor(fd, contents) && fsync(fd) == 0;
-    error = written ? std::string() : ErrnoText();
+    if (!written) {
+      error = SystemFailure("write", "write", path, errno);
+    }
   }
   if (IGNORE_EINTR(close(fd)) != 0 && written) {
     written = false;
-    error = ErrnoText();
+    error = SystemFailure("write", "write", path, errno);
   }
   if (!written) {
     unlinkat(dir.get(), temp.c_str(), 0);
-    return base::StrCat({"Couldn't write ", path.value(), ": ", error});
+    return error;
   }
   {
     base::AutoLock hold(PublishLock());
     if (g_live_generation != generation) {
       unlinkat(dir.get(), temp.c_str(), 0);
-      return "The control server stopped.";
+      return {"The control server stopped."};
     }
     if (renameat(dir.get(), temp.c_str(), dir.get(), name.c_str()) != 0) {
-      error = ErrnoText();
+      error = SystemFailure("rename", "write", path, errno);
       unlinkat(dir.get(), temp.c_str(), 0);
-      return base::StrCat({"Couldn't write ", path.value(), ": ", error});
+      return error;
     }
   }
   PublishedFolder() = std::move(dir);
-  return std::string();
+  return {};
 }
 
 void DeleteStaleControlFile(const base::FilePath& path) {

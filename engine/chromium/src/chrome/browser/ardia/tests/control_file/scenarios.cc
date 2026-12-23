@@ -1,4 +1,7 @@
 #include <dirent.h>
+#include <errno.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -61,7 +64,8 @@ class Folder {
     return path_.Append(name);
   }
 
-  std::string Write(const std::string& contents, uint64_t generation = kLive) const {
+  ardia::ControlFileError Write(const std::string& contents,
+                                uint64_t generation = kLive) const {
     return ardia::WriteControlFile(File(), contents, generation);
   }
 
@@ -96,12 +100,15 @@ void TestOnlyFoldersNobodyElseCanWriteToGetTheToken() {
       const Folder folder;
       Put(folder.File(), "older", 0600);
       folder.Mode(sticky | 0700 | others);
-      const std::string error = folder.Write("token");
+      const ardia::ControlFileError error = folder.Write("token");
       if (others & 022) {
-        CHECK(error.starts_with("Others can write to "));
+        CHECK(error.message.starts_with("Others can write to "));
+        CHECK(error.step == "accessList");
+        CHECK(error.system_error == 0);
         CHECK(Read(folder.File()) == "older");
       } else {
-        CHECK(error.empty());
+        CHECK(error.message.empty());
+        CHECK(error.step.empty());
         CHECK(Read(folder.File()) == "token");
       }
       CHECK(ModeOf(folder.File()) == 0600);
@@ -115,9 +122,9 @@ void TestTheFileIsTheOwnersWhateverTheUmaskOrTheFileItReplaces() {
     const Folder folder;
     Put(folder.File(), "older", 0666);
     const mode_t previous = umask(mask);
-    const std::string error = folder.Write("token");
+    const ardia::ControlFileError error = folder.Write("token");
     umask(previous);
-    CHECK(error.empty());
+    CHECK(error.message.empty());
     CHECK(ModeOf(folder.File()) == 0600);
     CHECK(Read(folder.File()) == "token");
   }
@@ -129,33 +136,76 @@ void TestALinkAtThePathIsReplacedNotFollowed() {
   Put(elsewhere.File("target"), "untouched", 0644);
   CHECK(symlink(elsewhere.File("target").value().c_str(),
                 folder.File().value().c_str()) == 0);
-  CHECK(folder.Write("token").empty());
+  CHECK(folder.Write("token").message.empty());
   CHECK(ModeOf(folder.File()) == 0600);
   CHECK(Read(elsewhere.File("target")) == "untouched");
 }
 
 void TestAnotherUsersFolderIsRefused() {
   if (geteuid() == 0) return;
-  CHECK(ardia::WriteControlFile(base::FilePath("/usr/ArdiaControl.json"), "token",
-                                kLive) == "/usr belongs to another user.");
+  const ardia::ControlFileError error = ardia::WriteControlFile(
+      base::FilePath("/usr/ArdiaControl.json"), "token", kLive);
+  CHECK(error.message == "/usr belongs to another user.");
+  CHECK(error.step == "owner");
 }
 
 void TestAMissingFolderIsRefused() {
-  CHECK(!ardia::WriteControlFile(base::FilePath("/nonexistent/ArdiaControl.json"),
-                                 "token", kLive)
-             .empty());
-  CHECK(!ardia::WriteControlFile(base::FilePath(), "token", kLive).empty());
+  const ardia::ControlFileError missing = ardia::WriteControlFile(
+      base::FilePath("/nonexistent/ArdiaControl.json"), "token", kLive);
+  CHECK(missing.message ==
+        "Couldn't open /nonexistent: no such file or directory");
+  CHECK(missing.step == "openFolder");
+  CHECK(missing.system_error == ENOENT);
+  CHECK(ardia::WriteControlFile(base::FilePath(), "token", kLive).step ==
+        "openFolder");
+}
+
+void TestARefusedRenameNamesItsStep() {
+  const Folder folder;
+  CHECK(mkdir(folder.File().value().c_str(), 0700) == 0);
+  const ardia::ControlFileError error = folder.Write("token");
+  CHECK(error.message.starts_with("Couldn't write "));
+  CHECK(error.step == "rename");
+  CHECK(error.system_error == EISDIR);
+  CHECK(folder.Names().size() == 1);
+  CHECK(rmdir(folder.File().value().c_str()) == 0);
+}
+
+void TestARefusedCreateNamesItsStep() {
+  if (geteuid() == 0) return;
+  const Folder folder;
+  folder.Mode(0500);
+  const ardia::ControlFileError error = folder.Write("token");
+  CHECK(error.step == "create");
+  CHECK(error.system_error == EACCES);
+  CHECK(folder.Names().empty());
+}
+
+void TestARefusedWriteNamesItsStep() {
+  const Folder folder;
+  rlimit previous;
+  CHECK(getrlimit(RLIMIT_FSIZE, &previous) == 0);
+  const rlimit none{0, previous.rlim_max};
+  signal(SIGXFSZ, SIG_IGN);
+  CHECK(setrlimit(RLIMIT_FSIZE, &none) == 0);
+  const ardia::ControlFileError error = folder.Write("token");
+  CHECK(setrlimit(RLIMIT_FSIZE, &previous) == 0);
+  CHECK(error.step == "write");
+  CHECK(error.system_error == EFBIG);
+  CHECK(folder.Names().empty());
 }
 
 void TestAStoppedServerPublishesNothing() {
   const Folder folder;
-  CHECK(folder.Write("token", kLive - 1) == "The control server stopped.");
+  const ardia::ControlFileError error = folder.Write("token", kLive - 1);
+  CHECK(error.message == "The control server stopped.");
+  CHECK(error.step.empty());
   CHECK(folder.Names().empty());
 }
 
 void TestDeleteRemovesThePublishedFile() {
   const Folder folder;
-  CHECK(folder.Write("token").empty());
+  CHECK(folder.Write("token").message.empty());
   ardia::DeleteControlFile(folder.File());
   CHECK(folder.Names().empty());
 }
@@ -169,6 +219,9 @@ int main() {
   TestALinkAtThePathIsReplacedNotFollowed();
   TestAnotherUsersFolderIsRefused();
   TestAMissingFolderIsRefused();
+  TestARefusedRenameNamesItsStep();
+  TestARefusedCreateNamesItsStep();
+  TestARefusedWriteNamesItsStep();
   TestAStoppedServerPublishesNothing();
   TestDeleteRemovesThePublishedFile();
   std::puts("control file scenarios passed");

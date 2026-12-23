@@ -66,6 +66,10 @@ old web version, whose engine files are elsewhere.
 Once per install, the first launch of a build that turns plugins on after a
 browser update turns an installed Command Line and its control on even when either was off; a later Off is kept.
 Ardia counts the cause in `usage_counts.cli_control_self_stop_<cause>` (`policy`, `listen`, `deadline`, `stopped`, `other`).
+When the engine couldn't write `ArdiaControl.json`, the status names the step that refused (`publishStep`) and the system
+error number (`publishError`, `0` for a folder rule), and Ardia counts them in
+`usage_counts.cli_control_publish_step_<step>` and `usage_counts.cli_control_publish_error_<group>` (`access_denied`,
+`sharing_violation`, `other`). No path, account name or message text is sent.
 
 An install you approved moves to the version this Ardia pins by itself when the new version asks
 for nothing you hadn't approved (`spec/plugins-v3.md`, #3868), and Command Line's page in Settings ›

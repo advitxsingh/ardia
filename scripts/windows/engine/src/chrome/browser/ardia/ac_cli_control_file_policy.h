@@ -61,6 +61,11 @@ struct Identity {
   std::wstring owner;
 };
 
+struct Refusal {
+  std::string_view message;
+  std::string_view step;
+};
+
 inline bool ValidSid(std::wstring_view sid) {
   const std::wstring_view rest =
       sid.substr(sid.starts_with(L"S-1-") ? 4 : sid.size());
@@ -87,26 +92,30 @@ inline bool Owns(const Identity& who, std::wstring_view sid) {
   return ValidSid(sid) && (sid == who.user || sid == who.owner);
 }
 
-inline std::string_view UnsafeFolder(const Entry& folder, const Identity& who) {
+inline Refusal UnsafeFolder(const Entry& folder, const Identity& who) {
   if (!(folder.attributes & kDirectoryAttribute)) {
-    return " isn't a folder.";
+    return {" isn't a folder.", "openFolder"};
   }
   if (folder.attributes & kReparseAttribute) {
-    return " is a link, so the control token isn't published there.";
+    return {" is a link, so the control token isn't published there.",
+            "folderLink"};
   }
   if (!IsLocalDrivePath(folder.final_path)) {
-    return " isn't on a local drive, so the control token isn't published "
-           "there.";
+    return {
+        " isn't on a local drive, so the control token isn't published there.",
+        "notLocal"};
   }
   if (!(folder.volume_flags & kPersistentAcls)) {
-    return " is on a disk that doesn't keep permissions, so anyone could read "
-           "the control token there.";
+    return {
+        " is on a disk that doesn't keep permissions, so anyone could read "
+        "the control token there.",
+        "noPermissions"};
   }
   if (!Owns(who, folder.security.owner)) {
-    return " belongs to another user.";
+    return {" belongs to another user.", "owner"};
   }
   if (!folder.security.has_dacl) {
-    return " has no access list, so anyone can write there.";
+    return {" has no access list, so anyone can write there.", "accessList"};
   }
   for (const Ace& ace : folder.security.aces) {
     if (ace.type == kDenyAce || (ace.flags & kInheritOnlyAce)) {
@@ -116,10 +125,11 @@ inline std::string_view UnsafeFolder(const Entry& folder, const Identity& who) {
                          ace.sid == kAdministrators;
     if (ace.type != kAllowAce ||
         (!trusted && (ace.mask & kFolderWriteAccess))) {
-      return " has an access list that lets someone else write there.";
+      return {" has an access list that lets someone else write there.",
+              "accessList"};
     }
   }
-  return std::string_view();
+  return {};
 }
 
 inline bool OwnerOnlyFile(const Entry& file, const Identity& who) {

@@ -97,11 +97,16 @@ impl Launch {
     }
 
     fn engine_says(&self, state: &str, reason: Option<&str>) {
-        let generation = self.generation.load(Ordering::SeqCst);
-        let mut payload = json!({ "state": state, "connections": 0, "generation": generation });
+        let mut payload = json!({ "state": state });
         if let Some(reason) = reason {
             payload["reason"] = json!(reason);
         }
+        self.engine_sends(payload);
+    }
+
+    fn engine_sends(&self, mut payload: Value) {
+        payload["connections"] = json!(0);
+        payload["generation"] = json!(self.generation.load(Ordering::SeqCst));
         self.engine.emit(EngineEvent::Service(ServiceEvent {
             topic: "cliControl".to_owned(),
             profile: None,
@@ -198,6 +203,78 @@ fn the_engine_stopping_control_itself_is_not_the_persons_off_and_is_counted_by_c
         0,
         "Stop from the pill is never a self-stop"
     );
+}
+
+#[test]
+fn a_refused_connection_file_is_counted_by_its_step_and_system_error() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let dir = tempfile::tempdir().expect("data");
+    let run = launch(dir.path(), true);
+    let (denied, shared) = if cfg!(windows) {
+        (5, "cli_control_publish_error_sharing_violation")
+    } else {
+        (13, "cli_control_publish_error_other")
+    };
+    let refusals = [
+        ("account", "cli_control_publish_step_account"),
+        ("openFolder", "cli_control_publish_step_open_folder"),
+        ("readFolder", "cli_control_publish_step_read_folder"),
+        ("folderLink", "cli_control_publish_step_folder_link"),
+        ("notLocal", "cli_control_publish_step_not_local"),
+        ("noPermissions", "cli_control_publish_step_no_permissions"),
+        ("owner", "cli_control_publish_step_owner"),
+        ("accessList", "cli_control_publish_step_access_list"),
+        ("create", "cli_control_publish_step_create"),
+        ("notPrivate", "cli_control_publish_step_not_private"),
+        ("write", "cli_control_publish_step_write"),
+        ("rename", "cli_control_publish_step_rename"),
+    ]
+    .into_iter()
+    .map(|(step, field)| (step, 0, vec![field]))
+    .chain([
+        (
+            "rename",
+            denied,
+            vec![
+                "cli_control_publish_step_rename",
+                "cli_control_publish_error_access_denied",
+            ],
+        ),
+        ("write", 32, vec!["cli_control_publish_step_write", shared]),
+        (
+            "create",
+            112,
+            vec![
+                "cli_control_publish_step_create",
+                "cli_control_publish_error_other",
+            ],
+        ),
+    ]);
+    for (step, error, mut expected) in refusals {
+        person(&run.app, true);
+        run.pump();
+        run.engine_says("on", None);
+        run.counts();
+        run.engine_sends(json!({
+            "state": "off",
+            "reason": "Couldn't write C:\\Users\\me\\ArdiaControl.json",
+            "publishStep": step,
+            "publishError": error,
+        }));
+        assert!(!run.control_on(), "{step} still turns control off");
+        let counts = run.counts();
+        assert_eq!(count(&counts, "cli_control_failed_publish"), 1, "{step}");
+        let mut counted: Vec<&str> = counts
+            .iter()
+            .filter(|(name, value)| {
+                name.starts_with("cli_control_publish_") && value.as_u64() == Some(1)
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        counted.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(counted, expected, "{step} {error}");
+    }
 }
 
 #[test]

@@ -1,9 +1,43 @@
 use ardia_telemetry::Consent;
+use serde_json::Value;
 
 use super::{ControlStop, ControlStopKind, ProgramControlBook, Queued};
 use crate::coordinator::AppCoordinator;
 
 pub(crate) const SLOW_START_RETRIES: u8 = 3;
+
+const PUBLISH_STEPS: [(&str, &str); 12] = [
+    ("account", "cli_control_publish_step_account"),
+    ("openFolder", "cli_control_publish_step_open_folder"),
+    ("readFolder", "cli_control_publish_step_read_folder"),
+    ("folderLink", "cli_control_publish_step_folder_link"),
+    ("notLocal", "cli_control_publish_step_not_local"),
+    ("noPermissions", "cli_control_publish_step_no_permissions"),
+    ("owner", "cli_control_publish_step_owner"),
+    ("accessList", "cli_control_publish_step_access_list"),
+    ("create", "cli_control_publish_step_create"),
+    ("notPrivate", "cli_control_publish_step_not_private"),
+    ("write", "cli_control_publish_step_write"),
+    ("rename", "cli_control_publish_step_rename"),
+];
+
+pub(super) fn publish_counts(status: &Value) -> [Option<&'static str>; 2] {
+    let step = status
+        .get("publishStep")
+        .and_then(Value::as_str)
+        .and_then(|step| PUBLISH_STEPS.iter().find(|(name, _)| *name == step))
+        .map(|(_, field)| *field);
+    let error = status
+        .get("publishError")
+        .and_then(Value::as_i64)
+        .filter(|code| step.is_some() && *code != 0)
+        .map(|code| match (cfg!(windows), code) {
+            (true, 5) | (false, 1 | 13) => "cli_control_publish_error_access_denied",
+            (true, 32 | 33) => "cli_control_publish_error_sharing_violation",
+            _ => "cli_control_publish_error_other",
+        });
+    [step, error]
+}
 
 impl ProgramControlBook {
     pub fn retries_slow_start(&mut self, stop: &ControlStop, consent: Option<Consent>) -> bool {
@@ -59,6 +93,9 @@ impl AppCoordinator {
         ardia_telemetry::counts::count("cli_control_failures");
         ardia_telemetry::counts::count(stop.failure.counter());
         ardia_telemetry::counts::count(ControlStopKind::of(&stop.reason).counter());
+        for field in stop.publish_counts.into_iter().flatten() {
+            ardia_telemetry::counts::count(field);
+        }
         self.bridge.lock().program_control.stopping_for_failure();
         self.sync_control_server();
     }

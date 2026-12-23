@@ -127,6 +127,7 @@ impl ControlWrites {
 pub struct ControlStop {
     pub reason: String,
     pub failure: ControlFailure,
+    pub publish_counts: [Option<&'static str>; 2],
     pub authorised_by: u64,
 }
 
@@ -474,6 +475,7 @@ impl ProgramControlBook {
             .map(|raw| ControlStop {
                 reason: raw.to_owned(),
                 failure: ControlFailure::of(raw, state != NO_ANSWER_STATE),
+                publish_counts: stops::publish_counts(payload),
                 authorised_by: self.latest_request(),
             });
         let stopped_itself = stop.is_some();

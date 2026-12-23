@@ -95,7 +95,7 @@ class ControlServer {
       return reply.Send(Status());
     }
     if (!Allowed()) {
-      error_ = kPolicyError;
+      error_ = {kPolicyError};
       return reply.Send(Status());
     }
     if (state_ == State::kRunning) {
@@ -110,7 +110,7 @@ class ControlServer {
     }
     ++generation_;
     SetLiveGeneration(generation_);
-    error_.clear();
+    error_ = {};
     std::vector<uint8_t> secret = base::RandBytesAsVector(32);
     token_.clear();
     base::Base64UrlEncode(secret, base::Base64UrlEncodePolicy::OMIT_PADDING,
@@ -132,7 +132,7 @@ class ControlServer {
       return;
     }
     if (state_ != State::kStopped) {
-      error_.clear();
+      error_ = {};
     }
     Stop();
   }
@@ -182,8 +182,12 @@ class ControlServer {
     status.Set("connections", static_cast<int>(connections_));
     status.Set("generation", static_cast<int>(generation_));
     status.Set("file", PathToUTF8(file_path_));
-    if (!error_.empty()) {
-      status.Set("reason", error_);
+    if (!error_.message.empty()) {
+      status.Set("reason", error_.message);
+    }
+    if (!error_.step.empty()) {
+      status.Set("publishStep", error_.step);
+      status.Set("publishError", static_cast<int>(error_.system_error));
     }
     return status;
   }
@@ -406,8 +410,8 @@ class ControlServer {
     }
     if (port <= 0) {
       const bool failed_to_start = state_ == State::kStarting;
-      error_ = failed_to_start ? "Couldn't listen on 127.0.0.1."
-                               : "The control server stopped.";
+      error_ = {failed_to_start ? "Couldn't listen on 127.0.0.1."
+                                : "The control server stopped."};
       Reset();
       if (failed_to_start) {
         base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
@@ -441,11 +445,11 @@ class ControlServer {
     }
   }
 
-  void Published(uint64_t generation, const std::string& error) {
+  void Published(uint64_t generation, const ControlFileError& error) {
     if (generation != generation_ || state_ != State::kPublishing) {
       return;
     }
-    if (!error.empty()) {
+    if (!error.message.empty()) {
       error_ = error;
       Stop();
       return;
@@ -502,7 +506,7 @@ class ControlServer {
         (state_ != State::kStarting && state_ != State::kPublishing)) {
       return;
     }
-    error_ = "The control server didn't start.";
+    error_ = {"The control server didn't start."};
     Stop();
   }
 
@@ -517,7 +521,7 @@ class ControlServer {
       CancelAllCliOps();
     }
     if (!Allowed() && Active()) {
-      error_ = kPolicyError;
+      error_ = {kPolicyError};
       Stop();
     }
   }
@@ -545,7 +549,7 @@ class ControlServer {
   raw_ptr<const content::DevToolsSocketFactory> factory_ = nullptr;
   int port_ = 0;
   size_t connections_ = 0;
-  std::string error_;
+  ControlFileError error_;
   bool quitting_ = false;
   const base::FilePath file_path_ = ControlFilePath();
   std::vector<Reply> pending_;

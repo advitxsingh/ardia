@@ -81,8 +81,10 @@ base::win::ScopedHandle& PublishedFolder() {
   return *folder;
 }
 
-std::string LastErrorText() {
-  return logging::SystemErrorCodeToString(::GetLastError());
+ControlFileError SystemFailure(std::string_view step,
+                               const std::string& prefix) {
+  const DWORD code = ::GetLastError();
+  return {prefix + logging::SystemErrorCodeToString(code), step, code};
 }
 
 template <typename Call>
@@ -375,19 +377,25 @@ void SetLiveGeneration(uint64_t generation) {
   g_live_generation.store(generation, std::memory_order_seq_cst);
 }
 
-std::string WriteControlFile(const base::FilePath& path,
-                             const std::string& contents,
-                             uint64_t generation) {
+ControlFileError WriteControlFile(const base::FilePath& path,
+                                  const std::string& contents,
+                                  uint64_t generation) {
   if (path.empty()) {
-    return "Ardia has no data folder.";
+    return {"Ardia has no data folder.", "openFolder"};
   }
   const base::FilePath dir_path = path.DirName();
   const std::string shown_dir = base::WideToUTF8(dir_path.value());
   const std::string failed =
       base::StrCat({"Couldn't write ", base::WideToUTF8(path.value()), ": "});
+  const std::string cant_open =
+      base::StrCat({"Couldn't open ", shown_dir, ": "});
+  const std::string cant_read =
+      base::StrCat({"Couldn't read ", shown_dir, ": "});
   const std::optional<policy::Identity> who = ProcessIdentity();
   if (!who) {
-    return failed + "Ardia couldn't read which Windows account runs it";
+    const DWORD code = ::GetLastError();
+    return {failed + "Ardia couldn't read which Windows account runs it",
+            "account", code};
   }
   base::win::ScopedHandle dir(::CreateFileW(
       dir_path.value().c_str(),
@@ -395,21 +403,21 @@ std::string WriteControlFile(const base::FilePath& path,
       kShareAll, nullptr, OPEN_EXISTING,
       FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
   if (!dir.is_valid()) {
-    return base::StrCat({"Couldn't open ", shown_dir, ": ", LastErrorText()});
+    return SystemFailure("openFolder", cant_open);
   }
   const std::optional<policy::Entry> folder = EntryOf(dir.get());
   if (!folder) {
-    return base::StrCat({"Couldn't read ", shown_dir, ": ", LastErrorText()});
+    return SystemFailure("readFolder", cant_read);
   }
-  if (const std::string_view unsafe = policy::UnsafeFolder(*folder, *who);
-      !unsafe.empty()) {
-    return base::StrCat({shown_dir, unsafe});
+  if (const policy::Refusal unsafe = policy::UnsafeFolder(*folder, *who);
+      !unsafe.message.empty()) {
+    return {base::StrCat({shown_dir, unsafe.message}), unsafe.step};
   }
   PSECURITY_DESCRIPTOR raw = nullptr;
   if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(
           policy::OwnerOnlySddl(who->user).c_str(), SDDL_REVISION_1, &raw,
           nullptr)) {
-    return failed + LastErrorText();
+    return SystemFailure("create", failed);
   }
   const Local owner_only(raw);
   const std::wstring name = path.BaseName().value();
@@ -418,23 +426,25 @@ std::string WriteControlFile(const base::FilePath& path,
       base::ASCIIToWide(base::HexEncode(base::RandBytesAsVector(8)));
   const base::win::ScopedHandle file = CreateChild(dir.get(), temp, raw);
   if (!file.is_valid()) {
-    return failed + LastErrorText();
+    return SystemFailure("create", failed);
   }
   const std::optional<policy::Entry> made =
       ::GetFileType(file.get()) == FILE_TYPE_DISK ? EntryOf(file.get())
                                                   : std::nullopt;
-  std::string error;
+  ControlFileError error;
   if (!made || !policy::OwnerOnlyFile(*made, *who)) {
-    error = "it couldn't be made readable only by you";
+    const DWORD code = made ? 0 : ::GetLastError();
+    error = {failed + "it couldn't be made readable only by you", "notPrivate",
+             code};
   } else if (!WriteAll(file.get(), contents)) {
-    error = LastErrorText();
+    error = SystemFailure("write", failed);
   } else if (!policy::Publishes(
                  g_live_generation.load(std::memory_order_seq_cst),
                  generation)) {
     Dispose(file.get());
-    return "The control server stopped.";
+    return {"The control server stopped."};
   } else if (!RenameInto(dir.get(), file.get(), name)) {
-    error = LastErrorText();
+    error = SystemFailure("rename", failed);
   } else if (!policy::Publishes(
                  g_live_generation.load(std::memory_order_seq_cst),
                  generation)) {
@@ -442,14 +452,14 @@ std::string WriteControlFile(const base::FilePath& path,
       base::AutoLock hold(FolderLock());
       PublishedFolder() = std::move(dir);
     }
-    return "The control server stopped.";
+    return {"The control server stopped."};
   } else {
     base::AutoLock hold(FolderLock());
     PublishedFolder() = std::move(dir);
-    return std::string();
+    return {};
   }
   Dispose(file.get());
-  return failed + error;
+  return error;
 }
 
 void DeleteStaleControlFile(const base::FilePath& path) {
