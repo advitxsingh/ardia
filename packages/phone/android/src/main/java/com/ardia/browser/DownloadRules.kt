@@ -304,6 +304,9 @@ object DownloadRules {
         return parts.filter { '=' in it }.map { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
     }
 
+    fun namingType(mimeType: String?): String? =
+        mimeType?.takeUnless { it.substringBefore(';').trim().equals("application/octet-stream", ignoreCase = true) }
+
     fun servedName(contentDisposition: String?, guess: () -> String): String = safeFileName(extendedName(contentDisposition), "").ifEmpty(guess)
 
     fun dispositionName(header: String?): String? {

@@ -291,6 +291,10 @@ extension DownloadCenter: WKDownloadDelegate {
       if response.expectedContentLength > 0 { items[index].expected = response.expectedContentLength }
       if let source = Self.retryableURL(response.url) { items[index].sourceURL = source }
     }
+    guard !ResponseDownload.isRefused(response) else {
+      finish(id, phase: .failed(.noFile))
+      return nil
+    }
     guard let url = destination(for: name, isPrivate: isPrivate) else {
       finish(id, phase: .failed(.cannotWrite))
       return nil
