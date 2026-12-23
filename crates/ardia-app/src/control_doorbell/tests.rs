@@ -1329,3 +1329,14 @@ fn background_instances_only_show_the_question_when_a_test_asks() {
     };
     assert!(!shown_window_unavailable(true, &shown));
 }
+
+#[cfg(any(unix, windows))]
+pub(crate) fn live_program_connection(
+    app: &AppCoordinator,
+    connection: u64,
+) -> Box<dyn std::any::Any> {
+    let (peer, other) = PeerHandle::pair();
+    app.register_live(&app.control_gate(), connection, Grant::default(), peer)
+        .expect("a live program connection");
+    Box::new(other)
+}

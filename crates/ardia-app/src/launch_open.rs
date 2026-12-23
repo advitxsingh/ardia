@@ -1745,7 +1745,7 @@ mod tests {
         settle(&app);
         let runner = Runner::serve(&app, &hooks, 9389006);
         let connection = 9389007;
-        app.admit_remote_control_connection(connection);
+        let _peer = crate::control_doorbell::tests::live_program_connection(&app, connection);
         let before = windows(&app, WindowKind::Main);
         let (wake, ready) = mpsc::channel();
         app.set_waker(move || {
