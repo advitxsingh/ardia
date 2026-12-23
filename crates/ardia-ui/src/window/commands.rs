@@ -17,13 +17,6 @@ use crate::settings::SettingsDestination;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 
-pub(crate) fn unavailable_in_private(command: Command) -> bool {
-    matches!(
-        command,
-        Command::ToggleAdaptiveDarkModeForSite | Command::TogglePin | Command::TogglePinnedRow
-    )
-}
-
 fn is_web_page(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
@@ -270,14 +263,16 @@ impl BrowserWindowView {
             .is_some_and(|w| w.kind == WindowKind::Incognito);
         let settings = &self.state.settings;
         match command {
-            Command::SetBookmarksBar | Command::ToggleBookmarksBar => incognito,
+            Command::SetBookmarksBar
+            | Command::ToggleBookmarksBar
+            | Command::ToggleAdaptiveDarkModeForSite => incognito,
             Command::ToggleCompactToolbar => {
                 settings.minimalism_mode
                     || (self.state.tab_layout(self.window_id.as_str()) == TabLayout::Sidebar
                         && settings.address_bar == AddressBar::Sidebar)
             }
             Command::OpenProfileMenu => incognito,
-            _ => incognito && unavailable_in_private(command),
+            _ => false,
         }
     }
 
