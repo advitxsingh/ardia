@@ -381,11 +381,7 @@ impl Watcher {
     fn run(mut self, hub: &WatchHub, memory: impl Fn() -> SystemState, power_due: &SyncSender<()>) {
         loop {
             self.sample_psi();
-            let now = memory();
-            hub.refresh_memory(|state| {
-                state.memory_pressure = now.memory_pressure;
-                state.physical_memory = now.physical_memory;
-            });
+            hub.refresh_memory(|state| *state = memory().with_power_of(*state));
             let _ = power_due.try_send(());
             let deadline = Instant::now() + Duration::from_millis(self.next_timeout_ms());
             self.wait_for_cycle(deadline);

@@ -100,16 +100,18 @@ pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
 const POWER_ASKED_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
-type PowerReader = Box<dyn Fn() -> SystemState + Send + Sync>;
+type StateReader = Box<dyn Fn() -> SystemState + Send + Sync>;
 
 pub(crate) struct WatchHub {
     refresh_lock: Mutex<()>,
+    memory_lock: Mutex<()>,
     state: Mutex<SystemState>,
     listeners: Mutex<Vec<(u64, Listener)>>,
     next_id: AtomicU64,
     active: AtomicBool,
     started: Once,
-    power_reader: OnceLock<PowerReader>,
+    power_reader: OnceLock<StateReader>,
+    memory_reader: Option<StateReader>,
     power_asked: AtomicBool,
     power_being_read: AtomicBool,
     repeat_waits: AtomicBool,
@@ -137,12 +139,14 @@ impl WatchHub {
     pub(crate) fn new(initial: SystemState) -> Self {
         WatchHub {
             refresh_lock: Mutex::new(()),
+            memory_lock: Mutex::new(()),
             state: Mutex::new(initial),
             listeners: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
             active: AtomicBool::new(false),
             started: Once::new(),
             power_reader: OnceLock::new(),
+            memory_reader: None,
             power_asked: AtomicBool::new(false),
             power_being_read: AtomicBool::new(false),
             repeat_waits: AtomicBool::new(false),
@@ -150,7 +154,10 @@ impl WatchHub {
     }
 
     fn global() -> &'static Self {
-        let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read_memory_now()));
+        let hub = WATCH_HUB.get_or_init(|| WatchHub {
+            memory_reader: Some(Box::new(platform::read_memory_now)),
+            ..WatchHub::new(read_memory_now())
+        });
         hub.start_with(platform::start_notifications, platform::read);
         hub
     }
@@ -229,7 +236,11 @@ impl WatchHub {
     }
 
     pub(crate) fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
-        self.refresh(reader, |_, read| read);
+        self.refresh(reader, |_, read| {
+            self.memory_reader
+                .as_ref()
+                .map_or(read, |look| look().with_power_of(read))
+        });
     }
 
     pub(crate) fn refresh(
@@ -240,9 +251,9 @@ impl WatchHub {
         let changed = {
             let _refresh = self.refresh_lock.lock();
             let read = reader();
-            let mut guard = self.state.lock();
-            let next = merge(*guard, read);
-            let previous = std::mem::replace(&mut *guard, next);
+            let _memory = self.memory_lock.lock();
+            let next = merge(self.snapshot(), read);
+            let previous = std::mem::replace(&mut *self.state.lock(), next);
             trace_memory_pressure(previous, next);
             previous.on_battery != next.on_battery
                 || previous.low_power_mode != next.low_power_mode
@@ -256,17 +267,20 @@ impl WatchHub {
         }
     }
 
-    pub(crate) fn refresh_memory(&self, change: impl FnOnce(&mut SystemState)) {
-        let changed = {
-            let mut guard = self.state.lock();
-            let previous = *guard;
-            change(&mut guard);
-            trace_memory_pressure(previous, *guard);
-            previous != *guard
+    pub(crate) fn refresh_memory(&self, look: impl FnOnce(&mut SystemState)) -> MemoryPressure {
+        let (previous, next) = {
+            let _memory = self.memory_lock.lock();
+            let previous = self.snapshot();
+            let mut next = previous;
+            look(&mut next);
+            *self.state.lock() = next;
+            trace_memory_pressure(previous, next);
+            (previous, next)
         };
-        if changed {
+        if previous != next {
             self.notify_listeners();
         }
+        next.memory_pressure
     }
 
     fn notify_listeners(&self) {
@@ -813,5 +827,68 @@ mod tests {
         assert_eq!(hits.load(Ordering::Relaxed), 2);
         assert_eq!(hub.snapshot().memory_pressure, MemoryPressure::Critical);
         assert_eq!(hub.snapshot().battery_level, Some(0.65));
+    }
+
+    #[test]
+    fn a_memory_notice_during_the_battery_read_wins() {
+        for (older, newer) in [
+            (MemoryPressure::Normal, MemoryPressure::Critical),
+            (MemoryPressure::Critical, MemoryPressure::Normal),
+        ] {
+            let os_pressure = Arc::new(Mutex::new(older));
+            let seen = Arc::clone(&os_pressure);
+            let look = move || SystemState {
+                memory_pressure: *seen.lock(),
+                ..READ_LATE
+            };
+            let hub = WatchHub {
+                memory_reader: Some(Box::new(look.clone())),
+                ..WatchHub::new(look())
+            };
+            hub.refresh_with(|| {
+                let read = SystemState {
+                    on_battery: true,
+                    ..look()
+                };
+                *os_pressure.lock() = newer;
+                let noticed = hub.refresh_memory(|state| *state = look().with_power_of(*state));
+                assert_eq!(noticed, newer);
+                read
+            });
+            assert_eq!(
+                hub.snapshot(),
+                SystemState {
+                    on_battery: true,
+                    memory_pressure: newer,
+                    ..READ_LATE
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_memory_notice_cannot_land_between_a_look_and_its_store() {
+        let (looking, looked) = std::sync::mpsc::channel();
+        let (landed, landing) = std::sync::mpsc::channel::<()>();
+        let landing = Mutex::new(landing);
+        let hub = &WatchHub {
+            memory_reader: Some(Box::new(move || {
+                let _ = looking.send(());
+                let _ = landing.lock().recv_timeout(Duration::from_millis(250));
+                READ_LATE
+            })),
+            ..WatchHub::new(READ_LATE)
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                looked
+                    .recv_timeout(GIVE_UP)
+                    .expect("the refresh looks at memory");
+                hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Critical);
+                let _ = landed.send(());
+            });
+            hub.refresh_with(|| READ_LATE);
+        });
+        assert_eq!(hub.snapshot().memory_pressure, MemoryPressure::Critical);
     }
 }
