@@ -2350,34 +2350,50 @@ mod linux_host {
         ];
         let fullscreen = [atom(engine, b"_NET_WM_STATE_FULLSCREEN")];
         let tiled = [1 << 6];
-        let (window, xid) = open_window(platform, 120);
-        host.pump_until(|| is_viewable(engine, xid), "the window to map");
-        place(engine, xid, [40, 60, 820, 620]);
-        host.pump_until(
-            || device_bounds(window.as_ref()) == [40, 60, 820, 620],
-            "the initial placement",
-        );
-        window.confirm_window_bounds();
-        place(engine, xid, [40, 60, 960, 630]);
-        engine
-            .change_property32(
-                xproto::PropMode::REPLACE,
-                xid,
-                atom(engine, b"_NET_WM_STATE"),
-                xproto::AtomEnum::ATOM,
-                &maximized,
-            )
-            .unwrap();
-        place(engine, xid, [0, 0, 1050, 800]);
-        host.pump_until(
-            || window.is_maximized() && device_bounds(window.as_ref()) == [0, 0, 1050, 800],
-            "a resize, maximize and configure queued together",
-        );
-        let scale = window.scale_factor();
-        let expected =
-            Bounds::new(point(px(40.), px(60.)), size(px(960.), px(630.))).map(|v| v / scale);
-        assert_eq!(window.window_bounds(), WindowBounds::Maximized(expected));
-        drop(window);
+        for focus_queued in [false, true] {
+            let (window, xid) = open_window(platform, 119 + u64::from(focus_queued));
+            host.pump_until(|| is_viewable(engine, xid), "the window to map");
+            place(engine, xid, [40, 60, 820, 620]);
+            host.pump_until(
+                || device_bounds(window.as_ref()) == [40, 60, 820, 620],
+                "the initial placement",
+            );
+            window.confirm_window_bounds();
+            let confirmed = window.bounds();
+            if focus_queued {
+                engine
+                    .change_property32(
+                        xproto::PropMode::REPLACE,
+                        xid,
+                        atom(engine, b"_NET_WM_STATE"),
+                        xproto::AtomEnum::ATOM,
+                        &[atom(engine, b"_NET_WM_STATE_FOCUSED")],
+                    )
+                    .unwrap();
+            }
+            place(engine, xid, [40, 60, 960, 630]);
+            engine
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    xid,
+                    atom(engine, b"_NET_WM_STATE"),
+                    xproto::AtomEnum::ATOM,
+                    &maximized,
+                )
+                .unwrap();
+            place(engine, xid, [0, 0, 1050, 800]);
+            host.pump_until(
+                || window.is_maximized() && device_bounds(window.as_ref()) == [0, 0, 1050, 800],
+                "a resize, maximize and configure queued together",
+            );
+            let scale = window.scale_factor();
+            let expected =
+                Bounds::new(point(px(40.), px(60.)), size(px(960.), px(630.))).map(|v| v / scale);
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(if focus_queued { confirmed } else { expected })
+            );
+        }
         let mut id = 120;
         for (atoms, wrap) in [
             (&maximized[..], WindowBounds::Maximized as fn(_) -> _),
@@ -2528,6 +2544,13 @@ mod linux_host {
                 if configure_first && maximized_before_restore {
                     assert_eq!(*observed.borrow(), [WindowBounds::Windowed(restored)]);
                 }
+                if configure_first && settled_before_restore {
+                    place(engine, xid, target);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == target,
+                        "the second maximize geometry before its state",
+                    );
+                }
                 engine
                     .change_property32(
                         xproto::PropMode::REPLACE,
@@ -2540,6 +2563,35 @@ mod linux_host {
                 engine.sync().unwrap();
                 host.pump_until(|| window.is_maximized(), "maximize again after restoring");
                 assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
+                if configure_first && settled_before_restore {
+                    let property = atom(engine, b"_NET_WM_STATE");
+                    if dispatch_between {
+                        window.confirm_window_bounds();
+                        engine.delete_property(xid, property).unwrap();
+                        engine.sync().unwrap();
+                        host.pump_until(
+                            || !window.is_maximized(),
+                            "maximize to clear before fullscreen",
+                        );
+                    }
+                    engine
+                        .change_property32(
+                            xproto::PropMode::REPLACE,
+                            xid,
+                            property,
+                            xproto::AtomEnum::ATOM,
+                            &fullscreen,
+                        )
+                        .unwrap();
+                    engine.sync().unwrap();
+                    host.pump_until(|| window.is_fullscreen(), "fullscreen after maximize");
+                    place(engine, xid, [0, 0, 1200, 900]);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == [0, 0, 1200, 900],
+                        "the fullscreen configure",
+                    );
+                    assert_eq!(window.window_bounds(), WindowBounds::Fullscreen(restored));
+                }
             }
         }
     }
