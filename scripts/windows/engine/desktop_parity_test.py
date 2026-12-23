@@ -118,6 +118,12 @@ class DesktopHostParityTests(unittest.TestCase):
             self.assertNotIn(op, self.shared['engine'], f'{op} moved into the shared handler; drop its gap entry')
             self.assertGreaterEqual(len(reason), 20)
 
+    def test_windows_sets_the_split_view_preference_before_it_makes_a_window(self):
+        page = body(self.win_host, r'Browser\* Host::NewPage\(')
+        self.assertLess(page.index('SetBoolean(prefs::kSplitViewDragAndDropEnabled, false)'),
+                        page.index('core_.CreateHostedBrowser('))
+        self.assertEqual(self.win_host.count('CreateHostedBrowser('), 1)
+
     def test_windows_wires_every_hook_linux_wires(self):
         self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', self.linux_dispatch('Engine'))
         linux_engine = assigned_hooks(body(self.linux, r'DesktopEngineOpHooks EngineOpHooks\(\)'))
@@ -168,6 +174,13 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertIn('InPartition(existing, container)', create)
         in_profile = body(self.win_host, r'void Host::CreateTabInProfile\(')
         self.assertIn('core_.OpenNewTab(\n      browser, key, url, container,', in_profile)
+
+    def test_the_host_says_crashes_stay_in_their_profile_only_with_the_patch_that_keeps_them_there(self):
+        info = body(self.win_host, r'base::DictValue Host::Info\(\)')
+        self.assertEqual(info.count('return'), 1)
+        self.assertRegex(info, r'result\.Set\("crashesStayInProfile", true\);\s*return result;')
+        self.assertIn('chromium-win-data-dir-picks-profile.patch', (HERE / 'accepted-patches.txt').read_text().split())
+        self.assertNotIn('crashesStayInProfile', self.host_core)
 
     def test_every_global_the_shared_layer_touches_is_built_on_windows(self):
         windows_patches = set((HERE / 'accepted-patches.txt').read_text().split())

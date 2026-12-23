@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import scratch_git  # noqa: E402, F401
 
 spec = importlib.util.spec_from_file_location("gpui_plan", Path(__file__).with_name("gpui-plan.py"))
 planner = importlib.util.module_from_spec(spec)
@@ -24,18 +26,20 @@ class MacosLintTest(unittest.TestCase):
     def test_only_warm_app_scopes_use_the_clippy_feature_unifier(self):
         packages = planner.cargo_packages()
         full = planner.plan(packages, [], full=True)
-        for platform, path, scoped in (
-            ("macos", "crates/ardia-webkit/src/lib.rs", "macos_lint_crates_csv"),
-            ("linux", "crates/ardia-app/src/lib.rs", "crates_csv"),
-            ("windows", "crates/ardia-app/src/windows/view.rs", "windows_lint_crates_csv"),
+        for platform, path, scoped, uses_unifier in (
+            ("macos", "crates/ardia-webkit/src/lib.rs", "macos_lint_crates_csv", False),
+            ("linux", "crates/ardia-app/src/lib.rs", "crates_csv", True),
+            ("windows", "crates/ardia-app/src/windows/view.rs", "windows_lint_crates_csv", True),
         ):
             warm = f"warm_{platform}_lint_crates_csv"
             partial = planner.plan(packages, [path], land=True)
             self.assertIn("ardia-app", partial[scoped].split(","))
-            self.assertEqual(partial[warm], partial[scoped] + ",ardia-test-features")
+            expected_warm = partial[scoped] + ",ardia-test-features" if uses_unifier else partial["main_macos_lint_crates_csv"]
+            self.assertEqual(partial[warm], expected_warm)
             self.assertEqual(full[warm], full[scoped])
             self.assertEqual(planner.plan(packages, [])[warm], "none")
         self.assertEqual(planner.warm_lint_crates_csv({"ardia-hotpatch"}, "all"), "all")
+        self.assertEqual(planner.warm_lint_crates_csv({"ardia-app"}, "ardia-app,ardia-webkit", unify_with_test_features=False), "ardia-app,ardia-webkit")
 
     def test_planner_changes_run_only_the_planner_and_preserve_mixed_scopes(self):
         paths = ["scripts/ci/gpui-plan.py", "scripts/ci/gpui-plan.test.py", "scripts/ci/gpui-tests.test.py"]
@@ -69,6 +73,11 @@ class MacosLintTest(unittest.TestCase):
         mixed = planner.plan(self.packages, ["crates/ardia-app/src/view_mac.rs", "crates/ardia-ui/proofs/src/lib.rs"], land=True)
         self.assertTrue(mixed["run_macos"])
         self.assertFalse(mixed["macos_visual"])
+
+    def test_linux_draws_the_reference_images_for_every_shared_ui_change(self):
+        for path in ("crates/ardia-ui/src/sidebar/mod.rs", "crates/ardia-theme/src/lib.rs", "crates/ardia-ui/tests/shots/golden.rs"):
+            self.assertTrue(planner.plan(self.packages, [path])["linux_visual"], path)
+        self.assertFalse(planner.plan(self.packages, ["crates/ardia-app/src/view_mac.rs"])["linux_visual"])
 
     def test_only_desktop_assets_select_macos_or_bundle(self):
         for path in ("apps/iphone/View.swift", "apps/phone/View.mm", "apps/iphone/App.xcassets/icon.png",
@@ -132,7 +141,8 @@ class MacosLintTest(unittest.TestCase):
             self.assertTrue(scope["run_linux_portable"] and scope["run_macos"])
             self.assertFalse(scope["macos_all_tests"])
             self.assertEqual(scope["macos_lint_crates_csv"], "ardia-app")
-            self.assertEqual(scope["warm_macos_lint_crates_csv"], "ardia-app,ardia-test-features")
+            self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"])
+            self.assertNotIn("ardia-test-features", scope["warm_macos_lint_crates_csv"].split(","))
             unified = scope["macos_unify_crates_csv"].split(",")
             self.assertIn("ardia-app", unified)
             self.assertIn("gpui_macos", unified)
@@ -200,6 +210,22 @@ class MacosLintTest(unittest.TestCase):
         self.assertEqual(scope["macos_lint_crates_csv"], "ardia-app")
         self.assertEqual(scope["macos_crates_csv"], "ardia-app")
         self.assertEqual(scope["main_macos_lint_crates_csv"], "ardia-app,ardia-engine,ardia-hotpatch,ardia-webkit")
+        self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"])
+
+    def test_warm_macos_lint_matches_main_cache_and_never_adds_test_features(self):
+        packages = planner.cargo_packages()
+        for path in (
+            "crates/ardia-app/src/view_mac.rs",
+            "crates/ardia-webkit/src/lib.rs",
+            "crates/ardia-engine/src/macos/view.mm",
+            "crates/ardia-hotpatch/src/lib.rs",
+        ):
+            scope = planner.plan(packages, [path], changes={path: {"macos"}})
+            self.assertTrue(scope["run_macos_lint"], path)
+            self.assertEqual(scope["warm_macos_lint_crates_csv"], scope["main_macos_lint_crates_csv"], path)
+            self.assertNotIn("ardia-test-features", scope["warm_macos_lint_crates_csv"].split(","), path)
+        empty = planner.plan(packages, ["crates/ardia-omnibox/src/lib.rs"])
+        self.assertEqual(empty["warm_macos_lint_crates_csv"], "none")
 
     def test_main_lint_scope_uses_only_current_workspace_members(self):
         del self.packages["crates/ardia-webkit"]
@@ -309,6 +335,88 @@ class MacosLintTest(unittest.TestCase):
         self.assertTrue(pushed_clippy["run_macos_lint"] and pushed_clippy["run_windows_lint"])
         for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle", "run_windows_tests"):
             self.assertFalse(pushed_clippy[flag], flag)
+
+        for path in ("scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh"):
+            pr_checks = planner.plan(packages, [path])
+            self.assertFalse(pr_checks["full"], path)
+            self.assertTrue(pr_checks["run_lint"] and pr_checks["run_linux_clippy"] and pr_checks["run_macos_lint"], path)
+            self.assertEqual(pr_checks["crates_csv"], pr_checks["main_lint_crates_csv"], path)
+            self.assertEqual(pr_checks["macos_lint_crates_csv"], pr_checks["main_macos_lint_crates_csv"], path)
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(pr_checks[flag], (path, flag))
+
+            land_checks = planner.plan(packages, [path], land=True)
+            self.assertFalse(land_checks["full"], path)
+            self.assertTrue(
+                land_checks["run_lint"] and land_checks["run_linux_clippy"]
+                and land_checks["run_macos_lint"] and land_checks["run_macos_bundle"],
+                path,
+            )
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(land_checks[flag], (path, flag))
+
+        mixed_checks = planner.plan(packages, ["scripts/gpui-checks.sh", "crates/ardia-state/src/lib.rs"])
+        self.assertFalse(mixed_checks["full"])
+        self.assertTrue(
+            mixed_checks["run_lint"] and mixed_checks["run_linux_clippy"]
+            and mixed_checks["run_linux_portable"] and mixed_checks["run_macos_lint"],
+        )
+        self.assertEqual(mixed_checks["crates_csv"], mixed_checks["main_lint_crates_csv"])
+        self.assertEqual(mixed_checks["macos_lint_crates_csv"], mixed_checks["main_macos_lint_crates_csv"])
+        self.assertIn("ardia-state", mixed_checks["linux_crates_csv"].split(","))
+        for flag in ("run_linux_os", "run_macos", "run_macos_bundle", "run_windows_lint", "run_windows_tests"):
+            self.assertFalse(mixed_checks[flag], flag)
+
+        for path in (
+            "scripts/build-gpui-macos.test.mjs",
+            "scripts/build-gpui-macos-engine-fallback.test.mjs",
+            "scripts/release/gpui-archive.sh",
+            "scripts/release/gpui-archive.test.mjs",
+            "scripts/release/gpui-premain-dylibs.test.mjs",
+            "scripts/release/gpui-smoke.test.mjs",
+            "scripts/release/gpui-update-carryover.test.mjs",
+            "scripts/ci/linux-fixture-scope.mjs",
+            "scripts/ci/linux-fixture-scope.test.mjs",
+            ".github/workflows/agent-check.yml",
+            "scripts/ci/gpui-film-tools.sh",
+        ):
+            self.assertFalse(planner.is_gpui_input(packages, path), path)
+            unrelated = planner.plan(packages, [path], land=True)
+            for flag in ("run_lint", "run_linux_clippy", "run_linux_portable", "run_linux_os",
+                         "run_macos", "run_macos_lint", "run_macos_bundle",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(unrelated[flag], (path, flag))
+
+        premain_pr = planner.plan(packages, ["scripts/release/gpui-premain-dylibs.mjs"])
+        for flag in ("run_lint", "run_linux_clippy", "run_linux_portable", "run_linux_os",
+                     "run_macos", "run_macos_lint", "run_macos_bundle",
+                     "run_windows_lint", "run_windows_tests"):
+            self.assertFalse(premain_pr[flag], flag)
+
+        premain = planner.plan(packages, ["scripts/release/gpui-premain-dylibs.mjs"], land=True)
+        self.assertTrue(premain["run_macos_bundle"])
+        for flag in ("run_lint", "run_linux_clippy", "run_linux_portable", "run_linux_os",
+                     "run_macos", "run_macos_lint", "run_windows_lint", "run_windows_tests"):
+            self.assertFalse(premain[flag], flag)
+
+        for helper in ("scripts/lib/current-copy.sh", "scripts/agent/deadline"):
+            helper_pr = planner.plan(packages, [helper])
+            self.assertTrue(helper_pr["run_lint"] and helper_pr["run_linux_clippy"] and helper_pr["run_macos_lint"])
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos", "run_macos_bundle",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(helper_pr[flag], (helper, flag))
+            helper_land = planner.plan(packages, [helper], land=True)
+            self.assertTrue(helper_land["run_macos_bundle"], helper)
+            for flag in ("run_linux_portable", "run_linux_os", "run_macos",
+                         "run_windows_lint", "run_windows_tests"):
+                self.assertFalse(helper_land[flag], (helper, flag))
+
+        node24 = planner.plan(packages, ["scripts/ci/linux-node24.sh"])
+        self.assertTrue(node24["run_linux_portable"] and node24["run_linux_os"])
+        for flag in ("run_macos", "run_macos_lint", "run_macos_bundle", "run_windows_lint", "run_windows_tests"):
+            self.assertFalse(node24[flag], flag)
 
         non_mac_with_rule = planner.plan(
             packages,
