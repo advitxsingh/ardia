@@ -68,6 +68,7 @@ struct BrowsingModeTests {
     model.receive(url: try #require(URL(string: "ardiarust://search")))
     #expect(model.shell.search == SearchSession(anchor: nil, incognito: false))
     #expect(!model.isIncognito)
+    #expect(!model.isShowingPrivate)
     #expect(model.hidesPrivateContent(in: .inactive))
     model.send(.closeSearch)
     #expect(model.isIncognito)

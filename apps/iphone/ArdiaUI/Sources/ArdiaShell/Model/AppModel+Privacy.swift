@@ -6,12 +6,16 @@ extension AppModel {
     if shell.cover == .browseForMe, isIncognito { return true }
     switch shell.surface {
     case .browsing: return selectedTab?.isPrivate == true
-    case .deck: return isIncognito || modeBeforeDetour == true || selectedTab?.isPrivate == true
+    case .deck: return isIncognito || selectedTab?.isPrivate == true
     case .start: return isIncognito
     }
   }
 
   public func hidesPrivateContent(in phase: ScenePhase) -> Bool {
-    phase != .active && (isShowingPrivate || isClosingPrivateCover)
+    phase != .active && (isShowingPrivate || isClosingPrivateCover || isPrivateDeckBehindDetour)
+  }
+
+  private var isPrivateDeckBehindDetour: Bool {
+    shell.surface == .deck && modeBeforeDetour == true
   }
 }
