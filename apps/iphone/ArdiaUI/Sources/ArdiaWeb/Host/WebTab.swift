@@ -470,8 +470,7 @@ public final class WebTab: NSObject {
     applyingInsets = true
     defer { applyingInsets = false }
     if webView.obscuredContentInsets != wanted { webView.obscuredContentInsets = wanted }
-    let viewportInset = UIEdgeInsets(top: 0, left: 0, bottom: wanted.bottom, right: 0)
-    if webView.minimumViewportInset != viewportInset { webView.setMinimumViewportInset(viewportInset, maximumViewportInset: viewportInset) }
+    if webView.minimumViewportInset != wanted { webView.setMinimumViewportInset(wanted, maximumViewportInset: wanted) }
     let scroll = webView.scrollView
     let safeArea = (webView.superview === pageContainer ? pageContainer?.safeAreaInsets : nil) ?? webView.safeAreaInsets
     let sides = PageSideInsets(safeArea: safeArea)
@@ -638,7 +637,11 @@ public final class WebTab: NSObject {
   func fullscreenChanged(_ fullscreen: Bool, in view: WKWebView) {
     guard state.isFullscreen != fullscreen else { return }
     state.isFullscreen = fullscreen
-    if !fullscreen { returnFromFullscreen(view) }
+    if fullscreen {
+      view.setMinimumViewportInset(.zero, maximumViewportInset: .zero)
+    } else {
+      returnFromFullscreen(view)
+    }
   }
 
   private static func title(of view: WKWebView) -> String {
