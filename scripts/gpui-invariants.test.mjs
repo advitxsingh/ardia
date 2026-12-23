@@ -836,7 +836,8 @@ test("macOS screen rates are read in one place, whose worker never asks for the 
   const fns = rustFns(production(read(rates)));
   const body = (name) => fns.find((fn) => fn.name === name).body;
   assert.match(body("rate_of").replace(/^[^{]*\{/, "").trim(), /^if let Some\(rate\) = RATES\.with_borrow\(\|rates\| rates\.known\(id\)\) \{\s*return rate;/);
-  for (const name of ["ask_again", "ask"]) assert.doesNotMatch(body(name), /display_mode|rate_of/);
+  assert.doesNotMatch(production(read(rates)), /display_mode/, "a window's pacing must not wait for the display mode");
+  for (const name of ["ask_again", "ask"]) assert.doesNotMatch(body(name), /rate_of/);
   assert.match(body("ask_again"), /let answers = autoreleasepool\(/);
   assert.match(body("ask_again"), /DispatchQueue::main\(\)\.exec_async\(move \|\| \{\s*drop\(questions\);/);
   const patch = read("engine/patches/chromium-mac-known-screens-off-main.patch");

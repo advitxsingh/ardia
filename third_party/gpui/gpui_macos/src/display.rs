@@ -3,7 +3,7 @@ use anyhow::Result;
 use core_foundation::base::CFRelease;
 use core_foundation::uuid::{CFUUIDGetUUIDBytes, CFUUIDRef};
 use core_graphics::display::{
-    CGDirectDisplayID, CGDisplayBounds, CGGetActiveDisplayList,
+    CGDirectDisplayID, CGDisplay, CGDisplayBounds, CGGetActiveDisplayList,
 };
 use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interval_from_hz, size};
 use objc2::{msg_send, rc::Retained};
@@ -181,7 +181,11 @@ impl PlatformDisplay for MacDisplay {
     }
 
     fn refresh_interval(&self) -> Option<Duration> {
-        refresh_interval_from_hz(crate::screen_rates::rate_of(self.0).highest_hertz)
+        refresh_interval_from_hz(crate::screen_rates::rate_of(self.0).highest_hertz).or_else(|| {
+            CGDisplay::new(self.0)
+                .display_mode()
+                .and_then(|mode| refresh_interval_from_hz(mode.refresh_rate()))
+        })
     }
 }
 

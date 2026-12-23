@@ -1,5 +1,5 @@
 use crate::{MacDisplay, main_thread_marker};
-use core_graphics::display::{CGDirectDisplayID, CGDisplay};
+use core_graphics::display::CGDirectDisplayID;
 use dispatch2::{DispatchQoS, DispatchQueue, DispatchTime, GlobalQueueIdentifier, MainThreadBound};
 use objc2::{
     Message,
@@ -136,16 +136,11 @@ pub(crate) fn rate_of(id: CGDirectDisplayID) -> ScreenRate {
     if let Some(rate) = RATES.with_borrow(|rates| rates.known(id)) {
         return rate;
     }
-    let mut rate = MacDisplay(id)
+    let rate = MacDisplay(id)
         .get_nsscreen()
         .map_or_else(ScreenRate::default, |screen| ask(&screen));
     if *MAY_ASK_OFF_MAIN {
         RATES.with_borrow_mut(|rates| rates.learn(id, rate));
-    }
-    if rate.highest_hertz <= 0.0 {
-        rate.highest_hertz = CGDisplay::new(id)
-            .display_mode()
-            .map_or(0.0, |mode| mode.refresh_rate());
     }
     rate
 }
