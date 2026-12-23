@@ -10,6 +10,7 @@ const MANAGER: &str = "org.gnome.SessionManager";
 const MANAGER_PATH: &str = "/org/gnome/SessionManager";
 const CLIENT: &str = "org.gnome.SessionManager.ClientPrivate";
 const APP_ID: &str = "ardia";
+const ROOM_FOR_EVERY_PROGRAMS_SIGNALS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Session {
@@ -50,7 +51,12 @@ async fn listen(bus: Option<&str>, told: impl Fn(Session)) -> zbus::Result<()> {
         .sender(manager.as_str())?
         .interface(CLIENT)?
         .build();
-    let mut heard = zbus::MessageStream::for_match_rule(from_the_manager, &bus, None).await?;
+    let mut heard = zbus::MessageStream::for_match_rule(
+        from_the_manager,
+        &bus,
+        Some(ROOM_FOR_EVERY_PROGRAMS_SIGNALS),
+    )
+    .await?;
     let registered = bus
         .call_method(
             Some(manager.as_str()),
@@ -135,6 +141,10 @@ mod tests {
 
     impl Desktop {
         fn with_ardia_listening() -> Desktop {
+            Desktop::with_ardia_saving(|| {})
+        }
+
+        fn with_ardia_saving(save: impl Fn() + Send + 'static) -> Desktop {
             let bus = PrivateBus::start();
             let (see, seen) = channel();
             let manager = connect(&bus);
@@ -142,7 +152,12 @@ mod tests {
             manage(manager.clone(), see.clone());
             let address = bus.address.clone();
             std::thread::spawn(move || {
-                let told = |session| see.send(Seen::Told(session)).unwrap();
+                let told = |session| {
+                    see.send(Seen::Told(session)).unwrap();
+                    if session == Session::Ends {
+                        save();
+                    }
+                };
                 let _ = async_io::block_on(listen(Some(&address), told));
             });
             assert_eq!(seen.recv_timeout(GIVE_UP), Ok(Seen::Registered));
@@ -220,6 +235,21 @@ mod tests {
         desktop.says(&desktop.manager, OUR_CLIENT, "CancelEndSession");
         desktop.says(&desktop.manager, OUR_CLIENT, "QueryEndSession");
         assert_eq!(desktop.sees(), Seen::Answered(true));
+    }
+
+    #[test]
+    fn signals_for_many_other_programs_during_the_save_do_not_block_the_listening() {
+        let (saved, wait_for_the_save) = channel();
+        let desktop = Desktop::with_ardia_saving(move || wait_for_the_save.recv().unwrap());
+        desktop.says(&desktop.manager, OUR_CLIENT, "EndSession");
+        assert_eq!(desktop.sees(), Seen::Told(Session::Ends));
+        for _ in 0..300 {
+            desktop.says(&desktop.manager, "/somebody/else", "EndSession");
+        }
+        saved.send(()).unwrap();
+        assert_eq!(desktop.sees(), Seen::Answered(true));
+        desktop.says(&desktop.manager, OUR_CLIENT, "CancelEndSession");
+        assert_eq!(desktop.sees(), Seen::Told(Session::GoesOn));
     }
 
     #[test]
