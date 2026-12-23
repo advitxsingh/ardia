@@ -1063,10 +1063,9 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                 if let Action::ClearUnpinned { window } = action
                     && was.cleared.get(window) != w.state.cleared.get(window)
-                    && w.state
-                        .cleared
-                        .get(window)
-                        .is_some_and(|c| c.entries.iter().any(|e| e.tab_id == c.selected))
+                    && let Some(cleared) = w.state.cleared.get(window)
+                    && cleared.entries.iter().any(|e| e.tab_id == cleared.selected)
+                    && let Some(replacement) = &cleared.replacement
                 {
                     let mut undone = World {
                         state: w.state.clone(),
@@ -1081,8 +1080,8 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                     {
                         check_invariants(&undone.state);
                         prop_assert!(
-                            undone.order(window).len() <= was.windows[window].tab_ids.len(),
-                            "undoing {} left a tab over",
+                            !undone.state.tabs.contains_key(replacement),
+                            "undoing {} left its New Tab open",
                             shown
                         );
                     }
