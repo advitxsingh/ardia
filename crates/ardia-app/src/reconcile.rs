@@ -748,7 +748,11 @@ impl AppCoordinator {
             };
             match engine.adopt_tab(engine_window, engine_tab) {
                 Ok(Adoption::Adopted) => {
-                    self.bridge.lock().set_tab_home(tab, target);
+                    {
+                        let mut bridge = self.bridge.lock();
+                        bridge.engine_active.retain(|_, shown| *shown != engine_tab);
+                        bridge.set_tab_home(tab, target);
+                    }
                     self.forget_page_views(engine_tab);
                 }
                 Ok(Adoption::Busy) => self.retry_busy_adoption(),
@@ -1363,13 +1367,8 @@ impl AppCoordinator {
             }
         }
         for tab in before.iter().filter(|tab| !shown_now.contains(tab)) {
-            let shown_elsewhere = self
-                .bridge
-                .lock()
-                .shown
-                .iter()
-                .any(|(other, tabs)| *other != window.id && tabs.contains(tab));
-            if shown_elsewhere {
+            let moved = state.tab(tab.as_str()).filter(|t| t.window_id != window.id);
+            if moved.is_some() && self.shown_or_mounted_everywhere(state).contains(tab) {
                 continue;
             }
             self.note_tab_left_screen(tab);
@@ -6456,6 +6455,65 @@ mod tests {
             counts.get("linux_engine_tabs_adopted").is_none(),
             "a Windows adoption never counts as a Linux one: {counts:?}"
         );
+    }
+
+    #[test]
+    fn a_clicked_new_tab_link_peeks_on_windows_only_when_the_engine_saw_the_click() {
+        const ELSEWHERE: &str = "https://elsewhere.example/";
+        for (opens_in, pinned, clicked, peeks) in [
+            ("peek", false, true, true),
+            ("tab", true, true, true),
+            ("tab", false, true, false),
+            ("peek", true, false, false),
+        ] {
+            let case = format!("opens in {opens_in}, pinned {pinned}, clicked {clicked}");
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(EngineBackend::Windows, false);
+            h.slots(Vec::new());
+            h.app
+                .dispatch_action(ardia_state::Action::UpdateSettings {
+                    patch: ardia_state::settings::SettingsPatch::new()
+                        .set("newTabLinksOpenIn", opens_in),
+                    from_sync: false,
+                })
+                .expect("the setting is saved");
+            if pinned {
+                h.app
+                    .dispatch_action(ardia_state::Action::SetPin {
+                        tab: h.tab.clone(),
+                        pin: Some(ardia_state::model::TabPin::Row),
+                    })
+                    .expect("the tab is pinned");
+            }
+            let page = h.calls_of("tab.create")[0]["key"]
+                .as_str()
+                .expect("the first tab has a key")
+                .to_owned();
+            let peek = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .shown_peek(h.window.as_str())
+                    .and_then(|peek| peek.source_tab_id.clone())
+            };
+            let listed = |h: &SlotApp| {
+                let state = h.app.store().snapshot();
+                state
+                    .window(h.window.as_str())
+                    .map_or(0, |window| window.tab_ids.len())
+            };
+            let before = listed(&h);
+            crate::peek_links::note_mouse_up(0, Instant::now());
+            h.engine_sends(
+                "tab.opened",
+                json!({
+                    "adopt": "ardiacore:81", "url": ELSEWHERE, "foreground": true,
+                    "window": false, "profile": "", "opener": page, "parent": "0",
+                    "fromClick": clicked
+                }),
+            );
+            h.wait_until(|h| peek(h).is_some() || listed(h) > before);
+            assert_eq!(peek(&h), peeks.then(|| h.tab.clone()), "{case}");
+        }
     }
 
     #[test]
