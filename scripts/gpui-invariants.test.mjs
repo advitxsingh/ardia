@@ -3559,6 +3559,47 @@ test("Rust files stay within 600 production lines and structs within three bool 
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
 });
 
+function viewsByAppearance(sources) {
+  const codes = sources.map((text) => blankLiterals(production(text)));
+  const inherent = new Map();
+  for (const code of codes) {
+    for (const match of code.matchAll(/\bimpl (\w+) \{/g)) {
+      const body = code.slice(match.index, closingBrace(code, match.index) + 1);
+      inherent.set(match[1], (inherent.get(match[1]) ?? "") + body);
+    }
+  }
+  const keepsLook = (code, match) => {
+    const open = structBodyStart(code, match.index + match[0].length);
+    return open >= 0 && /[\s{]\w+\s*:\s*(?:crate::look::)?Look\s*[,}]/.test(code.slice(open, closingBrace(code, open) + 1));
+  };
+  const views = codes.flatMap((code) => [...code.matchAll(/\bstruct (\w+)/g)].filter((match) => keepsLook(code, match)).map(([, name]) => name))
+    .filter((name) => /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/.test(inherent.get(name) ?? ""));
+  const follows = (name) => {
+    const code = inherent.get(name);
+    const seen = new Set();
+    const refreshes = (body) => /\blook\s*\.\s*refresh\(/.test(body) || matches(body, /\b(?:this|view|self|Self)\s*(?:\.|::)\s*(\w+)/g).some((callee) => {
+      if (seen.has(callee)) return false;
+      seen.add(callee);
+      return refreshes(functionBody(code, callee) ?? "");
+    });
+    return [...code.matchAll(/\bobserve_window_appearance\(/g)]
+      .some((match) => refreshes(code.slice(match.index, closingParen(code, match.index + match[0].length - 1))));
+  };
+  return { views, stale: views.filter((name) => !follows(name)) };
+}
+
+test("every view that keeps a Look refreshes it when the system switches between light and dark (#14783)", () => {
+  const view = (handler) => [
+    "struct Card { look: Look }\nimpl Card { fn new() { let look = Look::new(&state, \"\", window.appearance()); Self::follow(window, cx); } fn sync(&mut self) { self.look.refresh(&state); } }",
+    `impl Card { fn follow() { cx.observe_window_appearance(window, |view, window, cx| ${handler}).detach(); } }`,
+  ];
+  assert.deepEqual(viewsByAppearance(view("view.sync(window, cx)")), { views: ["Card"], stale: [] });
+  assert.deepEqual(viewsByAppearance(view("cx.notify()")).stale, ["Card"]);
+  const { views, stale } = viewsByAppearance(rust(ui).map(read));
+  assert.ok(views.length > 5, `found only ${views}`);
+  assert.deepEqual(stale, [], "observe_window_appearance must reach look.refresh, or the open window keeps its old colours");
+});
+
 test("the Rust ratchet catches new and growing files and structs at their exact boundaries", () => {
   const path = "crates/demo/src/lib.rs";
   const clean = { productionLines: {}, structBools: {} };
