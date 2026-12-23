@@ -432,6 +432,7 @@ fn lifted_previews_lead_like_the_row(cx: &mut TestAppContext, muted: bool, by_ed
         };
         let mut visual = browser.visual(cx);
         lift(&mut visual, from, by);
+        glide(&mut visual, from + by);
         let face = browser.drawn(cx, "drag-ghost-row-face");
         let side = if by_edge {
             gpui::Bounds::new(
