@@ -1,6 +1,7 @@
 package com.ardia.android.sync
 
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONException
@@ -185,7 +186,7 @@ data class SyncStopping(val pending: SyncPairing?, val ghosts: List<String>) {
             for (name in NAMES) {
                 val file = File(directory, name)
                 val read = DurableFile.read(file, SyncPairing.LARGEST)
-                if (read == FileRead.Failed) continue
+                if (read == FileRead.Failed && !Files.notExists(file.toPath())) continue
                 readable.add(file)
                 val stored = read.bytes?.let { parse(it) } ?: continue
                 list = stored.joined(list)
