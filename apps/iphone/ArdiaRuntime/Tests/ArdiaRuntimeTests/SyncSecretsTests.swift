@@ -419,6 +419,27 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("Connecting with a new code replaces a start that already read the old key", .timeLimit(.minutes(1)))
+  func newCodeDuringStart() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync, starting) = try await startHeldBeforeItsSession(scratch)
+    let replacement = Data((32..<64).map { UInt8($0) })
+    let phrase = try syncPhraseOf(entropy: replacement)
+    #expect(sync.usePhrase(phrase))
+    let folder = scratch.root.appending(path: "New Sync", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let opening = Task { await runtime.open(paths: scratch.paths) }
+    #expect(await sync.useFolder(folder))
+    _ = await opening.value
+    await starting.value
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.deviceId != device)
+    #expect(sync.session?.deviceId == pairing.deviceId)
+    #expect(try secrets.startSecret(deviceId: pairing.deviceId) == (try derived(replacement)))
+    await runtime.close()
+  }
+
   @Test("Turning sync off while it is still starting leaves it off", .timeLimit(.minutes(1)))
   func stopDuringStart() async throws {
     let scratch = try Scratch()
