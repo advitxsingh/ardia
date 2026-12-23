@@ -84,8 +84,7 @@ public struct BrowserKeyCommands {
   }
 
   private func openSearch(incognito: Bool) {
-    app.isIncognito = incognito
-    app.send(.openSearch(SearchSession(anchor: plusAnchor, incognito: incognito)))
+    app.openSearch(SearchSession(anchor: plusAnchor, incognito: incognito))
   }
 
   private func openLocation() {

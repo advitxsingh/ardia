@@ -38,8 +38,10 @@ mod features;
 mod flight;
 mod groups;
 mod library;
+mod listed_icons;
 mod logging;
 mod omnibox;
+mod ranked_tabs;
 mod remote;
 mod remote_suggestions;
 mod site_searches;
@@ -150,8 +152,20 @@ pub fn shown_file_name(name: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn markdown_link(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::markdown_link(&title, &url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_title(title: String) -> String {
     safety::clean_title(&title)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn clean_url(url: String) -> String {
+    ardia_omnibox::url::clean_url(&url)
 }
 
 #[uniffi::export]
@@ -201,5 +215,7 @@ mod delivery_tests;
 mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod main_thread_tests;
 #[cfg(test)]
 mod tests;

@@ -40,6 +40,8 @@ mod catalog;
 mod delivery;
 #[path = "manager_entry.rs"]
 mod entry;
+#[path = "manager_removal.rs"]
+mod removal;
 #[path = "manager_shown.rs"]
 mod shown;
 #[path = "manager_updates.rs"]
@@ -104,6 +106,7 @@ pub struct Manager {
     book: Mutex<GrantBook>,
     plugins: Mutex<BTreeMap<String, Entry>>,
     lifecycle: Mutex<()>,
+    launch: safe::LaunchGate,
     stopped: AtomicBool,
     pending_work: AtomicUsize,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
@@ -178,6 +181,7 @@ impl Manager {
             book: Mutex::new(book),
             plugins: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
+            launch: safe::LaunchGate::default(),
             stopped: AtomicBool::new(false),
             pending_work: AtomicUsize::new(0),
             folder_watch: Mutex::new(None),
@@ -242,6 +246,10 @@ impl Manager {
     }
 
     pub fn start(self: &Arc<Self>) {
+        {
+            let _serial = self.lifecycle.lock();
+            super::official::interrupted::repair(&self.config.data_dir, &self.official_root());
+        }
         let started = Instant::now();
         self.start_journal_watch();
         self.discover();
@@ -344,6 +352,7 @@ impl Manager {
         let mut dropped = Vec::new();
         {
             let book = self.book.lock();
+            book.retry_failed_read();
             let mut plugins = self.plugins.lock();
             stale.extend(
                 plugins
@@ -502,7 +511,7 @@ impl Manager {
         if self.refuses_in_safe_mode() {
             return Err(super::safe_mode::SAFE_MODE_ON.into());
         }
-        if self.is_running(id) {
+        if self.is_running(id) || self.launch.waiting() {
             return Ok(());
         }
         let started = Instant::now();

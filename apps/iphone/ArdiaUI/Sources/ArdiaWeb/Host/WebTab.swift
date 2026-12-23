@@ -17,6 +17,7 @@ public final class WebTab: NSObject {
   weak var pageContainer: PageContainerView?
 
   private var observations: [NSKeyValueObservation] = []
+  private var wasCapturing = false
   private var scrollTracker = ScrollDirectionTracker()
   private var recovery = PageProcessRecovery()
   private var refreshHold = PullRefreshHold()
@@ -28,6 +29,7 @@ public final class WebTab: NSObject {
   var desktopSiteHost: String?
   private var pendingURL: URL?
   private var insets = UIEdgeInsets.zero
+  private var heldInsets: UIEdgeInsets?
   private var steadyOffsetY: CGFloat?
   private var applyingInsets = false
   private var pendingState: Data?
@@ -48,7 +50,9 @@ public final class WebTab: NSObject {
   private var navigationCounter: UInt64 = 0
   private var pendingTransition: CoreTransition?
   private var isProvisional = false
-  private var lastCommittedURL: URL?
+  private var approvedTraversal: URL?
+  private(set) var lastCommittedURL: URL?
+  var lastNavigationCommit: Task<Void, Never>?
   private var restoring: Task<Void, Never>?
   private var blockerWait: Task<Void, Never>?
   private var progressGate = ProgressGate()
@@ -91,6 +95,7 @@ public final class WebTab: NSObject {
 
   public var id: String { state.tabID }
   public var isPrivate: Bool { state.isPrivate }
+  var isCapturing: Bool { webView.map { $0.cameraCaptureState != .none || $0.microphoneCaptureState != .none } ?? false }
 
   public func makeLive() {
     lastShown = .now
@@ -443,7 +448,8 @@ public final class WebTab: NSObject {
     }
   }
 
-  func setInsets(top: CGFloat, bottom: CGFloat) {
+  func setInsets(top: CGFloat, bottom: CGFloat, held: UIEdgeInsets? = nil) {
+    heldInsets = held.flatMap { PageSideInsets(safeArea: $0).laysOutInsideSides ? nil : $0 }
     let wanted = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     let previousTop = insets.top
     insets = wanted
@@ -466,14 +472,19 @@ public final class WebTab: NSObject {
     let scroll = webView.scrollView
     let safeArea = (webView.superview === pageContainer ? pageContainer?.safeAreaInsets : nil) ?? webView.safeAreaInsets
     let sides = PageSideInsets(safeArea: safeArea)
-    if scroll.contentInsetAdjustmentBehavior != sides.adjustment { scroll.contentInsetAdjustmentBehavior = sides.adjustment }
+    let adjustment = heldInsets == nil ? sides.adjustment : .never
+    let changesAdjustment = scroll.contentInsetAdjustmentBehavior != adjustment
+    let offset = scroll.contentOffset
+    if changesAdjustment { scroll.contentInsetAdjustmentBehavior = adjustment }
     let previousContentInsetTop = scroll.contentInset.top
-    let contentInset = sides.contentInset(top: wanted.top)
+    let contentInset = heldInsets.map { UIEdgeInsets(top: wanted.top, left: $0.left, bottom: $0.bottom, right: $0.right) }
+      ?? sides.contentInset(top: wanted.top)
     let indicatorTop = sides.indicatorTop(wanted: wanted.top)
     let wasAtTop = scroll.contentOffset.y <= -previousTop + 1
     if scroll.contentInset != contentInset {
       scroll.contentInset = contentInset
     }
+    if changesAdjustment, scroll.contentOffset != offset { scroll.contentOffset = offset }
     if scroll.verticalScrollIndicatorInsets.top != indicatorTop {
       scroll.verticalScrollIndicatorInsets.top = indicatorTop
     }
@@ -573,9 +584,16 @@ public final class WebTab: NSObject {
     view.removeFromSuperview()
     loadedView = nil
     steadyOffsetY = nil
+    heldInsets = nil
     committedGeneration = 0
     state.hasPainted = false
     hasInstalledZap = false
+  }
+
+  private func captureChanged() {
+    guard isCapturing != wasCapturing else { return }
+    wasCapturing = isCapturing
+    session?.mediaChanged(self)
   }
 
   private func observe(_ view: WKWebView) {
@@ -591,15 +609,18 @@ public final class WebTab: NSObject {
     watch(\.estimatedProgress) { tab, view in tab.progressChanged(view.estimatedProgress) }
     watch(\.url) { tab, view in tab.urlChanged(view.url) }
     watch(\.title) { tab, view in
-      let title = PageRequestCopy.clean(view.title ?? "", limit: 300)
+      let title = Self.title(of: view)
       if tab.state.title != title, !title.isEmpty || view.url != nil {
         tab.state.title = title
         if tab.navigationCounter > 0, !title.isEmpty {
+          tab.commitMoveInPlace()
           tab.session?.commitNavigation(tab, navigationId: tab.navigationCounter, transition: .other)
         }
       }
     }
     watch(\.hasOnlySecureContent) { tab, _ in tab.securityChanged() }
+    watch(\.cameraCaptureState) { tab, _ in tab.captureChanged() }
+    watch(\.microphoneCaptureState) { tab, _ in tab.captureChanged() }
     watch(\.canGoBack) { tab, view in tab.state.canGoBack = view.canGoBack }
     watch(\.canGoForward) { tab, view in tab.state.canGoForward = view.canGoForward }
     watch(\.themeColor) { tab, view in tab.themeChanged(view.themeColor) }
@@ -614,6 +635,10 @@ public final class WebTab: NSObject {
       tab.state.isFullscreen = fullscreen
       if !fullscreen { tab.returnFromFullscreen(view) }
     }
+  }
+
+  private static func title(of view: WKWebView) -> String {
+    PageRequestCopy.clean(view.title ?? "", limit: 300)
   }
 
   private func returnFromFullscreen(_ view: WKWebView) {
@@ -646,6 +671,7 @@ public final class WebTab: NSObject {
     if loading, !state.isLoading { state.loadGeneration &+= 1 }
     state.isLoading = loading
     if !loading {
+      commitMoveInPlace()
       state.isRetrying = false
       endRefreshIfDue()
     }
@@ -657,12 +683,17 @@ public final class WebTab: NSObject {
       state.url = url
       session?.pageMoved(self)
     }
-    if navigationCounter > 0, !isProvisional, url != lastCommittedURL {
-      navigationCounter &+= 1
-      lastCommittedURL = url
-      session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
-    }
+    commitMoveInPlace()
     securityChanged()
+  }
+
+  private func commitMoveInPlace() {
+    guard navigationCounter > 0, let webView, let url = webView.url, url != lastCommittedURL else { return }
+    let isCurrentEntry = !isProvisional && url != approvedTraversal && webView.backForwardList.currentItem?.url == url
+    guard !webView.isLoading || isCurrentEntry else { return }
+    navigationCounter &+= 1
+    lastCommittedURL = url
+    session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
   }
 
   private func securityChanged() {
@@ -855,6 +886,7 @@ extension WebTab: WKNavigationDelegate {
       }
       if isMainFrame {
         preferences.preferredContentMode = desktopSite(for: request.url) ? .desktop : .mobile
+        approvedTraversal = navigationAction.navigationType == .backForward && !request.isRedirect ? request.url : nil
       }
       return (.allow, preferences)
     }
@@ -866,6 +898,7 @@ extension WebTab: WKNavigationDelegate {
     guard ResponseDownload.wanted(canShow: navigationResponse.canShowMIMEType, isMainFrame: navigationResponse.isForMainFrame, disposition: disposition) else {
       return .allow
     }
+    guard navigationResponse.isForMainFrame else { return .download }
     let canView = navigationResponse.canShowMIMEType
     let name = DownloadName.shown(suggested: navigationResponse.response.suggestedFilename, url: navigationResponse.response.url)
     let answer = await ask(.download(fileName: name, canView: canView), host: navigationResponse.response.url?.host() ?? state.barHost)
@@ -881,6 +914,7 @@ extension WebTab: WKNavigationDelegate {
     guard webView === self.webView else { return }
     startedGeneration &+= 1
     isProvisional = true
+    approvedTraversal = nil
     state.failure = nil
     refusedSite = nil
     snapshotTask?.cancel()
@@ -892,6 +926,7 @@ extension WebTab: WKNavigationDelegate {
     isProvisional = false
     navigationCounter &+= 1
     lastCommittedURL = webView.url
+    state.title = Self.title(of: webView)
     let transition = pendingTransition ?? .other
     pendingTransition = nil
     recovery.pageCommitted(host: webView.url?.host())
@@ -973,7 +1008,12 @@ extension WebTab: WKNavigationDelegate {
   }
 
   public func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-    session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost)
+    let host = navigationResponse.response.url?.host() ?? state.barHost
+    let confirm: DownloadCenter.Confirmation = { [weak self] name in
+      guard let self, case .accepted = await self.ask(.download(fileName: name, canView: false), host: host) else { return false }
+      return true
+    }
+    session?.downloads.track(download, isPrivate: isPrivate, site: isPrivate ? nil : state.barHost, confirm: navigationResponse.isForMainFrame ? nil : confirm)
   }
 
   public func webView(
@@ -1143,9 +1183,12 @@ extension WebTab: WKUIDelegate {
   private func downloadLinkedFile(_ url: URL) {
     guard let webView, NavigationPolicy.isWebPage(url) else { return }
     let name = DownloadName.shown(suggested: nil, url: url)
+    let referrer = DownloadReferrer.value(from: webView.url, to: url)
     handle(PageRequest(kind: .download(fileName: name, canView: false), host: url.host() ?? state.barHost) { [weak self, weak webView] answer in
       guard case .accepted = answer, let webView, let self else { return }
-      webView.startDownload(using: URLRequest(url: url)) { [weak self] download in
+      var request = URLRequest(url: url)
+      request.setValue(referrer, forHTTPHeaderField: "Referer")
+      webView.startDownload(using: request) { [weak self] download in
         guard let self else { return }
         self.session?.downloads.track(download, isPrivate: self.isPrivate, site: self.isPrivate ? nil : self.state.barHost)
       }

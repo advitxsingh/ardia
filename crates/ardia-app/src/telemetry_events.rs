@@ -158,7 +158,7 @@ pub fn mark_first_window() {
         *shown.lock() = true;
         opened.notify_all();
     }
-    if first && let Some(state) = coordinator().map(|c| c.store().snapshot()) {
+    if first && let Some(state) = coordinator().map(|c| c.shown_state()) {
         crate::launch_journey::note_launch_keys(&state);
     }
     if first && let Some(client) = ardia_telemetry::client() {
@@ -207,23 +207,15 @@ pub fn thermal_label(state: isize) -> Option<&'static str> {
 pub const FREEZE_CONTEXT_LOCK_WAIT: Duration = Duration::from_millis(50);
 
 fn coordinator_context(coordinator: &AppCoordinator, fields: &mut Map<String, Value>) {
-    if let Some(state) = coordinator
-        .store()
-        .try_snapshot_for(FREEZE_CONTEXT_LOCK_WAIT)
-    {
-        fields.insert("tabs_floor".into(), json!(tabs_floor(state.tabs.len())));
-        fields.insert("windows".into(), json!(state.windows.len()));
-        fields.insert(
-            "layout".into(),
-            json!(
-                if state.settings.tab_layout == ardia_state::model::TabLayout::Top {
-                    "top"
-                } else {
-                    "sidebar"
-                }
-            ),
-        );
-    }
+    let state = coordinator.store().snapshot();
+    let layout = if state.settings.tab_layout == ardia_state::model::TabLayout::Top {
+        "top"
+    } else {
+        "sidebar"
+    };
+    fields.insert("tabs_floor".into(), json!(tabs_floor(state.tabs.len())));
+    fields.insert("windows".into(), json!(state.windows.len()));
+    fields.insert("layout".into(), json!(layout));
     if let Some(sync_on) = coordinator
         .bridge
         .try_lock_for(FREEZE_CONTEXT_LOCK_WAIT)
@@ -242,10 +234,9 @@ pub fn freeze_context(fields: &mut Map<String, Value>) {
     }
     fields.insert("memory_pressure".into(), json!(memory_pressure()));
     fields.insert("thermal".into(), json!(platform::thermal_state()));
-    fields.insert(
-        "on_battery".into(),
-        json!(crate::system_state::read().on_battery),
-    );
+    if let Some(on_battery) = crate::system_state::current_for(false).on_battery_if_read() {
+        fields.insert("on_battery".into(), json!(on_battery));
+    }
     fields
         .entry("signature")
         .or_insert_with(|| json!("none_main"));
