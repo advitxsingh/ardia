@@ -248,13 +248,8 @@ impl TabLifecycle {
                 .and_then(|gap| {
                     after_close(&self.privates, gap, self.policy.close_side, |_| 0, |_| true)
                 })
-                .or_else(|| most_recent(self.space_tabs()))
                 .map(|tab| tab.id.clone());
-            if let Some(shown) = self.selected_id.clone()
-                && !self.is_private(&shown)
-            {
-                self.touch(&shown, now, transition);
-            }
+            self.reselect_for_space(now, transition);
         }
         transition.ended_pages.extend(ended);
         transition.changed = true;
