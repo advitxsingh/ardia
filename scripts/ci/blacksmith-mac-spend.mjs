@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { appendFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { appendFileSync, existsSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -11,7 +11,7 @@ export const WORKFLOW_BUCKETS = {
   "gpui.yml": "pr",
   "engine-ci.yml": "pr",
   "engine-pgo.yml": "pr",
-  "engine-seed-mac.yml": "pr",
+  "engine-seed.yml": "pr",
   "engine-series-base.yml": "pr",
   "mobile-core.yml": "pr",
   "agent-check.yml": "agent",
@@ -47,10 +47,6 @@ export function billedMinutes(startedAt, completedAt) {
   return Math.max(1, Math.ceil((end - start) / 60_000));
 }
 
-export function bucketForWorkflow(workflowFile) {
-  return WORKFLOW_BUCKETS[workflowFile] || null;
-}
-
 export function addUsage(totals, bucket, minutes, rateCents) {
   if (!bucket || minutes <= 0 || rateCents <= 0) return;
   const cents = minutes * rateCents;
@@ -60,8 +56,9 @@ export function addUsage(totals, bucket, minutes, rateCents) {
   totals.total.cents += cents;
 }
 
-export function tallyJobs(jobs, bucket, totals) {
+export function tallyJobs(jobs, bucket, totals, date = "") {
   for (const job of jobs || []) {
+    if (date && !String(job.completed_at || "").startsWith(date)) continue;
     const rate = blacksmithMacRateCentsPerMin(job.labels);
     if (rate <= 0) continue;
     const mins = billedMinutes(job.started_at, job.completed_at);
@@ -76,6 +73,11 @@ export function formatDollars(cents) {
 export function formatSpendLine(date, totals) {
   const part = (entry) => `${entry.minutes}m (${formatDollars(entry.cents)})`;
   return `${date} Blacksmith Mac: ${part(totals.total)} | releases ${part(totals.releases)} | PR checks ${part(totals.pr)} | agent checks ${part(totals.agent)}`;
+}
+
+export function shiftUtcDate(date, days) {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
 }
 
 export function yesterdayUtc(now = new Date()) {
@@ -95,15 +97,26 @@ async function ghJson(path) {
   }
 }
 
-async function listRunsForDate(repo, workflow, date, fetcher = ghJson) {
+async function listRunsForWindow(repo, workflow, fromDate, toDate, fetcher = ghJson) {
   const runs = [];
   for (let page = 1; page <= 30; page++) {
-    const data = await fetcher(`repos/${repo}/actions/workflows/${workflow}/runs?created=${date}&per_page=100&page=${page}`);
+    const data = await fetcher(`repos/${repo}/actions/workflows/${workflow}/runs?created=${fromDate}..${toDate}&per_page=100&page=${page}`);
     const batch = (data && data.workflow_runs) || [];
     runs.push(...batch);
     if (batch.length < 100) break;
   }
   return runs;
+}
+
+async function listAllRunJobs(repo, runId, fetcher = ghJson) {
+  const jobs = [];
+  for (let page = 1; page <= 20; page++) {
+    const data = await fetcher(`repos/${repo}/actions/runs/${runId}/jobs?filter=all&per_page=100&page=${page}`);
+    const batch = (data && data.jobs) || [];
+    jobs.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return jobs;
 }
 
 async function mapConcurrent(items, limit, worker) {
@@ -119,25 +132,22 @@ async function mapConcurrent(items, limit, worker) {
 
 export async function collectSpend({ repo, date, fetcher = ghJson }) {
   const totals = emptyTotals();
+  const prevDate = shiftUtcDate(date, -1);
   const jobTasks = [];
   for (const [workflow, bucket] of Object.entries(WORKFLOW_BUCKETS)) {
-    const runs = await listRunsForDate(repo, workflow, date, fetcher);
+    const runs = await listRunsForWindow(repo, workflow, prevDate, date, fetcher);
     for (const run of runs) {
-      if (run.status !== "completed") continue;
+      const updatedDate = String(run.updated_at || "").slice(0, 10);
+      if (run.status === "completed" && updatedDate && updatedDate < date) continue;
       if (workflow === "agent-check.yml") {
-        const label = agentRunBlacksmithLabel(run.display_title);
-        if (!label) continue;
-        const rate = blacksmithMacRateCentsPerMin([label]);
-        const mins = billedMinutes(run.run_started_at, run.updated_at);
-        addUsage(totals, bucket, mins, rate);
-        continue;
+        if (!agentRunBlacksmithLabel(run.display_title)) continue;
       }
       jobTasks.push({ id: run.id, bucket });
     }
   }
   await mapConcurrent(jobTasks, 8, async ({ id, bucket }) => {
-    const data = await fetcher(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`);
-    tallyJobs(data && data.jobs, bucket, totals);
+    const jobs = await listAllRunJobs(repo, id, fetcher);
+    tallyJobs(jobs, bucket, totals, date);
   });
   return totals;
 }
@@ -154,7 +164,7 @@ function parseArgs(argv) {
   return args;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const { date, repo, summary } = parseArgs(process.argv.slice(2));
   const totals = await collectSpend({ repo, date });
   const line = formatSpendLine(date, totals);
