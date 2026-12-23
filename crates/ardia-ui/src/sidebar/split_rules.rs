@@ -127,9 +127,9 @@ pub fn ghost_panes(c: &Chrome, ids: &[TabId]) -> drag::GhostArt {
     })
 }
 
-pub fn ghost_pane_chips(panes: &GhostPanes, width: f32, ink: Hsla, p: &Palette) -> AnyElement {
+pub fn ghost_pane_chips(panes: &GhostPanes, row_width: f32, ink: Hsla, p: &Palette) -> AnyElement {
     let shape = split_pane_shape();
-    let pane_width = split_pane_width(width, panes.panes.len());
+    let pane_width = split_pane_width(row_width, panes.panes.len());
     div()
         .debug_selector(|| "drag-ghost-panes".into())
         .size_full()
@@ -137,18 +137,17 @@ pub fn ghost_pane_chips(panes: &GhostPanes, width: f32, ink: Hsla, p: &Palette) 
         .flex()
         .items_center()
         .gap(px(PANE_GAP))
-        .children(panes.panes.iter().enumerate().map(|(index, pane)| {
+        .children(panes.panes.iter().map(|pane| {
             let leads = pane_leads(pane_width, panes.icon, pane.speaker.is_some(), shape);
             let favicon = leads.favicon.then(|| {
                 div()
                     .flex_none()
-                    .debug_selector(move || format!("drag-ghost-favicon:{index}"))
                     .child(render_favicon(&pane.favicon, panes.icon, p))
             });
-            let speaker = pane.speaker.filter(|_| leads.speaker).map(|speaker| {
-                ghost_speaker_glyph(speaker, panes.icon, ink)
-                    .debug_selector(move || format!("drag-ghost-speaker:{index}"))
-            });
+            let speaker = pane
+                .speaker
+                .filter(|_| leads.speaker)
+                .map(|speaker| ghost_speaker_glyph(speaker, panes.icon, ink));
             div()
                 .flex_1()
                 .min_w_0()

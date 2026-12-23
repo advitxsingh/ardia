@@ -99,7 +99,7 @@ pub(super) fn ghost_icon(
                     .is_some_and(|(chip, _)| width <= chip + CHIP_SLOP) =>
         {
             let leads = crate::sidebar::tab_row::pane_leads(
-                width,
+                ghost.chip.map_or(width, |(chip, _)| chip),
                 lead.icon,
                 lead.speaker.is_some(),
                 crate::sidebar::tab_row::split_pane_shape(),
@@ -107,12 +107,10 @@ pub(super) fn ghost_icon(
             let favicon = leads.favicon.then(|| {
                 div()
                     .flex_none()
-                    .debug_selector(|| "drag-ghost-favicon:0".into())
                     .child(render_favicon(&ghost.favicon, 16., &ghost.p))
             });
             let speaker = lead.speaker.filter(|_| leads.speaker).map(|speaker| {
                 crate::sidebar::split_rules::ghost_speaker_glyph(speaker, lead.icon, ink)
-                    .debug_selector(|| "drag-ghost-speaker:0".into())
             });
             return crate::sidebar::split_rules::ghost_leading(favicon, speaker)
                 .map(IntoElement::into_any_element);
@@ -296,7 +294,10 @@ pub fn ghost_face(
                 })
                 .when_some(panes, |d, panes| {
                     d.child(crate::sidebar::split_rules::ghost_pane_chips(
-                        &panes, w, ink, &ghost.p,
+                        &panes,
+                        ghost.row_width,
+                        ink,
+                        &ghost.p,
                     ))
                 })
                 .when_some(ghost.container.filter(|_| labelled), |d, mark| {
