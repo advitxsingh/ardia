@@ -1,5 +1,6 @@
 package com.ardia.browser
 
+import com.ardia.blocking.PublicSuffixes
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
@@ -81,6 +82,8 @@ class DownloadResponse(
 fun interface DownloadTransport {
     fun open(url: String, headers: Map<String, String>, call: DownloadCall): DownloadResponse
 
+    fun post(url: String, headers: Map<String, String>, body: ByteArray, call: DownloadCall): DownloadResponse = throw DownloadRefused(DownloadFailure.Unsupported)
+
     fun newCall(connectionScope: String?): DownloadCall = DownloadCall(connectionScope)
 
     fun endConnectionScope(scope: String) = Unit
@@ -101,7 +104,9 @@ object DownloadRules {
     const val SPACE_CHECK_BYTES = 4L * 1024 * 1024
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val MAX_NAME_LENGTH = 120
+    private const val OPAQUE_ORIGIN = "null"
     private val redirectStatuses = setOf(301, 302, 303, 307, 308)
+    private val formKeepingStatuses = setOf(307, 308)
     private val binaryTypes = setOf("application/octet-stream", "binary/octet-stream", "application/force-download", "application/x-download", "application/download")
     private val forbiddenNameCharacters = "/\\:*?\"<>|"
 
@@ -146,6 +151,18 @@ object DownloadRules {
         return headers
     }
 
+    fun isSameSite(first: String, second: String): Boolean {
+        val firstHost = BrowserUrl.rawHost(first) ?: return false
+        val secondHost = BrowserUrl.rawHost(second) ?: return false
+        if (BrowserUrl.scheme(first) != BrowserUrl.scheme(second)) return false
+        return PublicSuffixes.shared.registrableDomain(firstHost) == PublicSuffixes.shared.registrableDomain(secondHost)
+    }
+
+    private fun postHeaders(url: String, userAgent: String?, referer: String?, cookies: (String) -> String?, form: PostedForm, sender: String): Map<String, String> {
+        val sameSiteCookies = { hop: String -> if (isSameSite(form.origin, hop) && isSameSite(form.page, hop)) cookies(hop) else null }
+        return headersFor(url, userAgent, referer, sameSiteCookies) + mapOf("Content-Type" to form.contentType, "Origin" to sender)
+    }
+
     fun fetch(
         url: String,
         userAgent: String?,
@@ -154,16 +171,23 @@ object DownloadRules {
         isSessionLive: () -> Boolean,
         transport: DownloadTransport,
         call: DownloadCall,
+        form: PostedForm? = null,
     ): Pair<String, DownloadResponse> {
         if (!BrowserUrl.isWeb(url)) throw DownloadRefused(DownloadFailure.Unsupported)
         var current = url.substringBefore('#')
         var hops = 0
+        var posting = form
+        var sender = form?.origin?.takeIf { !BrowserUrl.isSecure(it) || BrowserUrl.isSecure(current) } ?: OPAQUE_ORIGIN
         while (true) {
             call.ensureActive()
             if (!isSessionLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-            val headers = headersFor(current, userAgent, referer, cookies)
+            val posted = posting
             val response = try {
-                transport.open(current, headers, call)
+                if (posted == null) {
+                    transport.open(current, headersFor(current, userAgent, referer, cookies), call)
+                } else {
+                    transport.post(current, postHeaders(current, userAgent, referer, cookies, posted, sender), posted.body, call)
+                }
             } catch (error: DownloadRefused) {
                 throw error
             } catch (error: DownloadCancelled) {
@@ -182,7 +206,11 @@ object DownloadRules {
             if (!isRedirect(response.status)) throw DownloadRefused(DownloadFailure.Server)
             hops += 1
             if (hops > MAX_REDIRECTS) throw DownloadRefused(DownloadFailure.TooManyRedirects)
-            current = nextHop(current, response.header("location"))
+            val next = nextHop(current, response.header("location"))
+            if (response.status !in formKeepingStatuses) posting = null
+            val left = PageMadeDownloads.webOrigin(current)
+            if (left != sender && left != PageMadeDownloads.webOrigin(next)) sender = OPAQUE_ORIGIN
+            current = next
         }
     }
 

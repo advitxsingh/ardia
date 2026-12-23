@@ -114,7 +114,7 @@ class PendingDownloads(private val most: Int = MOST_WAITING) {
 
     fun offer(download: PageDownload): Boolean {
         val accepted = synchronized(this) {
-            val fits = waiting.size < most && waiting.none { it.url == download.url && it.isPrivate == download.isPrivate }
+            val fits = waiting.size < most && waiting.none { it.url == download.url && it.isPrivate == download.isPrivate && it.form == download.form }
             if (fits) {
                 waiting.addLast(download)
                 headState.value = waiting.first()

@@ -45,6 +45,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
     override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
         val isMainFrame = request.isForMainFrame
         val uri = request.url
+        page.forms.requested(uri.toString(), request.method)
         if (isMainFrame) {
             page.scriptletsBeforeMainFrameRequest(view, uri.toString())
             page.filterPageUrl = uri.toString()

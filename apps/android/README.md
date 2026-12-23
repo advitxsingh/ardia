@@ -82,6 +82,10 @@ after a call is over, because WebView doesn't report when a page stops capturing
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
 
+## Downloads from forms
+
+A GET that a form's POST redirects to carries the same cookies as any other download, even from another site: WebView already made that GET, and it carries no form. A POST never does (`DownloadRules.isSameSite`, #15314).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.

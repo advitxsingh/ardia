@@ -275,7 +275,7 @@ class SystemDownloads(
             val headers = mapOf("content-type" to listOf(data.mimeType), "content-length" to listOf(data.byteCount.toString()))
             return download.url to DownloadResponse(200, headers, data.body())
         }
-        return DownloadRules.fetch(download.url, download.userAgent, download.referer, DownloadRules.cookiesFor(download, cookies, sessions), isLive, transport, call)
+        return DownloadRules.fetch(download.url, download.userAgent, download.referer, DownloadRules.cookiesFor(download, cookies, sessions), isLive, transport, call, download.form)
     }
 
     private fun extensionFor(mimeType: String): String? = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType)

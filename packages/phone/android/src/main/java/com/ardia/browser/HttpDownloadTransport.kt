@@ -16,6 +16,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 
 class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private val builder: () -> OkHttpClient.Builder = { SystemTrust.client() }) : DownloadTransport {
@@ -38,9 +39,15 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
     @Volatile
     internal var afterCallCreated: (() -> Unit)? = null
 
-    override fun open(url: String, headers: Map<String, String>, call: DownloadCall): DownloadResponse {
+    override fun open(url: String, headers: Map<String, String>, call: DownloadCall): DownloadResponse =
+        send(Request.Builder().url(url).get(), headers, call)
+
+    override fun post(url: String, headers: Map<String, String>, body: ByteArray, call: DownloadCall): DownloadResponse =
+        send(Request.Builder().url(url).post(body.toRequestBody()), headers, call)
+
+    private fun send(prepared: Request.Builder, headers: Map<String, String>, call: DownloadCall): DownloadResponse {
         val scope = bind(call)
-        val request = Request.Builder().url(url).get().apply {
+        val request = prepared.apply {
             for ((name, value) in headers) header(name, value)
             header("Accept-Encoding", "identity")
             header("Connection", "close")

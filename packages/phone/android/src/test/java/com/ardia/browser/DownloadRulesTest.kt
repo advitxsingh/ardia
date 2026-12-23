@@ -17,6 +17,15 @@ class DownloadRulesTest {
 
         override fun open(url: String, headers: Map<String, String>, call: DownloadCall): DownloadResponse {
             sent += url to headers
+            return answer(url)
+        }
+
+        override fun post(url: String, headers: Map<String, String>, body: ByteArray, call: DownloadCall): DownloadResponse {
+            sent += "POST $url ${String(body)}" to headers
+            return answer(url)
+        }
+
+        private fun answer(url: String): DownloadResponse {
             val (status, location) = routes[url] ?: (404 to null)
             val responseHeaders = location?.let { mapOf("Location" to listOf(it)) } ?: mapOf("Content-Length" to listOf("4"))
             return DownloadResponse(status, responseHeaders, ByteArrayInputStream("data".toByteArray())) { closed += 1 }
@@ -81,6 +90,48 @@ class DownloadRulesTest {
         assertEquals("cdn=1", transport.sent[2].second["Cookie"])
         assertTrue(transport.sent.all { it.second["User-Agent"] == "Agent" })
         assertEquals(3, transport.closed)
+    }
+
+    private fun posts(origin: String, page: String, vararg routes: Pair<String, Pair<Int, String?>>): List<Pair<String, Map<String, String>>> {
+        val transport = FakeTransport(mapOf(*routes))
+        val url = routes.first().first
+        val form = PostedForm("a=1".toByteArray(), "text/plain", origin, page)
+        DownloadRules.fetch(url, null, null, DownloadRules.cookiesFor(normal(url), jar, null), { true }, transport, DownloadCall(), form).second.close()
+        return transport.sent
+    }
+
+    @Test
+    fun aFormKeepsItsMethodOnlyAcross307And308() {
+        val export = "https://bank.example/export"
+        val file = "https://bank.example/file"
+        for (status in listOf(301, 302, 303)) {
+            val sent = posts("https://bank.example", "https://bank.example/", export to (status to file), file to (200 to null))
+            assertEquals(listOf("POST $export a=1", file), sent.map { it.first })
+            assertEquals(mapOf("Cookie" to "session=secret", "Content-Type" to "text/plain", "Origin" to "https://bank.example"), sent[0].second)
+            assertEquals(mapOf("Cookie" to "session=secret"), sent[1].second)
+        }
+        for (status in listOf(307, 308)) {
+            val sent = posts("https://bank.example", "https://bank.example/", export to (status to file), file to (200 to null))
+            assertEquals(listOf("POST $export a=1", "POST $file a=1"), sent.map { it.first })
+            assertEquals("session=secret", sent[1].second["Cookie"])
+        }
+    }
+
+    @Test
+    fun aFormCarriesCookiesOnlyWhenItsFrameAndItsPageAreSameSiteWithTheHop() {
+        val export = "https://bank.example/export"
+        fun cookie(origin: String, page: String) = posts(origin, page, export to (200 to null)).single().second["Cookie"]
+        assertEquals("session=secret", cookie("https://forms.bank.example", "https://www.bank.example/"))
+        assertNull(cookie("https://evil.example", "https://bank.example/"))
+        assertNull(cookie("https://bank.example", "https://evil.example/"))
+        assertNull(cookie("http://bank.example", "http://bank.example/"))
+        assertNull(cookie("https://bank.example", ""))
+        val bounced = posts("https://evil.example", "https://evil.example/", "https://evil.example/a" to (307 to export), export to (200 to null))
+        assertNull(bounced.last().second["Cookie"])
+        assertEquals("https://evil.example", bounced.last().second["Origin"])
+        val through = posts("https://bank.example", "https://bank.example/", export to (307 to "https://cdn.example/a"), "https://cdn.example/a" to (307 to "https://evil.example/b"), "https://evil.example/b" to (200 to null))
+        assertEquals(listOf("session=secret", null, null), through.map { it.second["Cookie"] })
+        assertEquals("null", through.last().second["Origin"])
     }
 
     @Test

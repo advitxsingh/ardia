@@ -109,6 +109,7 @@ internal class WebViewPage(
     internal var filterReadyTimeoutMs: Long = PageFilter.DEFAULT_READY_TIMEOUT_MS
     internal var webViewFactory: ((android.content.Context) -> WebView)? = null
     private val blobs = PageBlobs({ mainHandler.post(it) })
+    internal val forms = PageForms { delay, task -> mainHandler.postDelayed(task, delay) }
     private var mediaDocument: PageMediaDocument<JavaScriptReplyProxy>? = null
     private fun isCurrentMediaFrame(reply: JavaScriptReplyProxy): Boolean = mediaDocument?.admits(reply) == true
     internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying, ::isCurrentMediaFrame) {
@@ -159,6 +160,7 @@ internal class WebViewPage(
             override fun onNavigationRedirected(navigation: Navigation) {
                 if (web !== webView) return
                 coverNavigation.navigationRedirected(navigation, navigation.url)
+                forms.requested(navigation.url, "GET")
                 if (engine.supportsDocumentStartScripts) {
                     scriptlets.navigationRedirected(navigation, navigation.url)
                 }
@@ -530,7 +532,7 @@ internal class WebViewPage(
     }
 
     override fun download(url: String, fileName: String?) {
-        emitDownload(url, webView?.settings?.userAgentString, null, null, -1, fileName)
+        emit(PageEvent.Download(pageDownload(url, webView?.settings?.userAgentString, null, null, -1, fileName)))
     }
 
     override suspend fun readableContent(): ReadableContent {
@@ -776,7 +778,8 @@ internal class WebViewPage(
         scriptlets.listening(listens)
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (web === webView) coverNavigation.legacyDownload(url)
-            emitDownload(url, userAgent, contentDisposition, mimeType, contentLength)
+            val download = pageDownload(url, userAgent, contentDisposition, mimeType, contentLength)
+            forms.formFor(url, lastCommittedUrl) { form -> emit(PageEvent.Download(download.copy(form = form))) }
         }
         web.setFindListener { ordinal, count, isDone ->
             if (findQuery.isNotEmpty()) mutableFind.value = FindResult(findQuery, if (count == 0) -1 else ordinal, count, isDone)
@@ -833,6 +836,7 @@ internal class WebViewPage(
         if (documents != null) {
             WebViewCompat.addDocumentStartJavaScript(web, TouchScrollers.script, setOf("*"))
             WebViewCompat.addDocumentStartJavaScript(web, PageBlobs.script, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(web, PageForms.script, setOf("*"))
             PageMediaScript.load(engine.appContext.assets, engine.mediaKeepsPlaying())?.let { WebViewCompat.addDocumentStartJavaScript(web, it, setOf("*")) }
             PageVideoButton.load(engine.appContext.assets)?.let { WebViewCompat.addDocumentStartJavaScript(web, it, setOf("*")) }
             WebViewCompat.addDocumentStartJavaScript(web, PageSound.script, setOf("*"))
@@ -848,6 +852,7 @@ internal class WebViewPage(
                 val data = if (message.type == WebMessageCompat.TYPE_STRING) message.data else null
                 when {
                     blobs.heard(data, origin.toString(), isMainFrame, reply) { reply.postMessage(it) } -> Unit
+                    forms.heard(data, origin.toString(), reply) { reply.postMessage(it) } -> Unit
                     documents?.heard(reply, isMainFrame, data) == true -> Unit
                     data == "bottomControlsChanged" -> {
                         if (isMainFrame && web === webView && !bottomCheckPending) {
@@ -976,6 +981,7 @@ internal class WebViewPage(
         nightShadeSource = null
         nightShadeUrl = null
         blobs.reset()
+        forms.reset()
         sound.reset()
         installedStart = null
         installedEnd = null
@@ -1448,7 +1454,7 @@ internal class WebViewPage(
         }
     }
 
-    private fun emitDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, knownName: String? = null) {
+    private fun pageDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, knownName: String? = null): PageDownload {
         val isBlob = PageMadeDownloads.isBlob(url)
         val isData = DataUrls.isData(url)
         val pageMade = isBlob || isData
@@ -1466,21 +1472,17 @@ internal class WebViewPage(
         } else {
             guessedName
         }
-        mutableEvents.tryEmit(
-            PageEvent.Download(
-                PageDownload(
-                    url = url,
-                    fileName = fileName,
-                    mimeType = mimeType?.ifBlank { null },
-                    contentLength = contentLength,
-                    userAgent = userAgent,
-                    contentDisposition = announcedName?.let(PageMadeDownloads::dispositionFor) ?: contentDisposition,
-                    source = if (isBlob) blobs.sourceFor(url) else null,
-                    referer = mutableState.value.url?.takeIf(BrowserUrl::isWeb),
-                    isPrivate = isPrivate,
-                    privateSession = if (isPrivate) engine.currentPrivateSession() else null,
-                ),
-            ),
+        return PageDownload(
+            url = url,
+            fileName = fileName,
+            mimeType = mimeType?.ifBlank { null },
+            contentLength = contentLength,
+            userAgent = userAgent,
+            contentDisposition = announcedName?.let(PageMadeDownloads::dispositionFor) ?: contentDisposition,
+            source = if (isBlob) blobs.sourceFor(url) else null,
+            referer = mutableState.value.url?.takeIf(BrowserUrl::isWeb),
+            isPrivate = isPrivate,
+            privateSession = if (isPrivate) engine.currentPrivateSession() else null,
         )
     }
 
