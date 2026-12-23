@@ -113,7 +113,9 @@ pub enum WindowVisibility {
     /// will be shown.
     Visible,
     /// No part of the window is being presented. The platform will not
-    /// request frames for it until it becomes visible again.
+    /// request frames for it until it becomes visible again, except on X11,
+    /// which serves a covered window's demand up to twice a second so native
+    /// views opened under the cover still get placed.
     Hidden,
 }
 

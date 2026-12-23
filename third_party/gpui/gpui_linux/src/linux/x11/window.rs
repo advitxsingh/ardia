@@ -1393,11 +1393,15 @@ impl X11WindowStatePtr {
         self.state.borrow_mut().redraw_requested = true;
     }
 
-    pub fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
+    pub fn refresh(&self, request_frame_options: RequestFrameOptions) {
         if !self.state.borrow().visibility.is_visible() {
             self.request_redraw();
             return;
         }
+        self.request_frame(request_frame_options);
+    }
+
+    pub(super) fn request_frame(&self, mut request_frame_options: RequestFrameOptions) {
         let callback = self.callbacks.borrow_mut().request_frame.take();
         if let Some(mut fun) = callback {
             // Expose events can present a frame before the refresh timer runs,

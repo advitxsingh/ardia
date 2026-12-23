@@ -92,20 +92,37 @@ impl WindowRef {
         self.window.state.borrow().handle
     }
 
-    fn visibility(&self) -> WindowVisibility {
-        presented_visibility(self.is_mapped, self.is_hidden_by_wm(), self.last_visibility)
+    fn frame_pace(&self) -> Option<FramePace> {
+        frame_pace(self.is_mapped, self.is_hidden_by_wm(), self.last_visibility)
     }
 }
 
-fn presented_visibility(
+const COVERED_FRAME_INTERVAL: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FramePace {
+    Display,
+    Covered,
+}
+
+fn frame_pace(
     is_mapped: bool,
     hidden_by_wm: bool,
     last_visibility: Visibility,
-) -> WindowVisibility {
-    if is_mapped && !hidden_by_wm && !matches!(last_visibility, Visibility::FULLY_OBSCURED) {
-        WindowVisibility::Visible
+) -> Option<FramePace> {
+    if !is_mapped || hidden_by_wm {
+        None
+    } else if last_visibility == Visibility::FULLY_OBSCURED {
+        Some(FramePace::Covered)
     } else {
-        WindowVisibility::Hidden
+        Some(FramePace::Display)
+    }
+}
+
+fn presented_visibility(pace: Option<FramePace>) -> WindowVisibility {
+    match pace {
+        Some(FramePace::Display) => WindowVisibility::Visible,
+        Some(FramePace::Covered) | None => WindowVisibility::Hidden,
     }
 }
 
@@ -117,12 +134,14 @@ impl Deref for WindowRef {
     }
 }
 
+#[derive(Clone, Copy)]
 enum RefreshState {
     Hidden {
         refresh_rate: Duration,
     },
     PeriodicRefresh {
         refresh_rate: Duration,
+        pace: FramePace,
         event_loop_token: RegistrationToken,
     },
 }
@@ -2368,35 +2387,26 @@ impl X11ClientState {
         let Some(window_ref) = self.windows.get_mut(&x_window) else {
             return;
         };
-        let is_visible = window_ref.visibility().is_visible();
-        match (is_visible, window_ref.refresh_state.take()) {
-            (false, refresh_state @ Some(RefreshState::Hidden { .. }))
-            | (false, refresh_state @ None)
-            | (true, refresh_state @ Some(RefreshState::PeriodicRefresh { .. })) => {
-                window_ref.refresh_state = refresh_state;
-            }
+        match (window_ref.frame_pace(), window_ref.refresh_state) {
+            (None, None | Some(RefreshState::Hidden { .. })) => {}
+            (Some(wanted), Some(RefreshState::PeriodicRefresh { pace, .. })) if wanted == pace => {}
             (
-                false,
+                _,
                 Some(RefreshState::PeriodicRefresh {
                     refresh_rate,
                     event_loop_token,
+                    ..
                 }),
             ) => {
                 window_ref.frame_demand.detach();
-                self.loop_handle.remove(event_loop_token);
                 window_ref.refresh_state = Some(RefreshState::Hidden { refresh_rate });
+                self.loop_handle.remove(event_loop_token);
+                self.update_refresh_loop(x_window);
             }
-            (true, Some(RefreshState::Hidden { refresh_rate })) => {
-                let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
-                let Some(window_ref) = self.windows.get_mut(&x_window) else {
-                    return;
-                };
-                window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
-                    refresh_rate,
-                    event_loop_token,
-                });
+            (Some(pace), Some(RefreshState::Hidden { refresh_rate })) => {
+                self.start_refresh_loop(x_window, refresh_rate, pace);
             }
-            (true, None) => {
+            (Some(pace), None) => {
                 let Some(screen_resources) = get_reply(
                     || "Failed to get screen resources",
                     self.xcb_connection
@@ -2472,25 +2482,39 @@ impl X11ClientState {
                     }
                 };
 
-                let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
-                let Some(window_ref) = self.windows.get_mut(&x_window) else {
-                    return;
-                };
-                window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
-                    refresh_rate,
-                    event_loop_token,
-                });
+                self.start_refresh_loop(x_window, refresh_rate, pace);
             }
         }
     }
 
-    #[must_use]
     fn start_refresh_loop(
-        &self,
+        &mut self,
         x_window: xproto::Window,
         refresh_rate: Duration,
+        pace: FramePace,
+    ) {
+        let (interval, spacing) = match pace {
+            FramePace::Display => (refresh_rate, Duration::ZERO),
+            FramePace::Covered => (COVERED_FRAME_INTERVAL, COVERED_FRAME_INTERVAL),
+        };
+        let event_loop_token = self.insert_refresh_loop(x_window, interval, spacing);
+        if let Some(window_ref) = self.windows.get_mut(&x_window) {
+            window_ref.refresh_state = Some(RefreshState::PeriodicRefresh {
+                refresh_rate,
+                pace,
+                event_loop_token,
+            });
+        }
+    }
+
+    #[must_use]
+    fn insert_refresh_loop(
+        &self,
+        x_window: xproto::Window,
+        interval: Duration,
+        spacing: Duration,
     ) -> RegistrationToken {
-        match self.start_demand_driven_refresh_loop(x_window, refresh_rate) {
+        match self.start_demand_driven_refresh_loop(x_window, interval, spacing) {
             Ok(token) => return token,
             Err(error) => log::error!("X11 frame timer: {error:#}"),
         }
@@ -2507,7 +2531,7 @@ impl X11ClientState {
                         if let Some(window) = state.windows.get_mut(&x_window) {
                             let window = window.window.clone();
                             drop(state);
-                            window.refresh(RequestFrameOptions {
+                            window.request_frame(RequestFrameOptions {
                                 require_presentation: false,
                                 force_render: false,
                                 signal_at: PlatformFrameSignal::capture(|| instant),
@@ -2522,7 +2546,7 @@ impl X11ClientState {
                     // Take into account that some frames have been skipped
                     let now = Instant::now();
                     while instant < now {
-                        instant += refresh_rate;
+                        instant += interval;
                     }
                     calloop::timer::TimeoutAction::ToInstant(instant)
                 }
@@ -2533,14 +2557,15 @@ impl X11ClientState {
     fn start_demand_driven_refresh_loop(
         &self,
         x_window: xproto::Window,
-        refresh_rate: Duration,
+        interval: Duration,
+        spacing: Duration,
     ) -> anyhow::Result<RegistrationToken> {
         let demand = self
             .windows
             .get(&x_window)
             .map(|window| window.frame_demand.clone())
             .context("starting a frame timer for an unknown X11 window")?;
-        let timer = super::frame_timer::FrameTimer::new(refresh_rate)?;
+        let timer = super::frame_timer::FrameTimer::new(interval, spacing)?;
         let this = self.this.clone();
         let token = self
             .loop_handle
@@ -2563,7 +2588,7 @@ impl X11ClientState {
                     };
                     if let Some(window) = &window {
                         window.frame_demand.begin_frame();
-                        window.refresh(RequestFrameOptions {
+                        window.request_frame(RequestFrameOptions {
                             require_presentation: false,
                             force_render: false,
                             signal_at: PlatformFrameSignal::capture(|| instant),
@@ -2730,7 +2755,7 @@ fn handle_visibility_changed(mut state: RefMut<'_, X11ClientState>, x_window: xp
     let Some(window_ref) = state.windows.get(&x_window) else {
         return;
     };
-    let visibility = window_ref.visibility();
+    let visibility = presented_visibility(window_ref.frame_pace());
     let window = window_ref.window.clone();
     drop(state);
     window.set_visibility(visibility);
@@ -3452,17 +3477,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_window_the_window_manager_minimized_without_unmapping_is_hidden() {
+    fn a_covered_window_is_hidden_but_keeps_a_slow_pace_unless_it_is_minimized() {
         use WindowVisibility::{Hidden, Visible};
+        let display = Some(FramePace::Display);
+        let covered = Some(FramePace::Covered);
         for (is_mapped, hidden_by_wm, last_visibility, expected) in [
-            (true, false, Visibility::UNOBSCURED, Visible),
-            (true, false, Visibility::PARTIALLY_OBSCURED, Visible),
-            (true, true, Visibility::UNOBSCURED, Hidden),
-            (true, false, Visibility::FULLY_OBSCURED, Hidden),
-            (false, false, Visibility::UNOBSCURED, Hidden),
+            (true, false, Visibility::UNOBSCURED, (display, Visible)),
+            (
+                true,
+                false,
+                Visibility::PARTIALLY_OBSCURED,
+                (display, Visible),
+            ),
+            (true, false, Visibility::FULLY_OBSCURED, (covered, Hidden)),
+            (true, true, Visibility::UNOBSCURED, (None, Hidden)),
+            (true, true, Visibility::FULLY_OBSCURED, (None, Hidden)),
+            (false, false, Visibility::UNOBSCURED, (None, Hidden)),
+            (false, false, Visibility::FULLY_OBSCURED, (None, Hidden)),
         ] {
+            let pace = frame_pace(is_mapped, hidden_by_wm, last_visibility);
             assert_eq!(
-                presented_visibility(is_mapped, hidden_by_wm, last_visibility),
+                (pace, presented_visibility(pace)),
                 expected,
                 "mapped: {is_mapped}, hidden: {hidden_by_wm}, last: {last_visibility:?}"
             );

@@ -3,18 +3,20 @@ use std::{
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone)]
 pub(crate) struct FrameTimer {
     fd: Rc<OwnedFd>,
     interval: Duration,
+    spacing: Duration,
+    fired_at: Rc<Cell<Option<Instant>>>,
     armed: Rc<Cell<bool>>,
 }
 
 impl FrameTimer {
-    pub(crate) fn new(interval: Duration) -> io::Result<Self> {
+    pub(crate) fn new(interval: Duration, spacing: Duration) -> io::Result<Self> {
         let raw = unsafe {
             libc::timerfd_create(
                 libc::CLOCK_MONOTONIC,
@@ -27,6 +29,8 @@ impl FrameTimer {
         let timer = Self {
             fd: Rc::new(unsafe { OwnedFd::from_raw_fd(raw) }),
             interval: interval.max(Duration::from_millis(1)),
+            spacing,
+            fired_at: Rc::default(),
             armed: Rc::new(Cell::new(false)),
         };
         timer.arm()?;
@@ -42,7 +46,8 @@ impl FrameTimer {
         if self.armed.get() {
             return Ok(());
         }
-        self.arm_after(Duration::from_nanos(1))
+        let since = self.fired_at.get().map_or(self.spacing, |at| at.elapsed());
+        self.arm_after(self.spacing.saturating_sub(since))
     }
 
     pub(crate) fn arm_after(&self, delay: Duration) -> io::Result<()> {
@@ -76,6 +81,7 @@ impl FrameTimer {
     }
 
     pub(crate) fn acknowledge(&self) {
+        self.fired_at.set(Some(Instant::now()));
         let mut expirations = 0u64;
         unsafe {
             libc::read(
@@ -164,8 +170,31 @@ mod tests {
     }
 
     #[test]
+    fn a_paced_timer_spaces_its_frames_and_rests_when_idle() {
+        for (interval, comes) in [
+            (Duration::from_secs(60), false),
+            (Duration::from_millis(5), true),
+        ] {
+            let timer = FrameTimer::new(interval, interval).unwrap();
+            let demand = FrameDemand::default();
+            demand.attach(timer.clone());
+            assert!(pending(&timer), "the first frame comes at once");
+            timer.acknowledge();
+
+            demand.begin_frame();
+            demand.settle();
+            assert!(!timer.is_armed());
+            assert!(!pending(&timer));
+
+            demand.request();
+            assert!(timer.is_armed());
+            assert_eq!(pending(&timer), comes);
+        }
+    }
+
+    #[test]
     fn a_delayed_request_isnt_hurried_by_later_ones() {
-        let timer = FrameTimer::new(Duration::from_millis(1)).unwrap();
+        let timer = FrameTimer::new(Duration::from_millis(1), Duration::ZERO).unwrap();
         let demand = FrameDemand::default();
         demand.attach(timer.clone());
         assert!(pending(&timer));
@@ -184,7 +213,7 @@ mod tests {
 
     #[test]
     fn an_idle_frame_disarms_the_timer_until_demand_returns() {
-        let timer = FrameTimer::new(Duration::from_millis(1)).unwrap();
+        let timer = FrameTimer::new(Duration::from_millis(1), Duration::ZERO).unwrap();
         let demand = FrameDemand::default();
         demand.attach(timer.clone());
         assert!(pending(&timer));
