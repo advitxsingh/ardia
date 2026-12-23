@@ -50,7 +50,7 @@ public final class WebTab: NSObject {
   private var navigationCounter: UInt64 = 0
   private var pendingTransition: CoreTransition?
   private var isProvisional = false
-  private var lastCommittedURL: URL?
+  private(set) var lastCommittedURL: URL?
   private var restoring: Task<Void, Never>?
   private var blockerWait: Task<Void, Never>?
   private var progressGate = ProgressGate()
@@ -675,7 +675,7 @@ public final class WebTab: NSObject {
       state.url = url
       session?.pageMoved(self)
     }
-    if navigationCounter > 0, !isProvisional, url != lastCommittedURL {
+    if navigationCounter > 0, url != lastCommittedURL, webView?.backForwardList.currentItem?.url == url {
       navigationCounter &+= 1
       lastCommittedURL = url
       session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
