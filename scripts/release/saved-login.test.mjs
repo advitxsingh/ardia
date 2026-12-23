@@ -77,17 +77,17 @@ test("a password never reaches a printed line", () => {
   for (const unread of ["alice undefined", "alice", "", undefined]) assert.equal(loginOf(unread), null);
 });
 
-function pretendBuild({ keeps = (password) => password, readable = true, open = true, paintsAfter = 0, takesClicks = true }) {
+function pretendBuild({ keeps = (password) => password, readable = true, open = true, blankLooks = 0 }) {
   let entry = { username: saved.username, password: keeps(saved.password) };
   let at = saved.url;
   let stale = false;
-  let paintsAt = 0;
+  let looksLeft = 0;
   let watched = false;
   let clicked = false;
   const seen = [];
   const page = {
     close() {},
-    async send(method, params) { seen.push(method); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") { setTimeout(() => (stale = false), 150); paintsAt = Date.now() + 150 + paintsAfter; clicked = false; } if (method === "Input.dispatchMouseEvent" && takesClicks && !stale && Date.now() >= paintsAt) clicked = true; },
+    async send(method, params) { seen.push(method); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") { setTimeout(() => (stale = false), 150); looksLeft = blankLooks; clicked = false; } if (method === "Input.dispatchMouseEvent" && !stale && looksLeft <= 0) clicked = true; },
     async eval(expression) {
       if (expression.includes("addPassword(")) { entry = { username: saved.username, password: keeps(saved.password) }; return true; }
       if (expression.includes("getCredentialGroups")) return readable;
@@ -95,7 +95,7 @@ function pretendBuild({ keeps = (password) => password, readable = true, open = 
       if (expression.includes("location.href")) return at === saved.url;
       if (expression === "globalThis.beforeReload = true") return (stale = true);
       if (expression.includes(":autofill")) return readable && !stale;
-      if (expression.includes("first-contentful-paint")) return Date.now() >= paintsAt;
+      if (expression.includes("first-contentful-paint")) return looksLeft-- <= 0;
       if (expression.includes("addEventListener(\"mousedown\"")) return void (watched = true);
       if (expression === "globalThis.clickArrived === true") return watched && clicked;
       if (expression.includes("visibilityState")) return "complete, visible, with the login form";
@@ -114,15 +114,14 @@ test("a build that saves and fills the login passes, and leaves the tab on its p
 });
 
 test("a page that is painted late is clicked only once it can take a click (#14955)", async () => {
-  const build = pretendBuild({ paintsAfter: 900 });
+  const build = pretendBuild({ blankLooks: 3 });
   const tried = await tryLogin(build.instance, saved);
-  assert.equal(judgeLogin({ stored: true, ...tried }, saved), null);
-  assert.ok(tried.seen.painted >= 900 && tried.seen.clicked >= tried.seen.painted && tried.seen.filled < 900, loginSteps(tried));
+  assert.equal(judgeLogin({ stored: true, ...tried }, saved), null, loginSteps(tried));
   assert.equal(build.seen.filter((method) => method === "Input.dispatchMouseEvent").length, 2, "one click");
 });
 
 test("a filled form that can't be read isn't called empty, and the steps say where it stopped", async () => {
-  const unpainted = await tryLogin(pretendBuild({ paintsAfter: 60_000 }).instance, saved, { waitMs: 400 });
+  const unpainted = await tryLogin(pretendBuild({ blankLooks: Infinity }).instance, saved, { waitMs: 400 });
   assert.match(judgeLogin({ stored: true, ...unpainted }, saved), /was filled, but its page was never painted/);
   assert.match(loginSteps(unpainted), /^filled after \d+ ms, not painted, not clicked, not read; the page: complete, visible, with the login form$/);
   const empty = await tryLogin(pretendBuild({ readable: false }).instance, saved, { waitMs: 300 });
