@@ -1457,9 +1457,13 @@ if (ARGS.includes("--expired")) {
   test("the iPhone's Talk to Me notices are for the PhononCore release every iPhone package pins", () => {
     const { revision, version } = JSON.parse(readFileSync(REPO + "apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json", "utf8"));
     const resolved = git(["ls-files", "-z", "--", "apps/iphone/**/Package.resolved"]).toString().split("\0").filter(Boolean);
-    const pins = resolved.flatMap((path) => JSON.parse(readFileSync(REPO + path, "utf8")).pins.filter(({ identity }) => identity === "xn-ptts").map(({ state }) => `${path}: ${state.version} ${state.revision}`));
-    assert.ok(pins.some((pin) => pin.startsWith("apps/iphone/ArdiaUI/Package.resolved: ")));
-    assert.deepEqual(pins.filter((pin) => !pin.endsWith(`: ${version} ${revision}`)), [], `The notices are for ${version} ${revision}: run scripts/phonon/phonon-notices-ios`);
+    const pins = resolved.map((path) => {
+      const state = JSON.parse(readFileSync(REPO + path, "utf8")).pins.find(({ identity }) => identity === "xn-ptts")?.state;
+      return `${path}: ${state?.version} ${state?.revision}`;
+    });
+    const exact = /xn-ptts\.git", exact: "([^"]+)"/.exec(readFileSync(REPO + "apps/iphone/ArdiaUI/Package.swift", "utf8"))?.[1];
+    assert.ok(resolved.includes("apps/iphone/ArdiaUI/Package.resolved"));
+    assert.deepEqual([`apps/iphone/ArdiaUI/Package.swift: ${exact} ${revision}`, ...pins].filter((pin) => !pin.endsWith(`: ${version} ${revision}`)), [], `The notices are for ${version} ${revision}: run scripts/phonon/phonon-notices-ios`);
   });
   test("conventions hold, except what the baseline lists", (t) => {
     const baseline = JSON.parse(readFileSync(REPO + BASELINE_PATH, "utf8"));
