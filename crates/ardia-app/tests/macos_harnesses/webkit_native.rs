@@ -106,6 +106,12 @@ mod macos {
             *server.pending.lock().expect("pending request") = Some(stream);
             return;
         }
+        if path == "/to-pending" {
+            let _ = stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /pending\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
         if let Ok(mut seen) = server.requests.lock() {
             seen.insert(path.clone());
         }
@@ -897,6 +903,102 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 let _: () = msg_send![view, removeFromSuperview];
             }
             let _: () = msg_send![&*window, close];
+        }
+    }
+
+    fn an_early_stop_ends_only_the_load_it_was_pressed_for(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-early-stop");
+        let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let ready = opened && window.is_some() && wait(20, || settled_on("/strict"));
+        let cross_site = format!("http://localhost:{}/pending", server.port);
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        for (load, url, presses) in [
+            ("a load from another site", cross_site.clone(), 1),
+            ("a load from another site, pressed twice", cross_site.clone(), 2),
+            ("a load from the same site", format!("{base}/pending"), 1),
+            ("a redirected load", format!("{base}/to-pending"), 1),
+        ] {
+            page::load(&tab, &url);
+            for _ in 0..presses {
+                page::stop(&tab);
+            }
+            let ended = wait(5, || settled_on("/strict"));
+            if !ended {
+                eprintln!("after an early Stop: {}", load_state(&tab));
+            }
+            run.check(
+                &format!("Stop before the start ends {load}"),
+                ready && ended,
+            );
+            forget_request();
+        }
+        let commits_after_early_stop = |path: &str, next: &dyn Fn()| {
+            page::load(&tab, &cross_site);
+            page::stop(&tab);
+            let before = page::document_count(&tab);
+            next();
+            let committed = wait(10, || {
+                page::document_count(&tab) > before && settled_on(path)
+            });
+            if !committed {
+                eprintln!("after an early Stop and a new load: {}", load_state(&tab));
+            }
+            forget_request();
+            ready && committed
+        };
+        run.check(
+            "an address opened right after an early Stop loads",
+            commits_after_early_stop("/theme", &|| page::load(&tab, &format!("{base}/theme"))),
+        );
+        run.check(
+            "Reload right after an early Stop reloads",
+            commits_after_early_stop("/theme", &|| page::reload(&tab, false)),
+        );
+        run.check(
+            "Back right after an early Stop goes back",
+            commits_after_early_stop("/strict", &|| page::go_back(&tab)),
+        );
+        page::load(&tab, &format!("{base}/theme"));
+        let visited = wait(10, || settled_on("/theme"));
+        page::close(&tab);
+        page::flush_history();
+        let reopened = page::open(spec(&tab, format!("{base}/theme"), &seen)).is_some();
+        let restored = page::web_of(&tab).is_some_and(|web| unsafe { web.canGoBack() });
+        let loading = services::page_loading(&tab);
+        page::stop(&tab);
+        run.check(
+            "Stop before the start ends a restored tab's load",
+            visited
+                && reopened
+                && restored
+                && loading
+                && wait(5, || !services::page_loading(&tab)),
+        );
+        page::close(&tab);
+
+        let fresh = TabId::new("native-early-stop-new");
+        let opened = page::open(spec(&fresh, cross_site.clone(), &seen)).is_some();
+        let loading = services::page_loading(&fresh);
+        page::stop(&fresh);
+        page::go_back(&fresh);
+        run.check(
+            "Back with no page to go to leaves the early Stop to the new tab's first load",
+            opened && loading && wait(5, || !services::page_loading(&fresh)),
+        );
+        page::close(&fresh);
+        forget_request();
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
         }
     }
 
@@ -2743,6 +2845,7 @@ true"#,
         }
 
         theme_removals_resample_the_page(&mut run, &base);
+        an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
         webkit_switch_frame_follows_native_visibility(&mut run, &base);
         worker_opener_follows_native_visibility(&mut run, &base);
