@@ -14,7 +14,7 @@ pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(1);
 pub(crate) const LONGEST_RETRY: Duration = Duration::from_secs(30);
 pub(crate) const REFUSALS_BEFORE_QUIT: u32 = 3;
 
-fn retry_after(refusals: u32) -> Duration {
+pub fn retry_after(refusals: u32) -> Duration {
     RETRY_AFTER
         .saturating_mul(1 << refusals.saturating_sub(1).min(5))
         .min(LONGEST_RETRY)
@@ -285,6 +285,14 @@ impl Writer {
         self.flush_owed(Instant::now() + timeout, &|owed| owed == path, None)
     }
 
+    pub(crate) fn flush_folder(&self, folder: &Path, timeout: Duration) -> bool {
+        self.flush_owed(
+            Instant::now() + timeout,
+            &|owed| owed.starts_with(folder),
+            None,
+        )
+    }
+
     pub(crate) fn try_now(&self) {
         for entry in lock(&self.inner).entries.values_mut() {
             entry.retry_at = None;
@@ -421,6 +429,10 @@ pub fn end_folder_by(folder: &Path, deadline: Instant) -> Ended {
 
 pub fn flush(timeout: Duration) -> bool {
     global().flush(timeout)
+}
+
+pub fn flush_folder(folder: &Path, timeout: Duration) -> bool {
+    global().flush_folder(folder, timeout)
 }
 
 pub fn flush_path(path: &Path, timeout: Duration) -> bool {

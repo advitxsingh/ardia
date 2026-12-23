@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 pub const SAVE_DELAY: Duration = Duration::from_millis(800);
 pub const COSMETIC_SAVE_DELAY: Duration = Duration::from_secs(10);
+pub const EDITS_BEFORE_WAITING: usize = 3;
 
 pub use ardia_sync_merge::now_ms;
 
@@ -496,6 +497,30 @@ impl BrowserStore {
         Ok(())
     }
 
+    pub fn edit<T>(
+        &self,
+        mut change: impl FnMut(&BrowserState) -> Option<(BrowserState, T)>,
+    ) -> Option<T> {
+        for attempt in 0..=EDITS_BEFORE_WAITING {
+            let stamp = self.stamp_now();
+            let holding = (attempt == EDITS_BEFORE_WAITING).then(|| self.shared.committing.lock());
+            let base = self.snapshot();
+            let (next, made) = change(&base)?;
+            let commit = holding.unwrap_or_else(|| self.shared.committing.lock());
+            if !self.admits() {
+                return None;
+            }
+            if !Arc::ptr_eq(&self.snapshot(), &base) {
+                continue;
+            }
+            self.install(&base, next, stamp);
+            drop(commit);
+            self.deliver();
+            return Some(made);
+        }
+        None
+    }
+
     pub fn replace(&self, state: BrowserState) {
         let stamp = self.stamp_now();
         {
@@ -868,9 +893,11 @@ struct SaveOutcome {
     downloads_written: Option<usize>,
     pin_backup: PinBackupOutcome,
     pin_backup_failed: bool,
-    session_written: bool,
+    session_saved: Option<SessionSaved>,
 }
 
+#[cfg(test)]
+mod crash_tests;
 mod download_progress;
 mod flush;
 mod noted_deletion;
@@ -880,7 +907,7 @@ mod save;
 mod session_saves;
 use published::{Publication, Published};
 use retries::Retries;
-use save::save_dirty;
+use save::{SessionSaved, save_dirty};
 
 fn persist_loop(shared: &Shared, files: SessionFiles, pin_guard: PinGuard) {
     let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -958,7 +985,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 downloads_written: None,
                 pin_backup: PinBackupOutcome::None,
                 pin_backup_failed: false,
-                session_written: false,
+                session_saved: None,
             });
             *shared.last_error.lock() = outcome.error.clone();
             (outcome, progress)
@@ -969,7 +996,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
                 downloads_written: None,
                 pin_backup: PinBackupOutcome::None,
                 pin_backup_failed: false,
-                session_written: false,
+                session_saved: None,
             };
             (outcome, 0)
         };
@@ -999,7 +1026,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         if dirty.any() {
             queue.saves += 1;
         }
-        if outcome.session_written {
+        if outcome.session_saved == Some(SessionSaved::Written) {
             queue.session_writes += 1;
         }
         queue.flush_done = queue.flush_done.max(ticket);
@@ -1015,7 +1042,7 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
-        shared.tell_session_waiters(!outcome.failed.session);
+        shared.tell_session_waiters(!dirty.session || outcome.session_saved.is_some());
         shared.saved.notify_all();
         if finished {
             return;
@@ -1050,7 +1077,7 @@ mod fence_tests {
         }
     }
 
-    fn pause_next_daily_backup_in(dir: &Path) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    pub(super) fn pause_next_daily_backup_in(dir: &Path) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let key = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let (reached_tx, reached_rx) = mpsc::channel();
         let (resume_tx, resume_rx) = mpsc::channel();
