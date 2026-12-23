@@ -1429,8 +1429,8 @@ if (ARGS.includes("--expired")) {
     const [first] = nodes;
     assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
-  test("the phone apps copy and share a page's address only through the link cleaner (#13385)", () => {
-    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bUIAction\(title: String\(localized: "Share"\)/;
+  test("the phone apps copy, share and drag a page's address only through the link cleaner (#13385, #15221)", () => {
+    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\(|\bUIAction\(title: String\(localized: "Share"\)/;
     const roots = ["apps/iphone/App", "apps/iphone/Extensions", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources", "apps/android/app/src/main"];
     const paths = git(["ls-files", "-z", "--", ...roots]).toString().split("\0").filter((path) => /\.(?:swift|kt)$/.test(path));
     assert.ok(paths.length > 300);
@@ -1444,14 +1444,21 @@ if (ARGS.includes("--expired")) {
       "AppUpdates.kt .setPrimaryClip(",
       "BrowseForMeScreen.kt copyText(context,",
       "BrowseForMeScreen.kt shareText(context,",
+      "DeckCardInteractions.swift NSItemProvider(object: cleaned",
       "DeckCardInteractions.swift UIActivityViewController(",
       'DeckCardMenu.swift UIAction(title: String(localized: "Share") cleaned',
+      "DeckGridTile.swift registerObject(",
+      "DeckGridTile.swift registerObject( cleaned",
       "DeckRoot.swift actions.cleanLink = cleaned",
+      "DownloadsList.swift .draggableLink(",
       "DownloadsList.swift ShareLink(",
+      "DraggableLink.swift draggable( cleaned",
       "DuoBrowsing.swift TextShare.present(",
       "LinkPasteboard.swift .setItems(",
       "LinkPasteboard.swift asteboard.url =",
+      "LinkRow.swift .draggableLink( cleaned",
       "LinkRow.swift ShareLink( cleaned",
+      "LinkRow.swift draggable( cleaned",
       "LiveServices.swift UIActivityViewController(",
       "LiveServices.swift share(text: S",
       "LiveServices.swift share(text: S",
@@ -1460,8 +1467,11 @@ if (ARGS.includes("--expired")) {
       "PageMenu.kt putExtra(Intent.EXTRA_TEXT, cleaned",
       "PageMenuRoot.swift ShareActivityView( cleaned",
       "PageOverlayLayers.swift TextShare.present(",
+      "PeekLayer.kt draggable(",
       "ResearchView.swift asteboard.general.string =",
+      "SearchPinsRow.swift .draggableLink( cleaned",
       "SearchStage.swift asteboard.general.string =",
+      "SearchStage.swift cleanLink: { cleaned",
       "SettingsPanes.kt putExtra(Intent.EXTRA_TEXT,",
       "ShareActivityView.swift UIActivityViewController(",
       "SummaryCard.kt .setPrimaryClip(",
@@ -1482,7 +1492,7 @@ if (ARGS.includes("--expired")) {
     const again = sinksIn("LinkPasteboard.swift", "      pasteboard.url = rawURL");
     assert.deepEqual(unlisted([...allowed, ...again]), again, "a second write of a listed kind needs its own line");
     assert.deepEqual(unlisted(allowed.slice(1)), []);
-    assert.deepEqual(unlisted(found), [], "Copy and share page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
+    assert.deepEqual(unlisted(found), [], "Copy, share and drag page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
   });
   test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
