@@ -65,7 +65,7 @@ For each fix:
    - The bump PR closes the release issue when it merges. The command reopens it for the site downloads PR to close.
    - Speed gate (`nightly-gate.sh`, about 15 min, once the DMG exists): keep mini logged in at its screen and quiet, with
      no builds and nothing copied to it. The command checks it from the first step. It times CI's signed candidate
-     against the previous published nightly, two interleaved rounds of five rows (`scripts/benchmarks/perf/README.md` ›
+     against the previous published nightly, two interleaved rounds of seven rows (`scripts/benchmarks/perf/README.md` ›
      The quick nightly gate). On a FAIL don't publish: report the failing rows with both medians and the per-round
      deltas, and find the cause like any regression. Publish over a FAIL only when the owner says so in the thread
      ("publish over the gate"), by hand ("Promoting a dry run" in step 5), and say in the report which rows failed.
@@ -271,7 +271,7 @@ It compares the release with the newest published build of its own channel (the 
   stable the feed still offers, each stable's Info.plist read with range requests (`shipped-engine.py --app-kind`) so
   only that one is downloaded (two profiles of tabs, a pin, cookies, localStorage, passwords;
   the GPUI app, started without `ARDIA_DATA_DIR`, keeps a backup, restores and reads them, then the React Native build
-  reads every item back) and `signed-carryover.sh` on the real keychain (CI only); a stable also has that React Native
+  reads every item back) and `signed-carryover.sh` on the real keychain (CI only; from the previous GPUI build it only reports for now); a stable also has that React Native
   stable's Sparkle update a copy of it, since its users can skip a release. Once the build it replaces and the newest
   stable are both the GPUI app, `carryover.sh --gpui-update` too (the previous GPUI build saves cookies and localStorage
   in a two-tab session, this one restores it, reads them and adds its own, the previous one restores it and reads them
@@ -586,6 +586,10 @@ download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's li
 For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset.
 Commit the updated Nix pin with the site metadata and README. If GitHub hasn't published the digest yet, rerun
 the command once it has.
+
+Every site deploy from CI also runs `site-version.mjs --published`, which moves the Windows, Linux and Android downloads
+to their newest published releases. The committed versions are what it falls back to when GitHub can't be reached, so
+run it and commit `release.json` with the next site change.
 
 The Intel DMG lands when the Release workflow's `intel-publish` job finishes. Run this once that job
 is done, or run it again then, or the Intel download stays on the previous version. If a release changes a

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
@@ -2309,6 +2309,22 @@ test("Mac launch and smoke checkouts contain their harnesses without build or pa
     assert.match(jobs[id].steps[0].run, /git config --global checkout.workers 0/);
     const required = id === "intel-launch" ? launch : smoke;
     assert.deepEqual(selected(id, [...required, "scripts/build-gpui-macos.sh", "crates/ardia-app/src/main.rs", "scripts/dmg/background.tiff"]), required);
+  }
+});
+
+test("a release job restores the keychain settings whenever it saved them, and only then", () => {
+  const { jobs } = YAML.parse(workflow("release.yml"));
+  const at = (steps, call) => steps.findIndex((step) => step.run?.includes(call));
+  const saving = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "save_keychains ") >= 0);
+  const restoring = Object.keys(jobs).filter((id) => at(jobs[id].steps ?? [], "restore_keychains ") >= 0);
+  assert.deepEqual(saving, ["gpui-smoke", "gpui-update-smoke"]);
+  assert.deepEqual(restoring, saving);
+  for (const id of saving) {
+    const { steps } = jobs[id];
+    const [save, restore] = [at(steps, "save_keychains "), at(steps, "restore_keychains ")];
+    assert.ok(save < restore, id);
+    assert.equal(steps[save].id, "save-keychains");
+    assert.equal(steps[restore].if, "${{ always() && steps.save-keychains.outcome == 'success' }}");
   }
 });
 
@@ -5708,6 +5724,53 @@ test("rust.yml parallelizes checkouts, overlaps fmt with clippy, and narrows cor
 });
 
 
+test("a restored PDD Kit cache starts without a reinstall and a partial one reinstalls", (t) => {
+  const { steps } = YAML.parse(workflow("verus.yml")).jobs["trust-gate"];
+  const install = steps.find((s) => s.name === "Install PDD Kit and its pinned Verus");
+  const cached = steps.find((s) => s.id === "pdd-cache").with.path.trim().split("\n");
+  const dir = mkdtempSync(join(tmpdir(), "verus-pdd-cache-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const home = join(dir, "home");
+  const saved = join(dir, "saved");
+  const downloads = join(dir, "downloads");
+  const installer = join(dir, "install.sh");
+  writeFileSync(installer, [
+    'mkdir -p "$HOME/.local/bin" "$HOME/.pdd-kit/app/bin"',
+    `printf '#!/bin/sh\\nexec sh "%s" "$@"\\n' "$HOME/.pdd-kit/app/bin/pdd-kit.mjs" >"$HOME/.local/bin/pdd-kit"`,
+    'chmod +x "$HOME/.local/bin/pdd-kit"',
+    `cat >"$HOME/.pdd-kit/app/bin/pdd-kit.mjs" <<'APP'`,
+    'case "$*" in',
+    '  --version) echo test ;;',
+    '  "tool verus ready") [ -f "$HOME/.pdd-kit/tools/verus" ] ;;',
+    '  "tool verus install") echo verus >>"$DOWNLOADS"; mkdir -p "$HOME/.pdd-kit/tools" && touch "$HOME/.pdd-kit/tools/verus" ;;',
+    '  *) exit 64 ;;',
+    'esac',
+    'APP',
+    '',
+  ].join("\n"));
+  const stubs = 'rustup() { echo rust-src; }\ncurl() { echo "$*" >>"$DOWNLOADS"; cat "$INSTALLER"; }\n';
+  const start = (paths) => {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(downloads, { force: true });
+    mkdirSync(home);
+    for (const path of paths) {
+      const from = path.replace("~", saved);
+      if (existsSync(from)) cpSync(from, path.replace("~", home), { recursive: true });
+    }
+    const run = spawnSync("bash", ["--norc", "-ec", stubs + install.run], {
+      cwd: dir, encoding: "utf8",
+      env: { ...process.env, HOME: home, RUNNER_TEMP: dir, DOWNLOADS: downloads, INSTALLER: installer, PDD_KIT_VERSION: "test", VERUS_RUST_TOOLCHAIN: "test" },
+    });
+    assert.equal(run.status, 0, `${paths.join(", ")}: ${run.stdout}${run.stderr}`);
+    assert.ok(existsSync(join(home, ".pdd-kit/tools/verus")), `${paths.join(", ")} leaves Verus installed`);
+    return existsSync(downloads);
+  };
+  assert.equal(start([]), true, "an empty cache installs PDD Kit");
+  renameSync(home, saved);
+  assert.equal(start(cached), false, `the cached paths hold everything the pdd-kit launcher runs: ${cached.join(", ")}`);
+  for (const missing of cached) start(cached.filter((path) => path !== missing));
+});
+
 test("Verus and Kani use parallel checkouts and Verus caches tools with blobless sparse checkout", (t) => {
   const kani = YAML.parse(workflow("kani.yml"));
   assert.match(kani.jobs.plan.steps[0].run ?? "", /checkout\.workers 0/);
@@ -5759,6 +5822,7 @@ test("Verus and Kani use parallel checkouts and Verus caches tools with blobless
     assert.ok(restore?.uses?.startsWith("actions/cache/restore@"), `verus restores ${id}`);
     const save = steps.find((s) => s.uses?.startsWith("actions/cache/save@") && s.with?.key === restore.with.key);
     assert.ok(save, `verus saves ${id}`);
+    assert.equal(save.with.path, restore.with.path, `verus saves and restores the same ${id} paths`);
     assert.match(save.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/);
   }
   const install = steps.find((s) => s.name === "Install PDD Kit and its pinned Verus");
@@ -5807,4 +5871,26 @@ test("a job that checks out only listed files gets every module its scripts impo
 test("a change to any workflow runs the GPUI planner tests", () => {
   const result = spawnSync("python3", ["-IB", join(REPO, "scripts/ci/gpui-plan.test.py")], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
+});
+
+test("every release workflow gates every entry job to .github/OWNER.td", () => {
+  const owners = repoFile(".github/OWNER.td")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  assert.ok(owners.length > 0, ".github/OWNER.td must list at least one owner");
+  for (const name of ["release.yml", "ios-release.yml", "android-release.yml", "mobile-release.yml"]) {
+    const doc = YAML.parse(workflow(name), { merge: true });
+    const jobs = Object.entries(doc.jobs ?? {});
+    assert.ok(jobs.length > 0, `${name} has no jobs`);
+    for (const [jobId, job] of jobs) {
+      if (job.needs) continue;
+      const cond = String(job.if ?? "");
+      for (const field of ["github.actor", "github.triggering_actor"]) {
+        const match = new RegExp(`contains\\(fromJSON\\('(\\[[^']*\\])'\\),\\s*${field.replace(".", "\\.")}\\)`).exec(cond);
+        assert.ok(match, `${name} entry job ${jobId} must gate ${field} to .github/OWNER.td`);
+        assert.deepEqual(JSON.parse(match[1]).sort(), [...owners].sort(), `${name} ${jobId} ${field} list must match .github/OWNER.td`);
+      }
+    }
+  }
 });
