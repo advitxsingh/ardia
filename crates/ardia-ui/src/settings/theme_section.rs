@@ -187,7 +187,7 @@ pub(super) fn fill_or_marker(fill: RgbaColor, edge: RgbaColor, window: RgbaColor
     }
 }
 
-pub(crate) fn preview_ink(shown: &ShownLook) -> Hsla {
+fn preview_ink(shown: &ShownLook) -> Hsla {
     let rows = shown.look.look.opaque_tint(shown.dark);
     let own = ink_on(&rows, shown.dark);
     let other = if own == RgbaColor::WHITE {
@@ -204,31 +204,34 @@ pub(crate) fn preview_ink(shown: &ShownLook) -> Hsla {
     })
 }
 
+pub(crate) fn preview_look(shown: &ShownLook, top: bool) -> super::mini_window::Look {
+    let ink = preview_ink(shown);
+    let page = preview_page_fill(shown.dark);
+    super::mini_window::Look {
+        window: page.opacity(0.),
+        bar: ink.opacity(opacity::MARKER),
+        page,
+        field: Some(if top {
+            bridge::neutral_ink(shown.dark).opacity(opacity::MARKER)
+        } else {
+            page.opacity(opacity::CAPTION_GLYPH)
+        }),
+        accent: Some(ink.opacity(opacity::MUTED)),
+        ..Default::default()
+    }
+}
+
 fn preview(shown: &ShownLook, top: bool, right: bool) -> AnyElement {
-    use super::mini_window::{Field, Layout, Look, MEDIUM, MiniWindow, TAB_ROWS};
+    use super::mini_window::{Field, Layout, MEDIUM, MiniWindow, TAB_ROWS};
     use crate::primitives::icons::icon;
     let theme = &shown.look;
     let dark = shown.dark;
-    let ink = preview_ink(shown);
-    let page = preview_page_fill(dark);
     let backdrop = backdrop_image(theme, dark);
     let grain = theme.look.grain_alpha() as f32;
     let radius = px(radius::CONTROL);
     let mini = MiniWindow::new(
         if top { Layout::Top } else { Layout::Side },
-        Look {
-            window: page.opacity(0.),
-            bar: ink.opacity(opacity::MARKER),
-            page,
-            field: if top {
-                None
-            } else {
-                Some(page.opacity(opacity::CAPTION_GLYPH))
-            },
-            accent: Some(ink.opacity(opacity::MUTED)),
-            edge: None,
-            closed: None,
-        },
+        preview_look(shown, top),
         MEDIUM,
     )
     .right(right)
@@ -282,7 +285,7 @@ fn preview(shown: &ShownLook, top: bool, right: bool) -> AnyElement {
                 .inset_0()
                 .rounded(radius)
                 .border(px(0.5))
-                .border_color(ink.opacity(opacity::TINT_WASH)),
+                .border_color(preview_ink(shown).opacity(opacity::TINT_WASH)),
         )
         .into_any_element()
 }

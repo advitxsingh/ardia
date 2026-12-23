@@ -330,7 +330,7 @@ impl MiniWindow {
                         .w(px(g.nav.0))
                         .h(px(g.nav.1))
                         .rounded(px(g.nav.1 / 2.))
-                        .bg(look.bar),
+                        .bg(look.field.unwrap_or(look.bar)),
                 )
                 .child(self.field_box(g.toolbar_field).flex_1())
         });

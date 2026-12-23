@@ -1601,7 +1601,7 @@ fn theme_cards_stay_visible_on_every_window_tint() {
     use crate::primitives::theme_bridge::hsla;
     use crate::primitives::tokens::opacity;
     use crate::settings::mini_window::{mode_look, style_tile};
-    use crate::settings::theme_section::preview_ink;
+    use crate::settings::theme_section::preview_look;
     use crate::theme_editor::preset_starting_theme;
     use ardia_theme::profile_theme::ink_on;
     use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
@@ -1659,6 +1659,7 @@ fn theme_cards_stay_visible_on_every_window_tint() {
                 let shown = profile.shown(dark, LookSource::Own);
                 let rows = shown.look.look.opaque_tint(shown.dark);
                 let preview_bar = ink_on(&rows, shown.dark).with_alpha(opacity::MARKER);
+                let preview = preview_look(&shown, true);
                 let clear = RgbaColor::TRANSPARENT;
                 for (part, drawn, own, edge, rows) in [
                     (
@@ -1675,12 +1676,13 @@ fn theme_cards_stay_visible_on_every_window_tint() {
                         inks.popover_border,
                         [window; 2],
                     ),
+                    ("preview bar", preview.bar, preview_bar, clear, rows),
                     (
-                        "preview bar",
-                        preview_ink(&shown).opacity(opacity::MARKER),
+                        "preview toolbar",
+                        preview.field.unwrap_or(preview.bar),
                         preview_bar,
                         clear,
-                        rows,
+                        [hsla_to_rgba(preview.page); 2],
                     ),
                 ] {
                     let case = format!("{source} {mode} {name}: {part}");
