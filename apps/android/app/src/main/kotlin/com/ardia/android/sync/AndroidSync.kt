@@ -140,6 +140,7 @@ class AndroidSync(
     private var cycleAgain = false
     private var lastCycleSucceeded = false
     private var starting: Job? = null
+    private var startsHeld = false
     private var retiring: Job? = null
     private var foregroundTimer: Job? = null
     private var events: Job? = null
@@ -154,7 +155,7 @@ class AndroidSync(
 
     suspend fun start() {
         starting?.let { return it.join() }
-        if (session != null || stateFlow.value.connecting) return
+        if (session != null || startsHeld || stateFlow.value.stopping) return
         var launched: Job? = null
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
@@ -315,7 +316,16 @@ class AndroidSync(
     }
 
     private suspend fun connect(location: SyncLocation): Boolean {
-        starting?.join()
+        startsHeld = true
+        try {
+            starting?.join()
+            return connectOnceStarted(location)
+        } finally {
+            startsHeld = false
+        }
+    }
+
+    private suspend fun connectOnceStarted(location: SyncLocation): Boolean {
         val pairing = stateFlow.value.pairing
         val current = session
         if (pairing != null) {
@@ -370,6 +380,7 @@ class AndroidSync(
     }
 
     suspend fun cycleNow(deadlineMs: UInt? = null): Boolean {
+        if (stateFlow.value.stopping) return false
         if (session == null) {
             if (!pairingUnread && stateFlow.value.health != SyncHealth.Offline) return false
             lastCycleSucceeded = false
@@ -399,6 +410,7 @@ class AndroidSync(
         try {
             foregroundTimer?.cancel()
             cancelCycle()
+            starting?.join()
             cycleJob?.join()
             disconnectLogins()
             val current = session
@@ -440,6 +452,7 @@ class AndroidSync(
         pairingUnread = read == SyncPairingRead.Unavailable
         if (pairingUnread) {
             Log.w(TAG, "sync.pairing.read")
+            SyncJobs.update(app, wanted = true, flush = false)
             return
         }
         val loaded = read.pairing
