@@ -69,6 +69,8 @@ mod macos {
     }
 
     static PAGE_MOVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static ONE_TIME_USES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    static ISOLATED_LOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static HELD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
     struct Server {
@@ -123,6 +125,30 @@ mod macos {
                 "Cache-Control: no-store\r\n",
                 b"<title>moves</title>".to_vec(),
             ),
+            "/signed-in" if ONE_TIME_USES.load(std::sync::atomic::Ordering::SeqCst) == 0 => {
+                ("302 Found", "text/plain", "Location: /once?code=1\r\n", Vec::new())
+            }
+            "/once?code=1" => {
+                if ONE_TIME_USES.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    ("302 Found", "text/plain", "Location: /signed-in\r\n", Vec::new())
+                } else {
+                    ("410 Gone", "text/html", "", b"<title>code used</title>".to_vec())
+                }
+            }
+            "/signed-in" => ("200 OK", "text/html", "", b"<title>signed-in</title>".to_vec()),
+            "/isolates" if PAGE_MOVED.load(std::sync::atomic::Ordering::SeqCst) => {
+                ("302 Found", "text/plain", "Location: /isolated\r\n", Vec::new())
+            }
+            "/isolates" => ("200 OK", "text/html", "", b"<title>isolates</title>".to_vec()),
+            "/isolated" => {
+                ISOLATED_LOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (
+                    "200 OK",
+                    "text/html",
+                    "Cross-Origin-Opener-Policy: same-origin\r\n",
+                    b"<title>isolated</title>".to_vec(),
+                )
+            }
             "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
                 ("200 OK", "text/html", "", INDEX.as_bytes().to_vec())
@@ -986,6 +1012,74 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         PAGE_MOVED.store(false, std::sync::atomic::Ordering::SeqCst);
         page::close(&source);
+    }
+
+    fn back_in_an_ordinary_tab_follows_its_redirect_once(run: &mut Run, base: &str) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let opened = |path: &str, title: &'static str| {
+            let tab = TabId::new(format!("native-ordinary-{title}"));
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let ready = page::open(spec(&tab, format!("{base}{path}"), &seen)).is_some()
+                && wait(10, titled(&seen, title));
+            if let Some(web) = page::web_of(&tab) {
+                let key = NSString::from_str("usesPageCache");
+                unsafe {
+                    let configuration: Retained<AnyObject> = msg_send![&*web, configuration];
+                    let preferences: Retained<AnyObject> = msg_send![&*configuration, preferences];
+                    let off: Retained<AnyObject> =
+                        msg_send![class!(NSNumber), numberWithBool: false];
+                    let _: () = msg_send![&*preferences, setValue: &*off, forKey: &*key];
+                }
+            }
+            page::load(&tab, &format!("{base}/theme"));
+            let ready = ready && wait(10, titled(&seen, "Theme removal"));
+            if let Ok(mut events) = seen.lock() {
+                events.clear();
+            }
+            (tab, seen, ready)
+        };
+
+        let (tab, seen, ready) = opened("/signed-in", "signed-in");
+        ONE_TIME_USES.store(0, SeqCst);
+        page::go_back(&tab);
+        let landed = wait(10, titled(&seen, "signed-in"));
+        pump(Duration::from_millis(500));
+        let uses = ONE_TIME_USES.load(SeqCst);
+        let forward = page::web_of(&tab).is_some_and(|web| unsafe { web.canGoForward() });
+        let shown = services::page_url(&tab);
+        eprintln!(
+            "Back through a one-time address: landed {landed}, uses {uses}, forward {forward}, shown {shown:?}"
+        );
+        run.check(
+            "Back through a one-time address ends on its page, uses it once and keeps Forward",
+            ready
+                && landed
+                && uses == 1
+                && forward
+                && shown == Some(format!("{base}/signed-in"))
+                && !services::page_loading(&tab),
+        );
+        page::close(&tab);
+
+        let (tab, seen, ready) = opened("/isolates", "isolates");
+        PAGE_MOVED.store(true, SeqCst);
+        page::go_back(&tab);
+        let landed = wait(10, titled(&seen, "isolated"));
+        pump(Duration::from_millis(500));
+        let shown = services::page_url(&tab);
+        eprintln!(
+            "Back to a page that redirects to an isolated one: landed {landed}, requests {}, shown {shown:?}",
+            ISOLATED_LOADS.load(SeqCst)
+        );
+        run.check(
+            "Back in an ordinary tab opens the isolated page its page now redirects to",
+            ready
+                && landed
+                && shown == Some(format!("{base}/isolated"))
+                && !services::page_loading(&tab),
+        );
+        PAGE_MOVED.store(false, SeqCst);
+        page::close(&tab);
     }
 
     struct Backdrop {
@@ -2337,6 +2431,7 @@ true"#,
         );
 
         a_history_step_redirected_to_another_site_ends(&mut run, &base, &server);
+        back_in_an_ordinary_tab_follows_its_redirect_once(&mut run, &base);
 
         let origin = format!("http://127.0.0.1:{}", server.port);
         let cookie_seen: Seen = Arc::new(Mutex::new(Vec::new()));
