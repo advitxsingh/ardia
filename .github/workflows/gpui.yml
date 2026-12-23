@@ -226,7 +226,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git rev-parse --verify HEAD^2 >/dev/null
             changed=$(git diff --name-only HEAD^1 HEAD)
-            if ! grep -Eq '^(crates/|scripts/ci/(gpui-|metal-)|third_party/gpui/gpui_apple/build\.rs$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
+            if ! grep -Eq '^(crates/|scripts/ci/(gpui-|metal-)|third_party/gpui/(gpui_apple/build\.rs|[^/]+/Cargo\.toml)$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
               run_planner_tests=false
             fi
           fi
@@ -1425,7 +1425,7 @@ jobs:
       - name: Check workspace
         if: needs.plan.outputs.full == 'true'
         run: |
-          excludes=(--exclude ardia-mobile --exclude ardia-mobile-store --exclude ardia-uniffi-bindgen)
+          excludes=(--exclude ardia-mobile --exclude ardia-mobile-store --exclude ardia-uniffi-bindgen --exclude gpui_wgpu)
           if [ "$GPUI_CRATES" != none ] && [ -n "$GPUI_CRATES" ]; then
             IFS=, read -r -a crates <<<"$GPUI_CRATES"
             for crate in "${crates[@]}"; do

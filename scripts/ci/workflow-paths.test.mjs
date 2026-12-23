@@ -1010,6 +1010,7 @@ test("GPUI runs planner tests alongside builds on pushes and relevant pull reque
     ["pull_request", "scripts/ci/gpui-plan.py", true],
     ["pull_request", "scripts/ci/metal-inputs.py", true],
     ["pull_request", "third_party/gpui/gpui_apple/build.rs", true],
+    ["pull_request", "third_party/gpui/gpui_wgpu/Cargo.toml", true],
     ["pull_request", ".github/workflows/gpui.yml", true],
     ["pull_request", "Cargo.lock\nthird_party/gpui/src/lib.rs", false],
   ]) {
