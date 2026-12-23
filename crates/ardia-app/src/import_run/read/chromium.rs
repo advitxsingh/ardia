@@ -185,7 +185,11 @@ pub(super) fn read_chromium(
     }
     if wants(plan, "extensions") {
         let path = path.to_path_buf();
-        read.extensions = patience.part(&patience::EXTENSIONS, move |_| extensions::list(&path));
+        let listed = patience.part(&patience::EXTENSIONS, move |_| extensions::list(&path));
+        if listed.as_ref().is_some_and(|listed| listed.incomplete) {
+            read.refused.push("extensions");
+        }
+        read.extensions = listed.map(|listed| listed.extensions);
     }
     read
 }

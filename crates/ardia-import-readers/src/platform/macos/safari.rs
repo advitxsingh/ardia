@@ -61,13 +61,10 @@ pub struct SafariTab {
     pub active: bool,
 }
 
-pub fn tabs(file: &Path) -> Vec<SafariTab> {
-    let Some(top) = crate::pulse::read(file)
-        .ok()
-        .and_then(|bytes| parse_binary(&bytes))
-    else {
-        return Vec::new();
-    };
+pub fn tabs(file: &Path) -> Result<Vec<SafariTab>, String> {
+    let bytes =
+        crate::pulse::read(file).map_err(|e| format!("Couldn't read LastSession.plist: {e}"))?;
+    let top = parse_binary(&bytes).ok_or("LastSession.plist isn't a Safari session file")?;
     let mut out = Vec::new();
     for (window, entry) in top
         .get("SessionWindows")
@@ -106,7 +103,7 @@ pub fn tabs(file: &Path) -> Vec<SafariTab> {
             });
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn directory(home: &Path) -> PathBuf {
@@ -511,10 +508,11 @@ mod tests {
 
     #[test]
     fn last_session_tabs_are_read_per_window() {
-        let found = tabs(&fixture("home/Library/Safari/LastSession.plist"));
+        let found = tabs(&fixture("home/Library/Safari/LastSession.plist")).unwrap();
         assert!(!found.is_empty());
         assert!(found.iter().all(|t| is_web_url(&t.url)));
-        assert!(tabs(&fixture("nope.plist")).is_empty());
+        assert!(tabs(&fixture("nope.plist")).is_err());
+        assert!(tabs(&fixture("secrets.json")).is_err());
     }
 
     #[test]

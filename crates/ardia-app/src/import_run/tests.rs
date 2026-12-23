@@ -1370,6 +1370,7 @@ fn a_profile_with_corrupt_files_still_fails_beside_one_without_them() {
     std::fs::write(broken.join("Login Data"), b"not a database").unwrap();
     std::fs::write(broken.join("Cookies"), b"not a database").unwrap();
     std::fs::write(broken.join("Web Data"), b"not a database").unwrap();
+    std::fs::write(broken.join("Secure Preferences"), b"{not json").unwrap();
     let chrome = crate::import::definition("chrome").unwrap();
     let mut profiles = crate::import::chromium_profiles(chrome, root.path());
     profiles.retain(|p| p.id != "Default");
@@ -1391,8 +1392,13 @@ fn a_profile_with_corrupt_files_still_fails_beside_one_without_them() {
             assert_eq!(found, Some(false), "a corrupt {kind} file still fails");
         }
     }
+    let kept = |read: &ReadProfile| read.extensions.as_ref().map_or(0, Vec::len);
+    let listed = kept(bare) + kept(corrupt);
+    assert!(kept(corrupt) > 0, "the healthy preferences are still read");
     let app = history_lands();
     apply(&app, plan, read);
+    let progress = app.import_progress().unwrap();
+    assert_eq!(progress.stage("extensions").unwrap().done, listed);
     let failed: Vec<String> = stage_states(&app)
         .into_iter()
         .filter(|(_, state)| matches!(state, StageState::Failed(_)))
@@ -1400,8 +1406,34 @@ fn a_profile_with_corrupt_files_still_fails_beside_one_without_them() {
         .collect();
     assert_eq!(
         failed,
-        ["bookmarks", "history", "passwords", "cookies", "autofill"]
+        [
+            "bookmarks",
+            "history",
+            "passwords",
+            "cookies",
+            "autofill",
+            "extensions"
+        ]
     );
+}
+
+#[test]
+fn extensions_fail_when_no_preferences_can_be_read_but_not_when_there_are_none() {
+    let root = tempfile::tempdir().unwrap();
+    let plan = chrome_plan_for(chrome_user_data(root.path(), false, 1), &["extensions"]);
+    let preferences = root.path().join("Profile 1/Preferences");
+    let imported = || {
+        let app = coordinator(|_| {});
+        apply(&app, plan.clone(), read_chrome(&plan));
+        let progress = app.import_progress().unwrap();
+        let stage = progress.stage("extensions").unwrap();
+        (matches!(stage.state, StageState::Failed(_)), stage.done > 0)
+    };
+    assert_eq!(imported(), (false, true), "healthy");
+    std::fs::write(&preferences, b"{not json").unwrap();
+    assert_eq!(imported(), (true, false), "corrupt");
+    std::fs::remove_file(&preferences).unwrap();
+    assert_eq!(imported(), (false, false), "missing");
 }
 
 #[test]
@@ -1414,7 +1446,7 @@ fn a_selected_profile_whose_folder_is_gone_still_fails() {
         path: root.path().join("Profile 9").display().to_string(),
         ..ImportBrowserProfile::default()
     });
-    let plan = chrome_plan_for(profiles, &["bookmarks", "history"]);
+    let plan = chrome_plan_for(profiles, &["bookmarks", "history", "extensions"]);
     let read = read_chrome(&plan);
     let gone = read.iter().find(|r| r.name == "Unmounted").unwrap();
     assert!(gone.bookmarks.as_ref().is_some_and(Result::is_err));
@@ -1422,7 +1454,7 @@ fn a_selected_profile_whose_folder_is_gone_still_fails() {
     let app = history_lands();
     apply(&app, plan, read);
     let progress = app.import_progress().unwrap();
-    for kind in ["bookmarks", "history"] {
+    for kind in ["bookmarks", "history", "extensions"] {
         let stage = progress.stage(kind).unwrap();
         assert!(matches!(stage.state, StageState::Failed(_)), "{kind} fails");
         assert!(stage.done > 0, "the other profile's {kind} still land");

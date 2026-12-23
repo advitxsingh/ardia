@@ -104,9 +104,10 @@ mod tests {
         let groups = vec![ExtensionGroup {
             profile_id: profile,
             profile_name: "Work".into(),
-            list: list(&fixture("extensions/Mixed")),
+            list: list(&fixture("extensions/Mixed")).extensions,
         }];
         let installed = HashSet::from([list(&fixture("extensions/Mixed"))
+            .extensions
             .iter()
             .find(|e| e.name == "Clip Saver")
             .unwrap()

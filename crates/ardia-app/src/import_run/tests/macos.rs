@@ -280,6 +280,38 @@ fn safari_without_a_bookmarks_file_skips_bookmarks_and_a_corrupt_one_fails() {
 }
 
 #[test]
+fn safari_without_a_session_file_skips_tabs_and_an_unreadable_one_fails() {
+    let home = tempfile::tempdir().unwrap();
+    let safari = home.path().join("Library/Safari");
+    std::fs::create_dir_all(&safari).unwrap();
+    let session = safari.join("LastSession.plist");
+    for file in ["History.db", "LastSession.plist"] {
+        std::fs::copy(fixture("home/Library/Safari").join(file), safari.join(file)).unwrap();
+    }
+    let plan = ImportPlan {
+        source_id: SAFARI.into(),
+        source_name: "Safari".into(),
+        kinds: vec!["tabs".into()],
+        ..ImportPlan::default()
+    };
+    let imported = || {
+        let read = read_plan(&plan, Some(home.path()), &AtomicBool::new(false)).unwrap();
+        let app = coordinator(|_| {});
+        apply(&app, plan.clone(), read);
+        let progress = app.import_progress().unwrap();
+        let stage = progress.stage("tabs").unwrap();
+        (matches!(stage.state, StageState::Failed(_)), stage.done)
+    };
+    assert_eq!(imported(), (false, 2), "healthy");
+    std::fs::write(&session, b"not a plist").unwrap();
+    assert_eq!(imported(), (true, 0), "corrupt");
+    std::fs::remove_file(&session).unwrap();
+    assert_eq!(imported(), (false, 0), "missing");
+    std::fs::create_dir(&session).unwrap();
+    assert_eq!(imported(), (true, 0), "unreadable");
+}
+
+#[test]
 fn safari_is_read_in_timed_parts_and_a_stuck_one_fails_alone() {
     let root = tempfile::tempdir().unwrap();
     let home = copied_home(root.path());

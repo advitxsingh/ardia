@@ -35,6 +35,12 @@ pub struct ImportedExtension {
     pub skip: Option<Skip>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub extensions: Vec<ImportedExtension>,
+    pub incomplete: bool,
+}
+
 fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&crate::read_regular(path, crate::PROFILE_FILE_BYTES).ok()?).ok()
 }
@@ -152,11 +158,14 @@ fn name_of(manifest: Option<&Map<String, Value>>, folder: Option<&Path>) -> Opti
         .map(str::to_owned)
 }
 
-pub fn list(profile: &Path) -> Vec<ImportedExtension> {
+pub fn list(profile: &Path) -> Listed {
+    let mut incomplete = false;
     let mut settings: BTreeMap<String, Map<String, Value>> = BTreeMap::new();
     let mut pinned: Vec<String> = Vec::new();
     for file in ["Preferences", "Secure Preferences"] {
-        let Some(root) = read_json(&profile.join(file)) else {
+        let file = profile.join(file);
+        let Some(root) = read_json(&file) else {
+            incomplete |= !crate::confirmed_absent(&file);
             continue;
         };
         let Some(extensions) = root.get("extensions").and_then(Value::as_object) else {
@@ -213,7 +222,10 @@ pub fn list(profile: &Path) -> Vec<ImportedExtension> {
         });
     }
     out.sort_by_key(|e| e.name.to_lowercase());
-    out
+    Listed {
+        extensions: out,
+        incomplete: incomplete || !profile.is_dir(),
+    }
 }
 
 #[cfg(test)]
@@ -224,6 +236,7 @@ mod tests {
     #[test]
     fn web_store_extensions_are_listed_with_their_names() {
         let list: Vec<ImportedExtension> = list(&fixture("extensions/Default"))
+            .extensions
             .into_iter()
             .filter(|e| e.skip.is_none())
             .collect();
@@ -245,7 +258,7 @@ mod tests {
 
     #[test]
     fn unpacked_extensions_are_marked_and_components_hidden() {
-        let list = list(&fixture("extensions/Default"));
+        let list = list(&fixture("extensions/Default")).extensions;
         let skipped: Vec<&str> = list
             .iter()
             .filter(|e| e.skip.is_some())
@@ -261,7 +274,7 @@ mod tests {
 
     #[test]
     fn each_extension_says_why_it_cant_come_from_the_web_store() {
-        let list = list(&fixture("extensions/Mixed"));
+        let list = list(&fixture("extensions/Mixed")).extensions;
         let by = |name: &str| list.iter().find(|e| e.name == name).cloned();
         assert_eq!(by("Clip Saver").map(|e| e.skip), Some(None));
         assert_eq!(by("Tab Notes").map(|e| e.skip), Some(None));
@@ -300,14 +313,42 @@ mod tests {
 
     #[test]
     fn helium_lists_store_installs_but_not_its_built_in_ublock() {
-        let list = list(&fixture("extensions/Helium"));
+        let list = list(&fixture("extensions/Helium")).extensions;
         assert_eq!(
             list.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             ["Dark Reader"]
         );
         assert_eq!(list[0].skip, None);
-        assert!(super::list(&fixture("extensions/UBlockOnly")).is_empty());
-        assert!(super::list(&fixture("extensions/Nope")).is_empty());
+        let only_built_in = super::list(&fixture("extensions/UBlockOnly"));
+        assert!(only_built_in.extensions.is_empty() && !only_built_in.incomplete);
+        let gone = super::list(&fixture("extensions/Nope"));
+        assert!(gone.extensions.is_empty() && gone.incomplete);
+    }
+
+    #[test]
+    fn only_a_preferences_file_that_is_there_and_unreadable_leaves_the_list_incomplete() {
+        let root = tempfile::tempdir().unwrap();
+        let source = fixture("extensions/Default");
+        let listed = || {
+            let found = super::list(root.path());
+            (found.extensions.len(), found.incomplete)
+        };
+        assert_eq!(listed(), (0, false));
+        for file in ["Preferences", "Secure Preferences"] {
+            std::fs::copy(source.join(file), root.path().join(file)).unwrap();
+        }
+        assert_eq!(listed(), (4, false));
+        for (file, left) in [("Preferences", 2), ("Secure Preferences", 2)] {
+            let path = root.path().join(file);
+            std::fs::write(&path, b"{not json").unwrap();
+            assert_eq!(listed(), (left, true), "corrupt {file}");
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(listed(), (left, false), "missing {file}");
+            std::fs::create_dir(&path).unwrap();
+            assert_eq!(listed(), (left, true), "unreadable {file}");
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::copy(source.join(file), &path).unwrap();
+        }
     }
 
     #[test]

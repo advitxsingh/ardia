@@ -136,10 +136,9 @@ pub(crate) fn read_safari(
     }
     if wants(plan, "tabs") {
         let file = folder.join("LastSession.plist");
-        let tabs = patience.part(&TABS, move |_| safari::tabs(&file));
-        read.tabs = tabs.map(|tabs| {
+        read.tabs = patience.if_there(&TABS, &file, is_there, |file, _| {
+            let tabs = safari::tabs(file)?.into_iter();
             Ok(tabs
-                .into_iter()
                 .map(|tab| ImportedTab {
                     url: tab.url,
                     title: tab.title,
