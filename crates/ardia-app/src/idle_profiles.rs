@@ -376,9 +376,16 @@ impl AppCoordinator {
         let Some(&(_, engine_profile)) = ids.first() else {
             return UnloadOutcome::Unloaded;
         };
+        if crate::reconcile::engine_profile_gone(engine.as_ref(), engine_profile) {
+            self.forget_engine_profile(engine_profile);
+            return UnloadOutcome::Unloaded;
+        }
         if self.hidden_profile_busy(engine_profile) {
             self.release_hidden_of_profile(engine_profile);
             return UnloadOutcome::Busy("hidden".into());
+        }
+        if self.bridge.lock().lifecycle.profiles.unload_unsupported {
+            return UnloadOutcome::Busy("unsupported".into());
         }
         let profiles: HashSet<ProfileId> = state
             .profiles
@@ -438,7 +445,10 @@ impl AppCoordinator {
             }
             Ok(Some(held_by)) => return UnloadOutcome::Busy(held_by),
             Ok(None) => {}
-            Err(problem) => return UnloadOutcome::Busy(problem.to_string()),
+            Err(problem) => {
+                self.note_unload_refused(&problem);
+                return UnloadOutcome::Busy(problem.to_string());
+            }
         }
         let mut unloaded_tabs: Vec<TabId> = Vec::new();
         let slice_started = Instant::now();
@@ -482,7 +492,10 @@ impl AppCoordinator {
         self.close_blocker_for_profile(engine_profile);
         let status = engine
             .unload_idle_profile(engine_profile)
-            .unwrap_or_else(|_| "busy".into());
+            .unwrap_or_else(|problem| {
+                self.note_unload_refused(&problem);
+                "busy".into()
+            });
         self.apply_profile_unload(&unloaded_tabs);
         if status == "busy" {
             return UnloadOutcome::Busy("engine".into());
@@ -770,18 +783,12 @@ impl AppCoordinator {
                         closed || self.bridge.lock().lifecycle.profiles.unload_unsupported;
                     continue;
                 }
-                self.close_blocker_for_profile(engine_profile);
-                match engine.release_profile(engine_profile) {
-                    Ok(()) => {
+                match crate::reconcile::engine_profile_status(engine.as_ref(), engine_profile) {
+                    crate::reconcile::ProfileStatus::Live => {}
+                    crate::reconcile::ProfileStatus::Gone => {
                         self.forget_engine_profile(engine_profile);
                     }
-                    Err(problem) if problem.is_gone() => {
-                        self.forget_engine_profile(engine_profile);
-                    }
-                    Err(problem) => {
-                        all_released = false;
-                        log::debug!("{engine_profile} stayed loaded: {problem}");
-                    }
+                    crate::reconcile::ProfileStatus::Indeterminate => all_released = false,
                 }
             }
             if all_released {
@@ -877,10 +884,16 @@ impl AppCoordinator {
         } else {
             log::debug!("{engine_profile} stayed loaded: {answer:?}");
         }
-        if matches!(answer, Err(EngineError::Unsupported(_))) {
-            self.bridge.lock().lifecycle.profiles.unload_unsupported = true;
+        if let Err(problem) = &answer {
+            self.note_unload_refused(problem);
         }
         closed
+    }
+
+    fn note_unload_refused(&self, problem: &EngineError) {
+        if matches!(problem, EngineError::Unsupported(_)) {
+            self.bridge.lock().lifecycle.profiles.unload_unsupported = true;
+        }
     }
 }
 
@@ -1440,7 +1453,8 @@ mod tests {
         assert!(h.ep(&work) == Some(ep) && h.alive(ep));
         h.world.engine.hold_window_closes(hidden, false);
         h.tick_hidden();
-        assert!(h.app().hidden_state(hidden).is_none() && h.ep(&work).is_none() && !h.alive(ep));
+        assert!(h.app().hidden_state(hidden).is_none());
+        assert!(h.ep(&work) == Some(ep) && h.alive(ep));
 
         let (h, work, old_ep, hidden) = Harness::with_hidden();
         let held = h.reserve(old_ep);
@@ -1496,9 +1510,19 @@ mod tests {
         h.close_tabs(shared.map(|t| t.id.clone()).collect());
         assert!(h.snap().tab(pinned.as_str()).is_some() && h.et(&pinned).is_none());
 
-        app.tend_profiles(&h.snap(), now_ms() + RELEASE_EVERY_MS + 1);
-        h.pump();
-        assert!(h.ep(&work).is_none() && h.ep(&side).is_none());
+        let loaded = h.ep(&work).unwrap();
+        let swept_at = now_ms() + RELEASE_EVERY_MS + 1;
+        h.world.tick(swept_at);
+        assert_eq!((h.ep(&work), h.ep(&side)), (Some(loaded), Some(loaded)));
+        assert!(h.alive(loaded));
+        let state = h.snap();
+        assert!(!AppCoordinator::profiles_release_active(
+            &app.bridge.lock(),
+            &state
+        ));
+        let delay = profile_unload_delay(&state.settings).unwrap();
+        h.world.tick(swept_at + delay);
+        assert!(h.ep(&work).is_none() && h.ep(&side).is_none() && !h.alive(loaded));
 
         h.switch(&side);
         h.pump();

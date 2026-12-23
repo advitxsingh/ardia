@@ -2762,6 +2762,12 @@ pub(crate) mod tests {
             world
         }
 
+        pub(crate) fn tick(&self, now: Millis) {
+            let system = self.app.bridge.lock().lifecycle.system.unwrap_or_default();
+            self.app.lifecycle_tick_at(system, None, now);
+            self.pump();
+        }
+
         pub(crate) fn pump(&self) {
             for _ in 0..12 {
                 if self.app.pump().rounds == 0 {

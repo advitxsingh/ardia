@@ -3482,7 +3482,7 @@ fn shared_spaces_top_apps_rebind_deletion_and_recovery() {
         })
         .unwrap();
     h.pump();
-    h.engine.release_profile(stale).unwrap();
+    h.engine.destroy_profile(stale).unwrap();
     h.switch_profile(&window, &side);
     h.activate(&pinned);
     assert!(h.app.engine_tab(&pinned).is_some());
@@ -3533,7 +3533,7 @@ fn stale_profile_aliasing_batch_closes_restore_and_shared_moves() {
         .unwrap();
     h.pump();
     assert!(h.engine.profile_info(eid).is_ok());
-    h.engine.release_profile(eid).unwrap();
+    h.engine.destroy_profile(eid).unwrap();
     assert!(h.app.service_profile_dir(&prefixed).is_none());
     h.pump();
     assert!(h.app.service_profile_dir(&prefixed).is_some());
@@ -3546,7 +3546,7 @@ fn stale_profile_aliasing_batch_closes_restore_and_shared_moves() {
     let second = h.open(&window, "https://two.example/");
     let (e1, e2) = (h.live(&first), h.live(&second));
     h.engine
-        .release_profile(h.app.engine_profile(&work).unwrap())
+        .destroy_profile(h.app.engine_profile(&work).unwrap())
         .unwrap();
     h.engine.emit(EngineEvent::TabWillClose { tab: e1 });
     h.engine.emit(EngineEvent::TabWillClose { tab: e2 });
@@ -3590,7 +3590,7 @@ fn stale_profile_aliasing_batch_closes_restore_and_shared_moves() {
     h.engine.gate().hold_services(&["ac_tab_restore_take"]);
     h.app.run_command("reopenClosedTab", None).unwrap();
     h.pump();
-    h.engine.release_profile(old_profile).unwrap();
+    h.engine.destroy_profile(old_profile).unwrap();
     h.engine.gate().stop_holding();
     assert_eq!(h.engine.gate().release_all(), 1);
     for _ in 0..12 {

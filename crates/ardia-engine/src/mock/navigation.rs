@@ -42,7 +42,7 @@ impl MockState {
         if let Some(entry) = self.profiles.get_mut(&profile) {
             entry.released = true;
         }
-        self.note_hold(profile, &ProfileCommand::Release);
+        self.navigations.holds.remove(&profile);
     }
 
     pub(super) fn note_hold(&mut self, profile: EngineProfileId, command: &ProfileCommand) {
@@ -50,8 +50,7 @@ impl MockState {
             ProfileCommand::HoldNavigationsUntilRulesetsOf { .. } => {
                 self.navigations.holds.insert(profile);
             }
-            ProfileCommand::Release
-            | ProfileCommand::ReleaseNavigationHold { .. }
+            ProfileCommand::ReleaseNavigationHold { .. }
             | ProfileCommand::ReleaseNavigationHoldReady => {
                 self.navigations.holds.remove(&profile);
             }
@@ -152,9 +151,7 @@ mod tests {
             )
             .unwrap();
         assert!(engine.holds_navigations(profile));
-        engine
-            .profile_command(profile, ProfileCommand::Release)
-            .unwrap();
+        engine.destroy_profile(profile).unwrap();
         let reopened = block_on(engine.load_profile("Profile 1")).unwrap();
         assert_eq!(reopened, profile);
         assert!(!engine.holds_navigations(reopened));

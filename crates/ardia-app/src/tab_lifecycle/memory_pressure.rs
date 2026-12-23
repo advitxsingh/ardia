@@ -183,7 +183,8 @@ impl AppCoordinator {
         if crate::idle_profiles::profile_unload_delay(&state.settings).is_none() {
             return !book.profiles.idle.is_empty();
         }
-        if crate::idle_profiles::engine_profile_count(state) < 2 {
+        if book.profiles.unload_unsupported || crate::idle_profiles::engine_profile_count(state) < 2
+        {
             return false;
         }
         if !book.profiles.idle.idle_since.is_empty() {

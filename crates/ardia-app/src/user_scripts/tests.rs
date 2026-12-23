@@ -543,9 +543,7 @@ fn saved_status_is_checked_against_the_live_engine_and_its_profile_identity() {
         bridge.profiles.insert(default_profile, rebuilt);
         replaced
     };
-    rig.engine
-        .profile_command(replaced, ardia_engine::ProfileCommand::Release)
-        .unwrap();
+    rig.engine.destroy_profile(replaced).unwrap();
     *rig.loaded.lock() = None;
     scripts.sync();
     pump_until(&rig.app, "install into the rebuilt engine profile", || {
@@ -797,9 +795,7 @@ fn a_profile_rebound_between_plan_and_dispatch_is_replanned_not_credited() {
         bridge.profiles.insert(default_profile, rebuilt);
         replaced
     };
-    rig.engine
-        .profile_command(replaced, ardia_engine::ProfileCommand::Release)
-        .unwrap();
+    rig.engine.destroy_profile(replaced).unwrap();
     pump_until(&rig.app, "install into the rebound profile", || {
         settled(&scripts) && profile_status(&rig, dir.path())["ok"] == json!(true)
     });
@@ -843,8 +839,7 @@ fn a_profile_rebound_between_list_and_install_is_replanned_not_credited() {
                         bridge.profiles.insert(profile.clone(), rebuilt);
                         replaced
                     };
-                    mock.profile_command(replaced, ardia_engine::ProfileCommand::Release)
-                        .unwrap();
+                    mock.destroy_profile(replaced).unwrap();
                 }
                 let list: Vec<Value> = loaded.lock().iter().map(|path| copy(path, true)).collect();
                 Ok(json!({ "extensions": list }))

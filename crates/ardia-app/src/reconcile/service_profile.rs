@@ -64,7 +64,7 @@ mod tests {
             };
             ask();
             let first = app.engine_profile(&profile).expect("a call loads it");
-            ardia_engine::BrowserEngine::release_profile(mock.as_ref(), first).unwrap();
+            mock.destroy_profile(first).unwrap();
             assert_eq!(app.service_profile_dir(&profile), None);
             ask();
             assert_ne!(app.engine_profile(&profile), None);

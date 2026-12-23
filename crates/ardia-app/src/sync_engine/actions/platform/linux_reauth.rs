@@ -280,7 +280,7 @@ mod tests {
         settle();
         let profile = app.store().snapshot().last_active_profile();
         let loaded = app.engine_profile(&profile).expect("a loaded profile");
-        ardia_engine::BrowserEngine::release_profile(mock.as_ref(), loaded).unwrap();
+        mock.destroy_profile(loaded).unwrap();
         let (tx, reply) = mpsc::sync_channel(1);
         ask_last_active_profile(&app, tx);
         settle();

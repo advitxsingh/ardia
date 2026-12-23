@@ -4318,7 +4318,7 @@ fn a_handoff_outlives_a_page_ardia_rebuilds_and_ends_with_a_page_that_closes_its
     ));
     let page = r.app.engine_tab(&tab).expect("a page");
     let stale = r.app.engine_profile(&work).expect("work is loaded");
-    r.engine.release_profile(stale).unwrap();
+    r.engine.destroy_profile(stale).unwrap();
     r.engine.emit(EngineEvent::TabWillClose { tab: page });
     pump(&r.app);
     assert!(

@@ -2317,7 +2317,7 @@ mod tests {
         let engine = Arc::new(MockBrowserEngine::started());
         let engine_default = engine.default_profile().expect("the engine's default");
         engine
-            .release_profile(engine_default)
+            .destroy_profile(engine_default)
             .expect("no live engine default");
         let store = Arc::new(BrowserStore::in_memory(
             BrowserState::default(),
@@ -2474,7 +2474,7 @@ mod tests {
         app.pump();
         app.bridge.lock().blocker.default_profile = Some(stale);
         engine
-            .release_profile(stale)
+            .destroy_profile(stale)
             .expect("release cached profile");
 
         app.refresh_content_blocker();

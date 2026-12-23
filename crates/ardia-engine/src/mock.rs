@@ -559,6 +559,13 @@ impl MockBrowserEngine {
         self.state.lock().idle_unload_error = error;
     }
 
+    pub fn destroy_profile(&self, profile: EngineProfileId) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.profile(profile)?;
+        state.mark_released(profile);
+        Ok(())
+    }
+
     pub fn profile_loaded_at(&self, path: &str) -> bool {
         self.state.lock().profiles.values().any(|profile| {
             !profile.info.destroyed && !profile.released && profile.info.path == path
@@ -1384,7 +1391,7 @@ impl BrowserEngine for MockBrowserEngine {
         state.profile(profile)?;
         let entry = state.profiles.get_mut(&profile).expect("checked above");
         match &command {
-            ProfileCommand::Release => entry.released = true,
+            ProfileCommand::Release if entry.info.off_the_record => state.mark_released(profile),
             ProfileCommand::SetFlag { flag, on } => match flag {
                 ProfileFlag::PasswordsOffered => entry.info.passwords_offered = *on,
                 ProfileFlag::AddressesAutofilled => entry.info.addresses_autofilled = *on,

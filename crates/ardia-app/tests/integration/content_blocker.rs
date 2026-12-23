@@ -1083,7 +1083,7 @@ fn a_secondary_profile_that_stood_in_for_the_default_takes_its_settings_once_the
             .default_profile()
             .expect("the engine's default profile");
         engine
-            .release_profile(default)
+            .destroy_profile(default)
             .expect("the engine starts without a live default");
     });
     launch.awake.store(true, Ordering::SeqCst);

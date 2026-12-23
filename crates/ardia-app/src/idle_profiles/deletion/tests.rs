@@ -705,7 +705,7 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
 
             std::fs::remove_dir_all(&session).unwrap();
             if works_later {
-                run.engine.release_profile(loaded).unwrap();
+                run.engine.destroy_profile(loaded).unwrap();
                 run.app.store().flush_soon();
                 run.wait_for("the deletion", || {
                     run.live(&computer, &life);
