@@ -210,6 +210,8 @@ UI
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
+- SwiftUI builds a sheet or cover twice when it opens as search closes, so its `onDisappear` must not end shared work
+  while its route is still showing (#15233).
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
   Standard (0.5) uses `Glass.regular` with a black shade behind the controls (28% in dark mode, 8% in light).
   The shade fades to zero at both ends. Below Standard, `Glass.regular` gets a frost veil. Above Standard,
