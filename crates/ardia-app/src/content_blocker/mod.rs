@@ -361,6 +361,15 @@ fn names_extension(grants: &Value, id: &str) -> bool {
     })
 }
 
+fn lists_enabled(list: &Value, id: &str) -> bool {
+    (list.get("extensions").and_then(Value::as_array)).is_some_and(|extensions| {
+        extensions.iter().any(|one| {
+            one.get("id").and_then(Value::as_str) == Some(id)
+                && one.get("enabled") == Some(&Value::Bool(true))
+        })
+    })
+}
+
 fn blocker_profile_alive(engine: &dyn ardia_engine::BrowserEngine, id: EngineProfileId) -> bool {
     engine.profile_info(id).is_ok_and(|info| !info.destroyed)
 }
@@ -921,14 +930,24 @@ impl AppCoordinator {
         let owner = owner.clone();
         let too_late = (self.clock()).sleep_until("ardia-blocker-look", now + LOOK_FOR_BLOCKER);
         self.spawn(async move {
-            let there = match grants {
-                Some(grants) => match select(Box::pin(grants), Box::pin(too_late)).await {
+            let mut too_late = Box::pin(too_late);
+            let mut there = match grants {
+                Some(grants) => match select(Box::pin(grants), too_late.as_mut()).await {
                     Either::Left((Ok(answer), _)) => Some(names_extension(&answer, &extension)),
                     Either::Left((Err(problem), _)) if cannot_say(&problem) => None,
                     _ => Some(false),
                 },
                 None => Some(false),
             };
+            let listed = (there.is_none().then(|| me.upgrade()).flatten())
+                .and_then(|me| me.listed_extensions(&owner));
+            if let Some(listed) = listed
+                && let Either::Left((Ok(list), _)) =
+                    select(Box::pin(listed), too_late.as_mut()).await
+                && lists_enabled(&list, &extension)
+            {
+                there = Some(true);
+            }
             let Some(me) = me.upgrade() else {
                 return;
             };
@@ -952,6 +971,12 @@ impl AppCoordinator {
                 me.content_blocker_profile_loaded(&owner, id);
             }
         });
+    }
+
+    fn listed_extensions(&self, owner: &ProfileId) -> Option<Reply<Value>> {
+        let (engine, dir) = (self.engine()?, self.service_profile_dir(owner)?);
+        let services = ardia_engine::Services::new(engine.as_ref(), &dir);
+        Some(services.extensions().list())
     }
 
     pub(crate) fn start_missed_blocker(&self, profile: &ProfileId) {
@@ -2728,6 +2753,17 @@ mod tests {
             });
         }
 
+        fn lists(&self, extensions: Value) {
+            let engine = &self.world.engine;
+            engine.set_service_handler("ac_extensions_list", move |_, _| {
+                Ok(json!({ "extensions": extensions }))
+            });
+        }
+
+        fn extension(&self, id: EngineProfileId) -> String {
+            self.world.app.bridge.lock().blocker.loaded[&id].clone()
+        }
+
         fn times_opened(&self, url: &str) -> usize {
             let requests = self.world.engine.requests();
             requests.iter().filter(|one| one.url == url).count()
@@ -2870,6 +2906,60 @@ mod tests {
         assert_eq!(world.request("https://second.example/"), Some(false));
         assert_eq!(engine.component_loads_asked(id), asked + 1);
         assert!(world.has_blocker(id));
+    }
+
+    #[test]
+    fn a_blocker_the_list_shows_as_running_is_not_started_again() {
+        let (world, id) = BlockerWorld::blocked_and_idle();
+        let engine = &world.world.engine;
+        world.cannot_say();
+        world.lists(json!([{"id": world.extension(id), "enabled": true}]));
+        world.close_the_last_window();
+        let asked = engine.component_loads_asked(id);
+        world.open_window(WindowKind::Main, AFTER);
+        world.wait("its page still waits", || !engine.holds_navigations(id));
+        assert_eq!(engine.component_loads_asked(id), asked);
+        assert!(world.has_blocker(id));
+    }
+
+    #[test]
+    fn anything_but_a_clear_yes_from_the_list_starts_the_blocker_again() {
+        for case in ["empty", "off", "another", "no list", "failed", "silent"] {
+            let (world, id) = BlockerWorld::blocked_and_idle();
+            let (app, engine) = (&world.world.app, &world.world.engine);
+            let passed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let reading = Arc::clone(&passed);
+            app.clock()
+                .set(move || Instant::now() + Duration::from_secs(reading.load(Ordering::Relaxed)));
+            let own = world.extension(id);
+            world.cannot_say();
+            match case {
+                "empty" => world.lists(json!([])),
+                "off" => world.lists(json!([{"id": own, "enabled": false}])),
+                "another" => world.lists(json!([{"id": "a".repeat(32), "enabled": true}])),
+                "no list" => world.lists(json!(null)),
+                "failed" => engine.set_service_handler("ac_extensions_list", |_, _| {
+                    Err(EngineError::Failed("broken".into()))
+                }),
+                _ => {
+                    world.lists(json!([{"id": own, "enabled": true}]));
+                    engine.gate().hold_services(&["ac_extensions_list"]);
+                }
+            }
+            world.close_the_last_window();
+            engine.reopen_without_extensions(id);
+            let asked = engine.component_loads_asked(id);
+            world.open_window(WindowKind::Main, AFTER);
+            if case == "silent" {
+                assert!(engine.holds_navigations(id), "nothing waited");
+                assert_eq!(engine.component_loads_asked(id), asked);
+                passed.store(LOOK_FOR_BLOCKER.as_secs(), Ordering::Relaxed);
+                app.clock().moved();
+            }
+            world.wait(case, || world.has_blocker(id));
+            assert_eq!(engine.component_loads_asked(id), asked + 1, "{case}");
+            assert_eq!(world.times_opened(AFTER), 1, "{case}");
+        }
     }
 
     #[test]
