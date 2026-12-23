@@ -107,7 +107,7 @@ impl TabLifecycle {
                 .filter(|opener| opener.scope == TabScope::Regular)
                 .map_or(open.space_id, |opener| opener.space_id.clone())
         };
-        let relaunch_id = self.relaunch_tab().map(|tab| tab.id.clone());
+        let relaunch_tab = self.relaunch_tab().cloned();
         let position = match effective_scope {
             TabScope::Private => {
                 place_after(&mut self.privates, after, &mut transition.repositioned)
@@ -130,10 +130,10 @@ impl TabLifecycle {
         if open.selecting {
             self.apply_select(Some(&open.id), open.now, transition);
         } else if effective_scope == TabScope::Regular
-            && let Some(shown) = relaunch_id
+            && let Some(shown) = relaunch_tab
         {
             self.touch(&open.id, open.now.saturating_sub(1), transition);
-            self.touch(&shown, open.now, transition);
+            self.touch(&shown.id, open.now.max(shown.last_active_ms), transition);
         }
     }
 

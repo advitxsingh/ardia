@@ -673,6 +673,14 @@ proptest! {
                 let relaunched = TabsData::launch(data.open.clone(), 0);
                 prop_assert_eq!(relaunched.selected_id, shown, "a background tab changed what a relaunch shows");
             }
+            let shown = TabsData::launch(data.open.clone(), 0).selected_id;
+            if shown.is_some() {
+                let mut clock_went_back = data.clone();
+                let request = OpenRequest { selecting: false, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
+                clock_went_back.open_tab(&request, 0, next_id(), &mut Delta::default());
+                let relaunched = TabsData::launch(clock_went_back.open, 0);
+                prop_assert_eq!(relaunched.selected_id, shown, "a background tab opened after the clock went back changed what a relaunch shows");
+            }
             prop_assert!(data.undo.len() <= UNDO_LIMIT);
         }
     }
