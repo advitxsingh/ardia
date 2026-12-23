@@ -234,11 +234,15 @@ export function shellUncheckedFolders(code) {
 const PGREP_COMMAND = /(?<![\w.-])pgrep\s((?:\$\([^()]*\)|[^;&|()\n{}`])*)((?:\|(?!\|)\s*(?:\$\([^()]*\)|[^;&|()\n{}`])*)*)/g;
 const PGREP_FULL = /(?:^|\s)(?:-[A-Za-z]*f[A-Za-z]*|--full)(?=\s|$)/;
 const PGREP_ONE = /(?:^|\s)(?:-[A-Za-z]*[no][A-Za-z]*|--newest|--oldest)(?=\s|$)/;
-const ONE_LINE = /\|\s*(?:(?:head|tail)\s+(?:-n\s*|--lines=|-)1|sed\s+(?:-n\s+1p|1q))(?!\w)/;
+const ONE_LINE = /\|\s*(?:(?:head|tail)\s+(?:-n\s*|--lines=|-)(["']?)1\1|sed\s+(?:-n\s+(["']?)1p\2|(["']?)1q\3)|awk\s+(["']?)NR\s*==\s*1(?:\s*\{\s*print\b[^{}]*\})?\4)(?=[\s|>]|$)/g;
 
-export function shellPgrepFirsts(code) {
-  const joined = code.replace(/\\\n|\d*>&\d/g, " ");
-  return [...joined.matchAll(PGREP_COMMAND)].filter(([, args, stages]) => PGREP_FULL.test(args) && (PGREP_ONE.test(args) || ONE_LINE.test(stages))).length;
+export function shellPgrepFirsts(code, codeAndStrings) {
+  const [joined, quoted] = [code, codeAndStrings].map((text) => text.replace(/\\\n|\d*>&\d/g, (gap) => " ".repeat(gap.length)));
+  return [...joined.matchAll(PGREP_COMMAND)].filter(({ 0: command, 1: args, 2: stages, index }) => {
+    const end = index + command.length;
+    const takesOneLine = () => [...quoted.slice(end - stages.length, end).matchAll(ONE_LINE)].some((stage) => stages[stage.index] === "|");
+    return PGREP_FULL.test(args) && (PGREP_ONE.test(args) || takesOneLine());
+  }).length;
 }
 
 const SHELL_DASH_C = /(?:^|[\s;&|(`])(?:[\w./-]*\/)?(?:ba|da|z|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c[A-Za-z]*\s+/g;
@@ -458,6 +462,7 @@ export function jsRcShells(code, codeAndStrings) {
 
 const PGREP_CALL = /(?<![\w$])[\w$]+\s*\(\s*(["'`])pgrep\1/g;
 const FIRST_OF_CHAIN = String.raw`(?:\s*\??\.\s*\w+(?:\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))?)*\s*(?:\[\s*0\s*\]|\.at\(\s*0\s*\))`;
+const INTO_FIRST = /(?<![\w$)\].])\[[^[\],]+\]\s*=\s*(?:\(|await\s|\s)*$/;
 
 function blockEnd(code, at) {
   let depth = 0;
@@ -470,12 +475,14 @@ function blockEnd(code, at) {
 
 export function jsPgrepFirsts(code, codeAndStrings) {
   return [...codeAndStrings.matchAll(PGREP_CALL)].filter((match) => {
+    if (!code[match.index].trim()) return false;
     const open = match.index + match[0].indexOf("(");
     const after = closingBracket(code, open) + 1;
     const flags = [...codeAndStrings.slice(open, after).matchAll(/(["'`])(--?[a-z]+)\1/gi)].map(([, , flag]) => flag).join(" ");
     if (!PGREP_FULL.test(flags)) return false;
-    const name = /(\w+)\s*=\s*(?:await\s+)?$/.exec(code.slice(Math.max(0, match.index - 120), match.index))?.[1];
-    return PGREP_ONE.test(flags) || new RegExp(`^${FIRST_OF_CHAIN}`).test(code.slice(after)) || (name && new RegExp(String.raw`(?<![\w$.])${name}${FIRST_OF_CHAIN}`).test(code.slice(after, blockEnd(code, after))));
+    const before = code.slice(Math.max(0, match.index - 120), match.index);
+    const name = /(\w+)\s*=\s*(?:await\s+)?$/.exec(before)?.[1];
+    return PGREP_ONE.test(flags) || INTO_FIRST.test(before) || new RegExp(`^${FIRST_OF_CHAIN}`).test(code.slice(after)) || (name && new RegExp(String.raw`(?<![\w$.])${name}${FIRST_OF_CHAIN}`).test(code.slice(after, blockEnd(code, after))));
   }).length;
 }
 

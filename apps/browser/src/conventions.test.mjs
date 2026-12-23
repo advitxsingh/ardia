@@ -459,7 +459,7 @@ function skipMarkers(path, src, lang, parts) {
 }
 
 function countInShell(part, count, depth = 0) {
-  let found = count(part.code);
+  let found = count(part.code, part.codeAndStrings);
   if (depth < 4) for (const script of shellInlineScripts(part)) found += countInShell(scanFile(script, "shell", { embedded: true }).parts[0], count, depth + 1);
   return found;
 }
@@ -936,6 +936,15 @@ if (ARGS.includes("--expired")) {
     assert.equal(js('if (spawnSync("pgrep", ["-f", main]).status === 0) throw new Error(names[0]);'), 0);
     assert.equal(js('for (const pid of spawnSync("pgrep", ["-f", main]).stdout.trim().split("\\n")) process.kill(+pid);\nconst first = rows[0];'), 0);
     assert.equal(js('function all() {\n  const r = spawnSync("pgrep", ["-f", main]);\n  return r.stdout.split("\\n");\n}\nconst first = (r) => r.stdout[0];'), 0);
+    for (const one of ["sed -n '1p'", 'sed "1q"', "head -n '1'", 'tail -n "1" 2>/dev/null', "awk 'NR == 1'", "awk NR==1", "awk 'NR == 1 { print $1 }'"]) assert.equal(shell(`pid="$(pgrep -f "$app" 2>&1 | \\\n  ${one})"`), 1, one);
+    for (const many of ["sed -n '1p;3p'", "head -n '10'", "awk 'NR == 10'", "awk 'NR == 1 { next } { print }'", "awk 'NR == 1 || NR == 3'", "grep 'x | head -1 y'"]) assert.equal(shell(`pids="$(pgrep -f "$app" 2>&1 | \\\n  ${many})"`), 0, many);
+    assert.equal(js('const [pid] = spawnSync("pgrep", ["-f", main]).stdout.trim().split("\\n");'), 1);
+    assert.equal(js('if (!this.pid) [this.pid] = (await run("pgrep", ["-f", main])).stdout.split("\\n").map(Number);'), 1);
+    assert.equal(js('const [pid, ...rest] = spawnSync("pgrep", ["-f", main]).stdout.split("\\n");'), 0);
+    assert.equal(js('found[name] = spawnSync("pgrep", ["-f", main]).stdout.split("\\n");'), 0);
+    assert.equal(js('const [pid] = spawnSync("pgrep", ["-x", "Dock"]).stdout.split("\\n");'), 0);
+    assert.equal(js(`const source = 'run("pgrep", ["-n", "-f", exe])';`), 0);
+    assert.equal(js('const text = `${run("pgrep", ["-n", "-f", exe]).stdout}`;'), 1);
   });
   test("a bare mkdir lock counts inside a bash -c or sh -c script and as a silenced mkdir that branches (#12208)", () => {
     const locks = (src, path = "scripts/hello.sh") => violationsOf(path, `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
