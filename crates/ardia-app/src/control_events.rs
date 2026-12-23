@@ -1905,11 +1905,7 @@ impl AppCoordinator {
         use ardia_engine::EngineEvent;
         match event {
             EngineEvent::RendererGone { tab, status, code } => {
-                if self
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    || !wanted("tab.crashed")
-                {
+                if self.pages_end_with_the_app() || !wanted("tab.crashed") {
                     return;
                 }
                 if let Some(state_tab) = self.state_tab(*tab) {
@@ -2038,7 +2034,7 @@ pub fn subscribed(connection: u64) -> bool {
 pub(crate) mod regressions;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2179,6 +2175,10 @@ mod tests {
             redacted(&json!({"url": "https://a.test/p?token=1#x", "urls": ["https://b.test/?q"]})),
             json!({"url": "https://a.test/p", "urls": ["https://b.test/"]})
         );
+    }
+
+    pub(crate) fn last_reported_url(tab: &TabId) -> Option<String> {
+        with_book(|book| book.commits.get(tab).map(|commit| commit.url.clone()))
     }
 
     struct Lines(Arc<Mutex<Vec<u8>>>);

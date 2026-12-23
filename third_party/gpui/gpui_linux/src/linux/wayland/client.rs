@@ -92,9 +92,10 @@ use super::{
 use crate::fast::click_count::ClickCount;
 use crate::linux::{
     LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
-    cursor_style_to_icon_names, get_xkb_compose_state, keystroke_from_xkb,
-    keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context, open_uri_internal,
-    read_fd_with_timeout, reveal_path_internal,
+    compose::Compose,
+    cursor_style_to_icon_names, keystroke_from_xkb, keystroke_underlying_dead_key,
+    modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
+    reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -201,7 +202,7 @@ fn set_ime_cursor_rectangle_after_done(
 
 /// Pacing for retry ticks: a fixed 60Hz interval. Retries only occur for throttled or
 /// failed-present frames, so matching the output's actual refresh rate wouldn't be observable.
-const FRAME_RETRY_INTERVAL: Duration = Duration::from_micros(16_667);
+pub(crate) const FRAME_RETRY_INTERVAL: Duration = Duration::from_micros(16_667);
 
 pub(crate) fn take_startup_activation_token_from_environment() -> Option<String> {
     let token = std::env::var(XDG_ACTIVATION_TOKEN_ENV_VAR)
@@ -400,7 +401,7 @@ pub(crate) struct WaylandClientState {
     output_globals: HashMap<u32, ObjectId>,
     keyboard_layout: LinuxKeyboardLayout,
     keymap_state: Option<xkb::State>,
-    compose_state: Option<xkb::compose::State>,
+    compose: Compose,
     drag: DragState,
     external_drag: Option<ExternalDrag>,
     click: ClickCount,
@@ -662,7 +663,8 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
 }
 
 impl<DataOffer, Window> DragState<DataOffer, Window> {
-    fn begin_uri_read(&mut self) -> u64 {
+    fn begin_uri_read(&mut self, position: Point<Pixels>) -> u64 {
+        self.position = position;
         self.invalidate_uri_read();
         self.uri_read_generation
     }
@@ -696,6 +698,15 @@ where
     DataOffer: FileDragDataOffer + Clone,
     Window: Clone,
 {
+    fn handle_motion(&mut self, position: Point<Pixels>) -> Option<(Window, PlatformInput)> {
+        self.position = position;
+        let window = self.window.clone()?;
+        Some((
+            window,
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+        ))
+    }
+
     fn handle_leave(&mut self) -> Option<(Window, PlatformInput)> {
         self.invalidate_uri_read();
         let window = self.window.clone()?;
@@ -727,7 +738,6 @@ where
         generation: u64,
         data_offer: DataOffer,
         window: Window,
-        position: Point<Pixels>,
         paths: gpui::ExternalPaths,
     ) -> Option<(Window, PlatformInput)> {
         if !self.is_uri_read_current(generation) {
@@ -737,10 +747,12 @@ where
 
         self.data_offer = Some(data_offer);
         self.window = Some(window.clone());
-        self.position = position;
         Some((
             window,
-            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
+            PlatformInput::FileDrop(FileDropEvent::Entered {
+                position: self.position,
+                paths,
+            }),
         ))
     }
 }
@@ -1126,7 +1138,7 @@ impl WaylandClientStatePtr {
     /// Queue a retry tick for `surface_id` one refresh interval from now. An immediate
     /// retry would spin against the frame-rate throttle that deferred the draw in the
     /// first place.
-    pub fn schedule_frame_retry(&self, surface_id: &ObjectId) {
+    pub fn schedule_frame_retry(&self, surface_id: &ObjectId, delay: Duration) {
         let client = self.get_client();
         let state = client.borrow();
         let host = state.host.as_ref().map(|host| host.host.clone());
@@ -1143,7 +1155,7 @@ impl WaylandClientStatePtr {
                 window.retry_timer_fired(deadline);
             }
         });
-        if !schedule_once(host, &loop_handle, FRAME_RETRY_INTERVAL, fire) {
+        if !schedule_once(host, &loop_handle, delay, fire) {
             log::error!("Failed to schedule frame retry");
         }
     }
@@ -1322,7 +1334,7 @@ impl WaylandClientStatePtr {
         state.ime_waiting_for_host_release = false;
         state.repeat.current_id += 1;
         state.repeat.current_keycode = None;
-        if let Some(compose) = state.compose_state.as_mut() {
+        if let Some(compose) = state.compose.loaded() {
             compose.reset();
         }
         state.pre_edit_text = None;
@@ -1597,7 +1609,7 @@ impl WaylandClientStatePtr {
             let Some(window) = state.pending_keyboard_leave.take() else {
                 return;
             };
-            if let Some(ref mut compose) = state.compose_state {
+            if let Some(compose) = state.compose.loaded() {
                 compose.reset();
             }
             state.pre_edit_text.take();
@@ -2082,7 +2094,7 @@ impl WaylandConnection {
             common,
             keyboard_layout: LinuxKeyboardLayout::new(UNKNOWN_KEYBOARD_LAYOUT_NAME),
             keymap_state: None,
-            compose_state: None,
+            compose: Compose::load_and_follow_edits(),
             drag: DragState {
                 data_offer: None,
                 window: None,
@@ -3187,7 +3199,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 };
                 state.repeat.keymap_replaced();
                 state.keymap_state = Some(xkb::State::new(&keymap));
-                state.compose_state = get_xkb_compose_state(&xkb_context);
+                state.compose.keymap_changed();
                 drop(state);
 
                 this.handle_keyboard_layout_change();
@@ -3207,7 +3219,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     state.last_active_window = Some(window.clone());
                 }
                 if previous.is_some() {
-                    if let Some(ref mut compose) = state.compose_state {
+                    if let Some(compose) = state.compose.loaded() {
                         compose.reset();
                     }
                     state.pre_edit_text.take();
@@ -3366,7 +3378,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                     wl_keyboard::KeyState::Pressed if !plan.modifier => {
                         let mut keystroke =
                             keystroke_from_xkb(keymap_state, state.modifiers, keycode);
-                        if let Some(mut compose) = state.compose_state.take() {
+                        if let Some(mut compose) = state.compose.take() {
                             compose.feed(keysym);
                             match compose.status() {
                                 xkb::Status::Composing => {
@@ -3404,7 +3416,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                                 }
                                 _ => {}
                             }
-                            state.compose_state = Some(compose);
+                            state.compose.put_back(compose);
                         }
                         let input = PlatformInput::KeyDown(KeyDownEvent {
                             keystroke: keystroke.clone(),
@@ -3789,7 +3801,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                 window.handle_ime(ImeInput::UnmarkText);
                                 state = client.borrow_mut();
                             } else if let (Some(text), Some(compose)) =
-                                (state.pre_edit_text.take(), state.compose_state.as_mut())
+                                (state.pre_edit_text.take(), state.compose.loaded())
                             {
                                 compose.reset();
                                 drop(state);
@@ -4161,7 +4173,8 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     ) else {
                         return;
                     };
-                    let uri_read_generation = state.drag.begin_uri_read();
+                    let uri_read_generation =
+                        state.drag.begin_uri_read(Point::new(x.into(), y.into()));
 
                     const ACTIONS: DndAction = DndAction::Copy;
                     data_offer.set_actions(ACTIONS, ACTIONS);
@@ -4205,7 +4218,6 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                     }
                                 })
                                 .collect();
-                            let position = Point::new(x.into(), y.into());
 
                             // Prevent dropping text from other programs.
                             if paths.is_empty() {
@@ -4221,7 +4233,6 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 uri_read_generation,
                                 data_offer,
                                 drag_window,
-                                position,
                                 gpui::ExternalPaths(paths),
                             );
 
@@ -4234,13 +4245,11 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                 }
             }
             wl_data_device::Event::Motion { x, y, .. } => {
-                let Some(drag_window) = state.drag.window.clone() else {
+                let Some((drag_window, input)) =
+                    state.drag.handle_motion(Point::new(x.into(), y.into()))
+                else {
                     return;
                 };
-                let position = Point::new(x.into(), y.into());
-                state.drag.position = position;
-
-                let input = PlatformInput::FileDrop(FileDropEvent::Pending { position });
                 drop(state);
                 drag_window.handle_input(input);
             }
@@ -5174,7 +5183,6 @@ mod tests {
             generation,
             data_offer,
             window,
-            Point::default(),
             gpui::ExternalPaths(SmallVec::from_vec(vec![PathBuf::from("/tmp/file")])),
         )
     }
@@ -5189,10 +5197,32 @@ mod tests {
     }
 
     #[test]
+    fn motion_during_uri_read_updates_enter_and_drop_positions() {
+        let mut drag = drag_state();
+        let generation = drag.begin_uri_read(point(px(120.), px(180.)));
+        let latest = point(px(460.), px(180.));
+        assert!(drag.handle_motion(latest).is_none());
+
+        let entered =
+            complete_drag_uri_read(&mut drag, generation, FakeDataOffer::new("A"), "window A");
+        let Some((_, PlatformInput::FileDrop(FileDropEvent::Entered { position, .. }))) = entered
+        else {
+            panic!("expected enter after the file list arrived");
+        };
+        assert_eq!(position, latest);
+        let Some((_, PlatformInput::FileDrop(FileDropEvent::Submit { position }))) =
+            drag.handle_drop()
+        else {
+            panic!("expected a drop");
+        };
+        assert_eq!(position, latest);
+    }
+
+    #[test]
     fn leave_discards_pending_drag_uri_read() {
         let mut drag = drag_state();
         let data_offer = FakeDataOffer::new("A");
-        let generation = drag.begin_uri_read();
+        let generation = drag.begin_uri_read(Point::default());
         let mut entered_windows = Vec::new();
 
         record_entered(drag.handle_leave(), &mut entered_windows);
@@ -5211,7 +5241,7 @@ mod tests {
     fn drop_then_leave_discards_pending_drag_uri_read() {
         let mut drag = drag_state();
         let data_offer = FakeDataOffer::new("A");
-        let generation = drag.begin_uri_read();
+        let generation = drag.begin_uri_read(Point::default());
         let mut entered_windows = Vec::new();
 
         record_entered(drag.handle_drop(), &mut entered_windows);
@@ -5233,12 +5263,12 @@ mod tests {
     fn stale_completion_preserves_newer_drag_destination() {
         let mut drag = drag_state();
         let data_offer_a = FakeDataOffer::new("A");
-        let generation_a = drag.begin_uri_read();
+        let generation_a = drag.begin_uri_read(Point::default());
         let mut entered_windows = Vec::new();
         record_entered(drag.handle_leave(), &mut entered_windows);
 
         let data_offer_b = FakeDataOffer::new("B");
-        let generation_b = drag.begin_uri_read();
+        let generation_b = drag.begin_uri_read(Point::default());
         record_entered(
             complete_drag_uri_read(&mut drag, generation_b, data_offer_b.clone(), "window B"),
             &mut entered_windows,

@@ -38,6 +38,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
+  "phones-pause-a-closed-picture-in-picture",
 ]);
 
 export const NOT_APPLICABLE_REASONS = new Map([
@@ -139,6 +140,24 @@ export function refusalErrors(commands, refusals) {
     }
   }
   return errors;
+}
+
+export function extractUnreadPhoneSettings(testSource) {
+  const list = testSource.match(/static let unreadSettings: Set<SettingsKey> = \[([^\]]*)\]/);
+  if (!list) {
+    throw new Error("Could not find unreadSettings in SettingsItemTests.swift");
+  }
+  return [...list[1].matchAll(/\.(\w+)/g)].map(([, name]) => name);
+}
+
+export function unreadSettingErrors(settings, unread) {
+  return Object.entries(settings).flatMap(([key, entry]) => {
+    const name = String(entry.mobileKey ?? "").split(".").at(-1);
+    const claimed = entry.iphone === "implemented" || entry.iphone === "shared";
+    return claimed && unread.includes(name)
+      ? [`Setting "${key}" claims "${entry.iphone}" on iphone, but the app never reads ${entry.mobileKey} (unreadSettings in SettingsItemTests.swift); set iphone to tracked:#N`]
+      : [];
+  });
 }
 
 export function extractMobileSettings(source) {
@@ -812,6 +831,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
   const desktopSettingsPath = resolve(repoRoot, "crates/ardia-state/src/settings.rs");
   const desktopCommandsPath = resolve(repoRoot, "crates/ardia-state/src/commands.rs");
   const mobileSettingsPath = resolve(repoRoot, "crates/ardia-browsing-core/src/settings/mod.rs");
+  const unreadSettingsPath = resolve(repoRoot, "apps/iphone/ArdiaUI/Tests/ArdiaSettingsTests/SettingsItemTests.swift");
   const mobileStoreLibPath = resolve(repoRoot, "crates/ardia-mobile-store/src/lib.rs");
 
   const matrix = readMatrix(repoRoot);
@@ -840,6 +860,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
         enforceTightRatchet: true,
       }),
       ...refusalErrors(matrix.commands, extractCommandRefusals(desktopCommandsSource, availabilitySource)),
+      ...unreadSettingErrors(matrix.settings, extractUnreadPhoneSettings(readFileSync(unreadSettingsPath, "utf8"))),
       ...desktopStubs.errors,
     ],
     counts: {
