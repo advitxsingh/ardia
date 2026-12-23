@@ -1241,12 +1241,10 @@ impl AppCoordinator {
                 self.close_side_panel_on(window, shown_page);
             }
         } else {
-            self.open_side_panel(window, page, extension_id);
-            if let Some(shown) = shown_page
-                && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
-            {
-                entry.closed_tabs.remove(&shown);
+            if let Some(shown) = &shown_page {
+                self.forget_side_panel_close(window, shown, extension_id);
             }
+            self.open_side_panel(window, page, extension_id);
         }
     }
 
@@ -1300,13 +1298,50 @@ impl AppCoordinator {
                 },
             );
         }
+        if let Some(tab) = &page {
+            self.forget_side_panel_close(window, tab, extension_id);
+        }
         if let Some(entry) = self.bridge.lock().side_panels.get_mut(window) {
-            if let Some(tab) = &page {
-                entry.closed_tabs.remove(tab);
-            }
             entry.opened = SIDE_PANEL_OPENS.fetch_add(1, Ordering::Relaxed) + 1;
         }
         self.sync_side_panel_on(window, page);
+    }
+
+    fn forget_side_panel_close(&self, window: &WindowId, tab: &TabId, extension_id: &str) {
+        let closed = self
+            .bridge
+            .lock()
+            .side_panels
+            .get_mut(window)
+            .is_some_and(|entry| entry.closed_tabs.remove(tab));
+        if !closed {
+            return;
+        }
+        let Some(url) = self
+            .engine_tab(tab)
+            .zip(self.engine())
+            .and_then(|(engine_tab, engine)| engine.side_panel_url(engine_tab, extension_id).ok())
+            .flatten()
+        else {
+            return;
+        };
+        let old_page = {
+            let mut bridge = self.bridge.lock();
+            let Some(entry) = bridge.side_panels.get_mut(window) else {
+                return;
+            };
+            let Some(at) = entry.cards.iter().position(|card| card.url == url) else {
+                return;
+            };
+            let old_page = entry.cards.remove(at).engine_tab;
+            if entry.engine_tab == Some(old_page) {
+                entry.engine_tab = None;
+                entry.hidden = true;
+            }
+            bridge.popup_tabs.remove(&old_page);
+            old_page
+        };
+        self.close_panel_view(old_page);
     }
 
     pub(crate) fn close_side_panel_on_tab(&self, window: &WindowId) {
