@@ -48,6 +48,7 @@ public final class AppModel {
   @ObservationIgnored private var launchLinks: [ReceivedLink] = []
   @ObservationIgnored private var linkEpoch = 0
   @ObservationIgnored private var restoredSurface: Surface?
+  @ObservationIgnored private var modeBeforeSearch: Bool?
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
   @ObservationIgnored public var refreshSpaceScope: () -> Void = {}
@@ -129,11 +130,23 @@ public final class AppModel {
     send(.closeSearch)
   }
 
+  public func openSearch(_ session: SearchSession) {
+    modeBeforeSearch = modeBeforeSearch ?? isIncognito
+    isIncognito = session.incognito
+    send(.openSearch(session))
+  }
+
   public func send(_ event: ShellEvent) {
     let wasOnboarding = shell.isOnboarding
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
+    if event.opensSearch {
+      modeBeforeSearch = modeBeforeSearch ?? isIncognito
+    } else if shell.search == nil, let mode = modeBeforeSearch {
+      modeBeforeSearch = nil
+      if event == .closeSearch, shell.surface != .start { isIncognito = mode }
+    }
     if isSearchClosing, shell.search == nil || event.opensSearch {
       isSearchClosing = false
       searchEpoch += 1
@@ -233,15 +246,14 @@ public final class AppModel {
       if let query, received.origin.actsForThePerson, searchNow(query) { return }
       send(.openSearch(SearchSession(anchor: nil, query: query ?? "", incognito: isIncognito)))
     case .voiceSearch:
-      isIncognito = false
       if canSearchByVoice() {
+        isIncognito = false
         send(.presentCover(.voiceSearch))
       } else {
-        send(.openSearch(SearchSession(anchor: nil, incognito: false)))
+        openSearch(SearchSession(anchor: nil, incognito: false))
       }
     case .incognito:
-      isIncognito = true
-      send(.openSearch(SearchSession(anchor: nil, incognito: true)))
+      openSearch(SearchSession(anchor: nil, incognito: true))
     case .open(let url):
       send(.dismissAll)
       openRouted(url)
