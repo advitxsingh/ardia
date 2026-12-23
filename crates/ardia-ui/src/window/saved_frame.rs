@@ -381,8 +381,11 @@ mod tests {
         let pending = WindowBounds::Windowed(bounds());
         for x11 in [false, true] {
             let last = Rc::new(Cell::new(None));
-            assert!(note_change(&host, &browser.window, &last, pending, x11));
+            cx.simulate_unconfirmed_window_bounds(browser.handle.into(), pending);
             let (restored, _timer) = browser.update(cx, |_, window, cx| {
+                let observed = window.window_bounds();
+                assert_eq!(observed, pending);
+                assert!(note_change(&host, &browser.window, &last, observed, x11));
                 let timer = schedule_save(
                     Arc::clone(&host),
                     browser.window.clone(),
@@ -391,7 +394,7 @@ mod tests {
                     window,
                     cx,
                 );
-                (window.window_bounds(), timer)
+                (WindowBounds::Windowed(window.bounds()), timer)
             });
             assert_ne!(pending, restored);
             cx.run_until_parked();

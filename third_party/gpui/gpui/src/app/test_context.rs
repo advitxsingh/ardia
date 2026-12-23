@@ -481,6 +481,14 @@ impl TestAppContext {
         self.test_window(window_handle).simulate_resize(size);
     }
 
+    pub fn simulate_unconfirmed_window_bounds(
+        &self,
+        window: AnyWindowHandle,
+        bounds: WindowBounds,
+    ) {
+        self.test_window(window).0.lock().unconfirmed_bounds = Some(bounds);
+    }
+
     /// Simulates a change in whether the platform is presenting the window.
     pub fn simulate_window_visibility_change(
         &self,
