@@ -1781,10 +1781,6 @@ mod windows_host {
             (&screen, "screen")
         };
 
-        let page_shows = match kind {
-            PageKind::Composition => PAGE_COLOR,
-            PageKind::Gdi => PAGE_BACKGROUND,
-        };
         let outside = match look.background {
             Some(background) => Expect::Is(background),
             None => Expect::IsNot(PAGE_BACKGROUND),
@@ -1793,12 +1789,12 @@ mod windows_host {
             (
                 "uncovered page",
                 at_device(center([320., 300., 120., 60.], 1.), scale),
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "GPUI drawn under the page",
                 at_device(center(UNDER_PAGE, 1.), scale),
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "popover over the page",
@@ -1819,7 +1815,7 @@ mod windows_host {
             (
                 "page's first column",
                 [page_left, page_middle_y],
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "column left of the page",
@@ -1829,13 +1825,13 @@ mod windows_host {
             (
                 "page's last row",
                 [page_middle_x, page_bottom - 1],
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             ("row below the page", [page_middle_x, page_bottom], outside),
             (
                 "page corner inside",
                 [page_device[0] + 2, page_bottom - 3],
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "page corner outside",
