@@ -27,12 +27,18 @@ public protocol ContentRuleSource: AnyObject {
   var storePrefix: String? { get }
   func ruleLists(isPrivate: Bool) async -> [ContentRuleListSpec]
   func json(for identifier: String) async -> String?
+  func refusedRules(in identifier: String, compiles: @MainActor (String) async -> Bool?) async -> (refused: [String], untested: [String])?
+  func leaveOut(refused: [String], untested: [String])
+  func finished(installed: Set<String>)
   func blockersEnabled(forHost host: String?, isPrivate: Bool) -> Bool
 }
 
 extension ContentRuleSource {
   public var storePrefix: String? { nil }
   public func json(for identifier: String) async -> String? { nil }
+  public func refusedRules(in identifier: String, compiles: @MainActor (String) async -> Bool?) async -> (refused: [String], untested: [String])? { nil }
+  public func leaveOut(refused: [String], untested: [String]) {}
+  public func finished(installed: Set<String>) {}
 }
 
 public final class NoContentRules: ContentRuleSource {

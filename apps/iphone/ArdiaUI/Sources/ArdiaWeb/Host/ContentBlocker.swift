@@ -4,6 +4,7 @@ import WebKit
 
 public final class ContentBlocker {
   public static let defaultReadyTimeout: Duration = .seconds(1)
+  private static let knownGood = #"[{"action":{"type":"block"},"trigger":{"url-filter":"ardia\\.invalid"}}]"#
 
   public var source: any ContentRuleSource {
     didSet {
@@ -62,20 +63,37 @@ public final class ContentBlocker {
     defer {
       if isCurrent() { markReady() }
     }
-    let specs = await activeSource.ruleLists(isPrivate: isPrivate)
+    var specs = await activeSource.ruleLists(isPrivate: isPrivate)
     guard isCurrent(), let store = WKContentRuleListStore.default() else { return }
+    let check = (activeSource.storePrefix ?? "") + "check-" + UUID().uuidString
+    @MainActor func compiles(_ json: String) async -> Bool? {
+      guard isCurrent() else { return nil }
+      let made = try? await store.compileContentRuleList(forIdentifier: check, encodedContentRuleList: json)
+      if made != nil { try? await store.removeContentRuleList(forIdentifier: check) }
+      return isCurrent() ? made != nil : nil
+    }
+    var searched: Set<String> = []
+    var waiting = specs[...]
     var lists: [String: WKContentRuleList] = [:]
-    for spec in specs {
+    while let spec = waiting.popFirst() {
       guard isCurrent() else { return }
       if let ready = compiled[spec.storeIdentifier] {
         lists[spec.storeIdentifier] = ready
       } else if let found = try? await store.contentRuleList(forIdentifier: spec.storeIdentifier) {
         lists[spec.storeIdentifier] = found
       } else if let json = spec.json.isEmpty ? await activeSource.json(for: spec.identifier) : spec.json,
-        json.utf8.count <= ContentRuleListSpec.longestJSON,
-        let made = try? await store.compileContentRuleList(forIdentifier: spec.storeIdentifier, encodedContentRuleList: json)
+        json.utf8.count <= ContentRuleListSpec.longestJSON
       {
-        lists[spec.storeIdentifier] = made
+        if let made = try? await store.compileContentRuleList(forIdentifier: spec.storeIdentifier, encodedContentRuleList: json) {
+          lists[spec.storeIdentifier] = made
+        } else if searched.insert(spec.identifier).inserted,
+          let found = await refusedRules(in: spec.identifier, of: activeSource, compiles: compiles), isCurrent()
+        {
+          activeSource.leaveOut(refused: found.refused, untested: found.untested)
+          specs = await activeSource.ruleLists(isPrivate: isPrivate)
+          lists = lists.filter { list in specs.contains { $0.storeIdentifier == list.key } }
+          waiting = specs[...]
+        }
       }
     }
     guard isCurrent() else { return }
@@ -92,6 +110,15 @@ public final class ContentBlocker {
     for entry in installedOn.values {
       apply(to: entry.controller, enabled: entry.enabled)
     }
+    activeSource.finished(installed: Set(lists.keys))
+  }
+
+  private func refusedRules(in identifier: String, of source: any ContentRuleSource, compiles: @MainActor (String) async -> Bool?) async -> (refused: [String], untested: [String])? {
+    guard await compiles(Self.knownGood) == true,
+      let found = await source.refusedRules(in: identifier, compiles: compiles), !found.refused.isEmpty,
+      await compiles(Self.knownGood) == true
+    else { return nil }
+    return found
   }
 
   private func resumeWaiter(_ id: UUID) {
