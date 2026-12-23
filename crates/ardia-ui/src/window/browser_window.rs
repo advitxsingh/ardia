@@ -995,6 +995,7 @@ impl BrowserWindowView {
         if tabs
             .iter()
             .any(|tab| in_window(next, tab) || in_window(&self.state, tab))
+            || self.lists_a_page_that_started_or_stopped(next, tabs)
         {
             return true;
         }

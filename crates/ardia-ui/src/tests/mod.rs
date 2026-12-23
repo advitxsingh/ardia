@@ -65,6 +65,7 @@ mod hot_path_scaling;
 mod hot_reload;
 mod hover_card_aim;
 mod hover_card_fade;
+mod hover_card_reload;
 mod hover_flicker;
 mod import_steps;
 pub(crate) mod interactive_motion;
