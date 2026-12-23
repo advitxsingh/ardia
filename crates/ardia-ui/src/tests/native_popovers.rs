@@ -268,8 +268,18 @@ fn both_native_popovers_follow_the_interface_style(cx: &mut TestAppContext) {
 }
 
 fn anchor_of(browser: &Browser) -> gpui::Bounds<gpui::Pixels> {
-    let all = shown(browser);
-    let anchor = &all[0]["anchor"];
+    let latest = browser
+        .host
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            HostCall::ShowPopover(json) | HostCall::UpdatePopover(json) => Some(json),
+            _ => None,
+        })
+        .next_back()
+        .expect("a native popover");
+    let panel: serde_json::Value = serde_json::from_str(&latest).expect("json");
+    let anchor = &panel["anchor"];
     let value = |index: usize| gpui::px(anchor[index].as_f64().expect("anchor") as f32);
     gpui::Bounds::new(
         gpui::point(value(0), value(1)),
@@ -318,6 +328,60 @@ fn a_sidebar_address_bar_anchors_the_native_popover_on_its_button(cx: &mut TestA
         .expect("site button");
     toggle_site_controls(&browser, cx);
     assert_close(anchor_of(&browser), button);
+}
+
+#[gpui::test]
+fn an_insecure_sidebar_page_keeps_site_controls_on_the_button_that_opened_them(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::PageUpdate;
+    use ardia_state::settings::SettingsPatch;
+    use ardia_state::tabs::SecurityState::{Insecure, Secure};
+
+    let secured = |security| PageUpdate {
+        security: Some(security),
+        ..PageUpdate::default()
+    };
+    let (lock, sliders) = ("field-site", "field-site-trailing");
+    for (pressed, anchored) in [(Some(lock), lock), (Some(sliders), sliders), (None, lock)] {
+        let browser = Browser::open(cx);
+        let tab = browser.new_tab(cx, "http://localhost:3000/");
+        browser.host.set_native_popovers(true);
+        browser.update_page(cx, &tab, secured(Insecure));
+        apply_settings_and_redraw(
+            &browser,
+            cx,
+            SettingsPatch::new()
+                .set("addressBar", "sidebar")
+                .set("addressBarButtons", "hover"),
+        );
+        let point_at = |cx: &mut TestAppContext, at| {
+            let mut visual = browser.visual(cx);
+            visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            visual.run_until_parked();
+            browser.redraw(cx);
+        };
+        assert!(browser.bounds(cx, sliders).is_none());
+        if pressed == Some(sliders) {
+            let actions = browser.drawn(cx, "arc-address-actions").center();
+            point_at(cx, actions);
+        }
+        match pressed {
+            Some(button) => browser.click(cx, button),
+            None => toggle_site_controls(&browser, cx),
+        }
+        browser.redraw(cx);
+        assert_close(anchor_of(&browser), browser.drawn(cx, anchored));
+        point_at(cx, gpui::point(gpui::px(600.0), gpui::px(400.0)));
+        assert!(browser.bounds(cx, sliders).is_some());
+        assert_close(anchor_of(&browser), browser.drawn(cx, anchored));
+        browser.update_page(cx, &tab, secured(Secure));
+        browser.redraw(cx);
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, lock).is_none());
+        assert_close(anchor_of(&browser), browser.drawn(cx, sliders));
+        assert_eq!(shown(&browser).len(), 1);
+    }
 }
 
 #[gpui::test]

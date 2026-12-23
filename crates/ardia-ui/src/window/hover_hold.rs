@@ -62,7 +62,7 @@ struct FieldBounds {
     sidebar_actions: Option<Bounds<Pixels>>,
     toolbar: HashMap<TabId, Bounds<Pixels>>,
     single_site_toolbar: Option<(TabId, Bounds<Pixels>)>,
-    site_sidebar: Option<Bounds<Pixels>>,
+    site_sidebar: HashMap<&'static str, Bounds<Pixels>>,
     toolbar_triggers: HashMap<(TabId, &'static str), MeasuredTrigger>,
 }
 
@@ -78,7 +78,21 @@ pub struct ToolbarPopoverAnchor {
     pub fallback: Bounds<Pixels>,
 }
 
+pub const SIDEBAR_SITE_LEADING: &str = "field-site";
+pub const SIDEBAR_SITE_TRAILING: &str = "field-site-trailing";
+
 impl ToolbarPopoverAnchor {
+    pub fn sidebar_site_trailing() -> Self {
+        Self {
+            trigger: SIDEBAR_SITE_TRAILING,
+            ..Self::default()
+        }
+    }
+
+    pub fn in_sidebar(self) -> bool {
+        self.trigger == SIDEBAR_SITE_TRAILING
+    }
+
     pub fn bounds(self, window: &str, tab: &TabId) -> Bounds<Pixels> {
         FIELD_BOUNDS
             .with(|map| {
@@ -269,25 +283,33 @@ pub fn retain_toolbar_popover_triggers(window: &str, keep: impl Fn(&TabId) -> bo
     });
 }
 
-fn record_sidebar_site_button(window: &str, bounds: Bounds<Pixels>) {
+fn record_sidebar_site_button(window: &str, id: &'static str, bounds: Bounds<Pixels>) -> bool {
     FIELD_BOUNDS.with(|map| {
         let mut map = map.borrow_mut();
         let entry = map.entry(window.to_owned()).or_default();
-        entry.site_sidebar = Some(bounds);
-    });
-}
-
-pub fn sidebar_site_button_bounds(window: &str) -> Option<Bounds<Pixels>> {
-    FIELD_BOUNDS.with(|map| {
-        map.borrow()
-            .get(window)
-            .and_then(|entry| entry.site_sidebar)
+        entry.site_sidebar.insert(id, bounds) != Some(bounds)
     })
 }
 
-pub fn sidebar_site_button_probe(window: String) -> AnyElement {
+pub fn sidebar_site_button_bounds(window: &str, id: &str) -> Option<Bounds<Pixels>> {
+    FIELD_BOUNDS.with(|map| {
+        map.borrow()
+            .get(window)
+            .and_then(|entry| entry.site_sidebar.get(id).copied())
+    })
+}
+
+pub fn sidebar_site_button_probe(c: &Chrome, id: &'static str) -> AnyElement {
+    let owner = c.window.id.as_str().to_owned();
+    let tracks_open_popover = c.window.chrome.popover == Some(Popover::SiteControls)
+        && c.active
+            .is_some_and(|tab| crate::content::toolbar::insecure(tab));
     canvas(
-        move |bounds, _, _| record_sidebar_site_button(&window, bounds),
+        move |bounds, window, _| {
+            if record_sidebar_site_button(&owner, id, bounds) && tracks_open_popover {
+                window.request_animation_frame();
+            }
+        },
         |_, _, _, _| {},
     )
     .absolute()

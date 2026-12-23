@@ -188,7 +188,8 @@ fn popover_place(
 
 pub(crate) fn toolbar_button_anchor(c: &Chrome, popover: &Popover) -> Option<Rect> {
     let (tab, kind, anchor) = c.ui.toolbar_popover.as_ref()?;
-    (!c.layout.sidebar_shows_address() && kind == popover && c.is_active(tab))
+    let in_toolbar = !c.layout.sidebar_shows_address() && !anchor.in_sidebar();
+    (in_toolbar && kind == popover && c.is_active(tab))
         .then(|| logical_anchor(anchor.bounds(c.window.id.as_str(), tab)))
 }
 
@@ -202,6 +203,25 @@ fn logical_anchor(button: gpui::Bounds<gpui::Pixels>) -> Rect {
     )
 }
 
+fn sidebar_site_button(c: &Chrome) -> &'static str {
+    use crate::window::hover_hold::{SIDEBAR_SITE_LEADING, SIDEBAR_SITE_TRAILING};
+    let always =
+        c.state.settings.address_bar_buttons == ardia_state::settings::AddressBarButtons::Always;
+    let insecure = c
+        .active
+        .is_some_and(|tab| crate::content::toolbar::insecure(tab));
+    let shown = crate::sidebar::field_buttons(always, true, insecure);
+    let pressed_trailing =
+        c.ui.toolbar_popover
+            .as_ref()
+            .is_some_and(|(tab, _, anchor)| anchor.in_sidebar() && c.is_active(tab));
+    if shown.leading && !(pressed_trailing && shown.site_controls) {
+        SIDEBAR_SITE_LEADING
+    } else {
+        SIDEBAR_SITE_TRAILING
+    }
+}
+
 pub fn native_site_anchor(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect {
     const ARROW_INSET: f32 = 14.0;
     if let Some(anchor) = toolbar_button_anchor(c, &Popover::SiteControls) {
@@ -209,7 +229,7 @@ pub fn native_site_anchor(c: &Chrome, page: Rect, sidebar_toggle: bool) -> Rect 
     }
     let window = c.window.id.as_str();
     let measured = if c.layout.sidebar_shows_address() {
-        crate::window::hover_hold::sidebar_site_button_bounds(window)
+        crate::window::hover_hold::sidebar_site_button_bounds(window, sidebar_site_button(c))
     } else {
         c.active
             .filter(|tab| c.state.split_of(tab.id.as_str()).is_none())

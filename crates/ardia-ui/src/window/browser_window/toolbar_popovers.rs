@@ -23,14 +23,18 @@ impl BrowserWindowView {
         next: &mut Arc<BrowserState>,
         revision: &mut u64,
     ) {
-        let Some((tab, popover, _)) = &self.ui.toolbar_popover else {
+        let Some((tab, popover, anchor)) = &self.ui.toolbar_popover else {
             return;
         };
         let browser = next.window(self.window_id.as_str());
         if browser.and_then(|browser| browser.chrome.popover.as_ref()) != Some(popover) {
             self.ui.toolbar_popover = None;
         } else if browser.and_then(|browser| browser.active_tab()) != Some(tab) {
+            let follows_active_tab = anchor.in_sidebar();
             self.ui.toolbar_popover = None;
+            if follows_active_tab {
+                return;
+            }
             self.host.dispatch(Action::SetPopover {
                 window: self.window_id.clone(),
                 popover: None,

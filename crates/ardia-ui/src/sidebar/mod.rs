@@ -64,7 +64,7 @@ use crate::content::toolbar::{sidebar_field_accessories, sidebar_field_extension
 use crate::scale::px;
 use crate::window::place_at::PlaceAt;
 use ardia_state::ProfileId;
-use ardia_state::windows::WindowKind;
+use ardia_state::windows::{Popover, WindowKind};
 use ardia_theme::layout::sidebar;
 use gpui::{
     AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
@@ -80,6 +80,9 @@ use crate::sidebar::scroll_edge::{
     EDGE_INSET, edge_line, edge_slot, hidden_below, list_edge_lift, scrolled_past_top, span_of,
 };
 use crate::window::chrome::Chrome;
+use crate::window::hover_hold::{
+    SIDEBAR_SITE_LEADING, SIDEBAR_SITE_TRAILING, ToolbarPopoverAnchor, sidebar_site_button_probe,
+};
 use crate::window::layout::{ARC_FIELD_GAP, ARC_FIELD_ROW, Rect};
 pub use empty_field::{EmptyFieldButtons, empty_field_buttons};
 use page_snapshots::CachedPageSnapshot;
@@ -121,7 +124,7 @@ pub fn field_buttons(always: bool, hovered: bool, insecure: bool) -> FieldButton
     let shown = always || hovered;
     FieldButtons {
         leading: always || insecure,
-        site_controls: shown && !always && !insecure,
+        site_controls: shown && (!always || insecure),
         page: shown,
     }
 }
@@ -690,10 +693,8 @@ fn field_control(
     tip: SharedString,
     msg: Msg,
 ) -> AnyElement {
-    let site_controls = matches!(
-        msg,
-        Msg::TogglePopover(ardia_state::windows::Popover::SiteControls)
-    );
+    let site_controls = [SIDEBAR_SITE_LEADING, SIDEBAR_SITE_TRAILING].contains(&id);
+    let opens = site_controls && c.window.chrome.popover != Some(Popover::SiteControls);
     field_control_button(c, id, glyph, active, tip)
         .when(site_controls, |button| {
             button.observed_control(crate::press_telemetry::dead_click::SITE_CONTROLS)
@@ -701,7 +702,7 @@ fn field_control(
         .on_click({
             let emit = c.emit.clone();
             move |_, window, cx| {
-                if site_controls && !active {
+                if opens {
                     ardia_telemetry::counts::count("site_controls_opens_from_sidebar_field");
                 }
                 emit.send(msg.clone(), window, cx);
@@ -715,16 +716,10 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         return Vec::new();
     };
     let p = *c.p;
-    let site_open = matches!(
-        c.window.chrome.popover,
-        Some(ardia_state::windows::Popover::SiteControls)
-    );
+    let site_open = matches!(c.window.chrome.popover, Some(Popover::SiteControls));
     let field_hovered = crate::window::hover_hold::address_field_hovered(c);
     let actions_hovered = crate::window::hover_hold::address_field_buttons_hovered(c);
-    let insecure = matches!(
-        tab.live.security,
-        ardia_state::tabs::SecurityState::Insecure | ardia_state::tabs::SecurityState::Dangerous
-    );
+    let insecure = crate::content::toolbar::insecure(tab);
     let always =
         c.state.settings.address_bar_buttons == ardia_state::settings::AddressBarButtons::Always;
     let shown = field_buttons(always, actions_hovered, insecure);
@@ -735,31 +730,28 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         field_hovered,
         c.state.settings.show_full_url,
     );
-    let site = Msg::TogglePopover(ardia_state::windows::Popover::SiteControls);
     let mut out = Vec::new();
     if shown.leading {
         out.push(
             div()
                 .ml(px(FIELD_CONTROL_INSET))
                 .relative()
-                .child(crate::window::hover_hold::sidebar_site_button_probe(
-                    c.window.id.as_str().to_owned(),
-                ))
+                .child(sidebar_site_button_probe(c, SIDEBAR_SITE_LEADING))
                 .child(field_control(
                     c,
-                    "field-site",
+                    SIDEBAR_SITE_LEADING,
                     if insecure {
                         Icon::LockWarning
                     } else {
                         Icon::Sliders
                     },
-                    site_open,
+                    site_open && !insecure,
                     SharedString::new_static(if insecure {
                         "Connection is not secure"
                     } else {
                         "Site Controls"
                     }),
-                    site.clone(),
+                    Msg::TogglePopover(Popover::SiteControls),
                 ))
                 .into_any_element(),
         );
@@ -825,16 +817,18 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
             div()
                 .flex_none()
                 .relative()
-                .child(crate::window::hover_hold::sidebar_site_button_probe(
-                    c.window.id.as_str().to_owned(),
-                ))
+                .child(sidebar_site_button_probe(c, SIDEBAR_SITE_TRAILING))
                 .child(field_control(
                     c,
-                    "field-site-trailing",
+                    SIDEBAR_SITE_TRAILING,
                     Icon::Sliders,
                     site_open,
                     SharedString::new_static("Site Controls"),
-                    site,
+                    Msg::ToggleToolbarPopover {
+                        tab: tab.id.clone(),
+                        popover: Popover::SiteControls,
+                        anchor: ToolbarPopoverAnchor::sidebar_site_trailing(),
+                    },
                 ))
                 .into_any_element(),
         );
@@ -2252,9 +2246,13 @@ mod tests {
             (b.leading, b.page, b.site_controls)
         };
         assert_eq!(fb(false, false, false), (false, false, false));
+        assert_eq!(fb(false, false, true), (true, false, false));
         assert_eq!(fb(false, true, false), (false, true, true));
-        assert_eq!(fb(false, true, true), (true, true, false));
+        assert_eq!(fb(false, true, true), (true, true, true));
         assert_eq!(fb(true, false, false), (true, true, false));
+        assert_eq!(fb(true, false, true), (true, true, true));
+        assert_eq!(fb(true, true, false), (true, true, false));
+        assert_eq!(fb(true, true, true), (true, true, true));
         assert_eq!(visible_slots(1.0, 4), vec![1]);
         assert_eq!(visible_slots(1.5, 4), vec![1, 2]);
         assert_eq!(visible_slots(-0.2, 4), vec![0]);

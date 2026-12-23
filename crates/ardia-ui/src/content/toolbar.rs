@@ -692,7 +692,7 @@ fn empty_field_text(c: &Chrome) -> AnyElement {
         .into_any_element()
 }
 
-fn insecure(tab: &Tab) -> bool {
+pub(crate) fn insecure(tab: &Tab) -> bool {
     matches!(
         tab.live.security,
         SecurityState::Insecure | SecurityState::Dangerous

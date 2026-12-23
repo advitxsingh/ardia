@@ -246,6 +246,10 @@ mod tests {
         assert_eq!(fit(250.0, hover, 10), 2);
         assert_eq!(fit(300.0, hover, 10), 3);
         assert_eq!(fit(190.0, None, 10), 2);
+        for (always, hovered) in [(true, false), (false, true)] {
+            let insecure = Some(field_buttons(always, hovered, true));
+            assert_eq!([2, 3].map(|pins| fit(190.0, insecure, pins)), [2, 1]);
+        }
         assert_eq!(field_accessory_room(188.0, always, false, false, 0.0), 23.0);
         assert_eq!(
             field_accessory_room(188.0, always, false, false, 50.0),
