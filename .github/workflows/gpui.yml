@@ -657,7 +657,7 @@ jobs:
     name: GPUI Linux (x64) shard ${{ matrix.shard }}
     needs: [plan, linux]
     if: ${{ !cancelled() && needs.linux.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -1153,7 +1153,7 @@ jobs:
     name: GPUI lint (macOS)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_lint == 'true' }}
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never

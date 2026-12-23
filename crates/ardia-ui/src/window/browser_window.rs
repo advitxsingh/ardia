@@ -1250,7 +1250,7 @@ impl BrowserWindowView {
                 {
                     ardia_telemetry::counts::count("page_focus_returns_after_bar");
                 }
-                if self.menu_or_prompt_holds_keys() {
+                if self.menu_or_prompt_holds_keys(cx) {
                     self.focus_tab = None;
                     if self.panel.input.focus_handle(cx).is_focused(window) {
                         window.focus(&self.focus, cx);
@@ -2010,7 +2010,7 @@ impl BrowserWindowView {
             && self.state.shown_peek(self.window_id.as_str()).is_none()
             && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
         {
-            if self.menu_or_prompt_holds_keys() {
+            if self.menu_or_prompt_holds_keys(cx) {
                 self.focus_tab = None;
                 return;
             }
@@ -3626,15 +3626,21 @@ impl BrowserWindowView {
         }
     }
 
-    fn menu_blocks_commit_focus(&self) -> bool {
+    fn menu_blocks_commit_focus(&self, cx: &App) -> bool {
         self.ui.menu.is_some()
             || self.menu_overlay_active
+            || self.bookmarks_menu_open(cx)
             || crate::window::hover_hold::native_menu_shown_in(self.gpui_window)
             || self.host.native_menu_open()
     }
 
-    fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId) {
-        if self.removed || !self.menu_blocks_commit_focus() {
+    fn bookmarks_menu_open(&self, cx: &App) -> bool {
+        let active = self.active_tab().map(|tab| tab.id.clone());
+        crate::bookmarks_bar::menu_open_over(&self.window_id, active.as_ref(), cx)
+    }
+
+    fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId, cx: &App) {
+        if self.removed || !self.menu_blocks_commit_focus(cx) {
             ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
         } else if !self.commit_refocus_after_menu.contains(&tab) {
             self.commit_refocus_after_menu.push(tab);
@@ -3645,16 +3651,16 @@ impl BrowserWindowView {
         if self.page_keeps_keys_after_commit(&tab, window, cx) {
             self.focus_committed_page(tab, window, cx);
         } else {
-            self.defer_commit_refocus_or_leave_to_chrome(tab);
+            self.defer_commit_refocus_or_leave_to_chrome(tab, cx);
         }
     }
 
-    fn menu_or_prompt_holds_keys(&self) -> bool {
-        self.menu_blocks_commit_focus() || self.confirm_close
+    fn menu_or_prompt_holds_keys(&self, cx: &App) -> bool {
+        self.menu_blocks_commit_focus(cx) || self.confirm_close
     }
 
     fn retry_page_focus_after_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.removed || self.menu_or_prompt_holds_keys() {
+        if self.removed || self.menu_or_prompt_holds_keys(cx) {
             return;
         }
         for tab in std::mem::take(&mut self.commit_refocus_after_menu) {
@@ -3681,7 +3687,7 @@ impl BrowserWindowView {
                         } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
                             Some(Arc::clone(&this.host))
                         } else {
-                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone());
+                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
                             None
                         }
                     })
@@ -3715,7 +3721,7 @@ impl BrowserWindowView {
             || !holds_focus
             || self.panel.is_open()
             || self.ui.rename.is_some()
-            || self.menu_blocks_commit_focus()
+            || self.menu_blocks_commit_focus(cx)
             || self.overlay_state.occludes_page
             || self.field_holds_focus(window, cx)
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
@@ -3875,7 +3881,7 @@ impl BrowserWindowView {
         if active == self.focus_tab {
             return;
         }
-        if self.menu_or_prompt_holds_keys() {
+        if self.menu_or_prompt_holds_keys(cx) {
             self.focus_tab = None;
             if self.chrome_free_for_page(window, cx) {
                 window.focus(&self.focus, cx);
@@ -5853,7 +5859,7 @@ impl BrowserWindowView {
         self.settle_owed_page_focus(window, cx);
         if (active.as_ref().map(|tab| &tab.id) != self.focus_tab.as_ref()
             || !self.commit_refocus_after_menu.is_empty())
-            && !self.menu_or_prompt_holds_keys()
+            && !self.menu_or_prompt_holds_keys(cx)
         {
             let view = cx.weak_entity();
             window.defer(cx, move |window, cx| {
