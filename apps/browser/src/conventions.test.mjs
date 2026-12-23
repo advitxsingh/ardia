@@ -9,6 +9,7 @@ import {
   ACCEPTED_RISK_LISTS,
   annotationSkipMarkers,
   helpExempt,
+  jsOutputAtExit,
   jsRcShells,
   jsSkipMarkers,
   jsSleeps,
@@ -25,7 +26,7 @@ import {
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
@@ -478,6 +479,7 @@ function houseRules(path, src, lang, parts, add, markers) {
   }
   if (TEST_FILE.test(path)) {
     for (const part of parts) if (part.lang === "js") add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
+    for (const part of parts) if (part.lang === "js") add("exit-output", path, jsOutputAtExit(part.code, part.codeAndStrings));
   }
   for (const part of parts) {
     if (part.lang !== "shell") continue;
@@ -885,6 +887,21 @@ if (ARGS.includes("--expired")) {
     assert.equal(rc('spawnSync("bash", ["-c", s], { env, encoding: "utf8" });\n'), 0);
     assert.equal(rc('spawnSync("sh", ["-c", s], { env: { A: "1" } });\n'), 0);
     assert.equal(rc('spawnSync("bash", ["-c", s], { env: { A: "1" } });\n', "scripts/ci/hello.mjs"), 0);
+  });
+  test("a test that reads a child's gathered output at its exit counts, since output can still come until close (#15519)", () => {
+    const early = (rest, path = "scripts/hello.test.mjs") => violationsOf(path, `test("a", async () => {\n  const child = spawn("a", []);\n  let out = "";\n${rest}\n});\n`)["exit-output"] ?? 0;
+    const gather = 'child.stdout.on("data", (chunk) => (out += chunk));\n';
+    const waits = (event) => `assert.equal(await new Promise((done) => { child.once("${event}", done); }), 0);\n`;
+    assert.equal(early(`${gather}${waits("exit")}assert.match(out, /a/);`), 1);
+    assert.equal(early(`${gather}const ended = new Promise((done) => child.on("exit", (code) => done({ code, out })));`), 1);
+    assert.equal(early(`${gather}const ended = once(child, "exit").then(([code]) => ({ code, out }));`), 1);
+    assert.equal(early(`for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { out += chunk; });\n${waits("exit")}assert.match(out, /a/);`), 1);
+    assert.equal(early(`${gather}${waits("close")}assert.match(out, /a/);`), 0);
+    assert.equal(early(`${gather}const exited = once(child, "exit");\nconst closed = once(child, "close").then(() => out);`), 0);
+    assert.equal(early(`${gather}await until(() => out.includes("ready"));\n${waits("exit")}`), 0);
+    assert.equal(early(`child.once("exit", () => fail());\nlet seen = "";\nchild.stdout.on("data", (chunk) => { seen += chunk; if (seen.includes("a")) go(); });`), 0);
+    assert.equal(early(waits("exit")), 0);
+    assert.equal(early(`${gather}${waits("exit")}assert.match(out, /a/);`, "scripts/hello.mjs"), 0);
   });
   test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
     const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;

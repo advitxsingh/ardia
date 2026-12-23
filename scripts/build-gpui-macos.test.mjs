@@ -249,7 +249,7 @@ exec /bin/mv "$@"
     const child = spawn("bash", args, { ...options, detached: true, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-    const exited = new Promise((resolve) => child.on("exit", (status, signal) => resolve({ status, signal, stderr })));
+    const exited = new Promise((resolve) => child.on("close", (status, signal) => resolve({ status, signal, stderr })));
     t.after(() => {
       try {
         process.kill(-child.pid, "SIGKILL");

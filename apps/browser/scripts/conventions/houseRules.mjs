@@ -446,6 +446,30 @@ export function jsRcShells(code, codeAndStrings) {
   return found;
 }
 
+const NAMED_SPAWN = /\b(?:const|let|var)\s+([\w$]+)\s*=\s*spawn\s*\(/g;
+const GATHERED_OUTPUT = /\.on\(\s*["'`]data["'`][^;]*?([\w$]+)\s*\+=/g;
+
+export function jsOutputAtExit(code, codeAndStrings) {
+  let found = 0;
+  for (const { 1: name, index } of code.matchAll(NAMED_SPAWN)) {
+    const block = unmatchedOpen(code, index);
+    const end = block < 0 ? code.length : closingBracket(code, block);
+    const scope = codeAndStrings.slice(index, end);
+    const child = name.replaceAll("$", "\\$");
+    const waitsFor = (event) => scope.search(new RegExp(`(?<![\\w$.])(?:${child}\\s*\\.\\s*on(?:ce)?\\(|once\\(\\s*${child}\\s*,)\\s*["'\`]${event}["'\`]`));
+    const exit = waitsFor("exit");
+    if (exit < 0 || waitsFor("close") >= 0 || !new RegExp(`(?<![\\w$.])${child}\\.std(?:out|err)\\b`).test(scope)) continue;
+    let outside = code.slice(index, end);
+    const outputs = [...scope.matchAll(GATHERED_OUTPUT)].map((match) => {
+      const listenerEnd = closingBracket(outside, match.index + ".on".length);
+      outside = outside.slice(0, match.index) + " ".repeat(listenerEnd - match.index) + outside.slice(listenerEnd);
+      return match[1].replaceAll("$", "\\$");
+    });
+    if (outputs.some((output) => new RegExp(`(?<![\\w$.]|\\blet\\s+)${output}(?![\\w$])`).test(outside.slice(exit)))) found++;
+  }
+  return found;
+}
+
 const NOT_FUNCTION_HEAD = /\b(?:if|for|while|switch|catch|with|return|typeof|await|yield|in|of)\s*$/;
 
 function functionStart(code, at) {

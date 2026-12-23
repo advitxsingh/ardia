@@ -887,7 +887,7 @@ async function compositedStart(t, compositorBody, launcherBody, options) {
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
   });
-  const ended = once(child, "exit").then(([code, signal]) => ({ code, signal, stderr }));
+  const ended = once(child, "close").then(([code, signal]) => ({ code, signal, stderr }));
   t.after(() => child.kill("SIGKILL"));
   return { child, ended, ...setup };
 }

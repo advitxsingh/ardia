@@ -360,7 +360,7 @@ test("stopping a --host run stops the command on that Mac, even right as it star
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
-    const exited = new Promise((resolve) => child.once("exit", (code) => resolve(code)));
+    const exited = new Promise((resolve) => child.once("close", (code) => resolve(code)));
     const started = Date.now();
     while (!ready(stdout, stderr) && Date.now() - started < 20_000) await new Promise((r) => setTimeout(r, 20));
     assert.equal(ready(stdout, stderr), true, `${label}: ${stderr}`);

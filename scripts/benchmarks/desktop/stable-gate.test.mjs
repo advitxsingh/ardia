@@ -285,7 +285,7 @@ test("INT or TERM from the lock stops the running bench's whole group, sweeps it
       });
       let stderr = "";
       gate.stderr.on("data", (d) => (stderr += d));
-      const exited = new Promise((resolve) => gate.on("exit", (status, how) => resolve({ status, how })));
+      const exited = new Promise((resolve) => gate.on("close", (status, how) => resolve({ status, how })));
       for (let i = 0; i < 200 && !existsSync(roundPid); i++) await new Promise((r) => setTimeout(r, 100));
       assert.ok(existsSync(roundPid), `${signal}: round 1 never started: ${stderr}`);
       const bench = Number(readFileSync(roundPid, "utf8").trim());
