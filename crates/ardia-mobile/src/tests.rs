@@ -232,7 +232,7 @@ async fn settings_round_trip_and_reject_bad_values() {
     let settings = core.settings();
     assert_eq!(
         settings.get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
     settings
         .set(
