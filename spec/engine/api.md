@@ -353,7 +353,7 @@ only the fields its `size` covers. The table itself starts with `version` and th
    left unanswered, step 1 cancels it. The engine emits `willShutDown`. The app saves what it needs now, while every call still
    answers.
    On Linux and Windows the browsers start closing only once every tab `tab.close` is still closing is gone
-   (`ClosingTabsHold`, 10 s at most): Chromium would take such a tab's silent `beforeunload` answer for the user's
+   (`ClosingTabsHold`, 200 checks 50 ms apart at most): Chromium would take such a tab's silent `beforeunload` answer for the user's
    "Stay" and cancel the quit (#15199).
 3. **Stopping.** Under one process-lifetime lock (a static the engine never destroys), the engine sets its stopping
    flag. `postTask` takes the same lock to check the flag and post, so a task is either posted before the flag or
