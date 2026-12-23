@@ -78,6 +78,20 @@ fn blocked_pop_ups_leave_with_the_document_that_blocked_them() {
         Some("https://here.example"),
         "the prompt names the site the tab is on now"
     );
+
+    if !cfg!(target_os = "macos") {
+        h.engine.emit(EngineEvent::LoadFailed {
+            tab: page,
+            url: "https://unreachable.example/".into(),
+            code: -105,
+            description: "ERR_NAME_NOT_RESOLVED".into(),
+        });
+        h.pump();
+        assert!(
+            held(&tab).is_empty(),
+            "an error page replaces the document, though only Mac also reports a commit for it"
+        );
+    }
 }
 
 fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
