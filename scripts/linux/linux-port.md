@@ -1315,7 +1315,7 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
       release page. An `unsupported` install gets the release page.
   - **Telemetry.** `linux_update_checks`, `linux_update_check_failures`, `linux_update_downloads`,
     `linux_update_download_failures`, `linux_update_installs`, `linux_update_install_failures`,
-    `linux_update_install_password_failures`, `linux_update_install_cancels`, `linux_update_relaunches`,
+    `linux_update_install_password_failures`, `linux_update_install_cancels`,
     `linux_update_offers_<pacman|rpm|flatpak|nix|package>` (counted once the alert with that install's steps has opened,
     under the consent its check began with), `linux_update_arch_instructions_opens`,
     `linux_update_nix_instructions_opens`, `linux_update_release_page_opens`
@@ -2666,6 +2666,15 @@ Mac leaves `source` out too when it doesn't know.
 
 ### A second launch beside a running Ardia
 
+If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an
+already running Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only`
+marker before invoking that mode. In `BasicStartupComplete` the engine checks the original arguments and
+uses the existing `ardia.lock` and control socket protocol. It always exits there, including if the browser
+quit. No renderer starts and no sandbox switch is added. An older engine, a missing socket, files or additional
+switches leave the sandbox refusal in place. Exit zero means the running browser accepted the links for
+processing. An opening rule can still cancel or redirect them. If the connection closes or the reply times out
+after sending, check the running browser before retrying. The launcher never resends an unconfirmed request.
+
 When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
 normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:
 links, a new window, `--incognito`, `chrome://` pages and the rest. That singleton only recognises a running owner
@@ -2883,9 +2892,10 @@ prerequisite for naming the Linux executable `ardia`.
   with `__attribute__((used, retain))` and equal to `kMarker`), so the bytes are certainly in the binary's read-only
   data and packaging can check that the engine binary carries the hand-off. Every message stays one line: folders, paths
   and the running Ardia's reasons have newlines and other control characters escaped (`\n`, `\x1b`) and invalid UTF-8
-  (an unpaired `\ud800` in a reply included) replaced. When every link opened, or none was asked and the Ardia still
-  holds its lock, it prints that Ardia is running with the folder and exits `NORMAL_EXIT_PROCESS_NOTIFIED`, which
-  `ChromeMain` reports as a normal exit. Otherwise it prints one line on stderr naming the folder and why (the socket
+  (an unpaired `\ud800` in a reply included) replaced. When the running Ardia accepts every link, or a launch without
+  links finds it still holding its lock, the engine prints that Ardia is running with the folder. A normal hand-off
+  exits `NORMAL_EXIT_PROCESS_NOTIFIED`, which `ChromeMain` reports as a normal exit. The AppImage’s
+  `--ardia-hand-off-only` mode returns zero directly. Otherwise it prints one line on stderr naming the folder and why (the socket
   belongs to another user or another process, it refused, it sent an invalid reply, it didn't answer or open in time, it
   quit, a switch needs a launch of its own, or the links were more than 64 or not ones it takes from another app) and
   exits `PROFILE_IN_USE` (21); it never opens the profile.
