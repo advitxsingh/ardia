@@ -2667,13 +2667,16 @@ Mac leaves `source` out too when it doesn't know.
 ### A second launch beside a running Ardia
 
 If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an
-already running Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only`
-marker before invoking that mode. In `BasicStartupComplete` the engine checks the original arguments and
-uses the existing `ardia.lock` and control socket protocol. It always exits there, including if the browser
-quit. No renderer starts and no sandbox switch is added. An older engine, a missing socket, files or additional
-switches leave the sandbox refusal in place. Exit zero means the running browser accepted the links for
-processing. An opening rule can still cancel or redirect them. If the connection closes or the reply times out
-after sending, check the running browser before retrying. The launcher never resends an unconfirmed request.
+already running Ardia. It checks for the control socket, for an `ardia.lock` that another process holds, and for the
+engine’s retained `--ardia-hand-off-only` marker before invoking that mode. A crash or a killed Ardia leaves the socket
+file behind, so the socket alone proves nothing. The launcher tests the lock with a shared `flock -n` and lets go at
+once. When it can't tell, for example without `flock` installed, it leaves the decision to the engine. In
+`BasicStartupComplete` the engine checks the original arguments and uses the existing `ardia.lock` and control socket
+protocol. It always exits there, including if the browser quit. No renderer starts and no sandbox switch is added. An
+older engine, a missing socket, a missing or unheld lock, files or additional switches leave the sandbox refusal in
+place. Exit zero means the running browser accepted the links for processing. An opening rule can still cancel or
+redirect them. If the connection closes or the reply times out after sending, check the running browser before
+retrying. The launcher never resends an unconfirmed request.
 
 When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
 normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:
