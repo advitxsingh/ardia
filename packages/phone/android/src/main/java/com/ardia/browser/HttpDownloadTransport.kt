@@ -90,15 +90,20 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
     }
 
     private inner class ConnectionScope {
-        private var client: OkHttpClient? = null
+        private val client = lazy { newClient() }
         private val calls = HashSet<Call>()
         private var ended = false
 
         val isEnded: Boolean get() = synchronized(this) { ended }
 
-        fun newCall(request: Request): Call = synchronized(this) {
-            if (ended) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-            (client ?: newClient().also { client = it }).newCall(request).also { calls += it }
+        fun newCall(request: Request): Call {
+            if (isEnded) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
+            val call = client.value.newCall(request)
+            synchronized(this) {
+                if (ended) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
+                calls += call
+            }
+            return call
         }
 
         fun finished(call: Call) {
@@ -111,7 +116,7 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
                 calls.toList().also { calls.clear() }
             }
             live.forEach { runCatching { it.cancel() } }
-            synchronized(this) { client }?.let(::shutDown)
+            if (client.isInitialized()) shutDown(client.value)
         }
     }
 
