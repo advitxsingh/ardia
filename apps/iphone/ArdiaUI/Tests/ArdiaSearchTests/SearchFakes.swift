@@ -175,18 +175,21 @@ nonisolated final class FakeOmnibox: OmniboxServices {
 
 nonisolated final class FakeFetcher: SuggestionFetching {
   private let state = Mutex<[(URL, Int)]>([])
-  let body: Data
-  let status: Int
+  private let answer: Mutex<(body: Data, status: Int)>
 
   init(body: Data = Data("alpha,beta".utf8), status: Int = 200) {
-    self.body = body
-    self.status = status
+    answer = Mutex((body: body, status: status))
+  }
+
+  func answers(_ body: String, status: Int = 200) {
+    answer.withLock { $0 = (body: Data(body.utf8), status: status) }
   }
 
   var requests: [(URL, Int)] { state.withLock { $0 } }
 
   func fetch(_ url: URL, limit: Int, timeout: Duration) async throws -> Data {
     state.withLock { $0.append((url, limit)) }
+    let (body, status) = answer.withLock { $0 }
     guard status == 200 else { throw SuggestionFetchError.badStatus(status) }
     guard body.count <= limit else { throw SuggestionFetchError.tooLarge }
     return body

@@ -131,6 +131,33 @@ struct SearchQueryTests {
     #expect(fetcher.requests.first?.0.absoluteString.hasSuffix("swift") == true)
   }
 
+  @Test func `web rows stay under the next letters until an answer replaces them or fails`() async {
+    let fetcher = FakeFetcher()
+    let query = makeQuery(omnibox: FakeOmnibox(remote: true, warm: true), fetcher: fetcher)
+    func shown() -> [String] { query.rows.compactMap(\.queryText) }
+    query.update("alph")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    query.update("alpha")
+    #expect(shown() == ["alpha", "beta", "alph"])
+    await settle { sleeper.pending == 1 }
+    query.update("alphab")
+    await settle { sleeper.pending == 1 && sleeper.durations.count == 3 }
+    #expect(shown() == ["alphab", "beta", "alph"])
+    fetcher.answers("gamma")
+    sleeper.advance()
+    await settle { query.rows.count == 2 }
+    #expect(shown() == ["alphab", "gamma"])
+    fetcher.answers("", status: 500)
+    query.update("alphabe")
+    #expect(shown() == ["alphabe", "gamma"])
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 1 }
+    #expect(shown() == ["alphabe"])
+  }
+
   @Test func `new text cancels the suggestion still running in the core`() async {
     let omnibox = FakeOmnibox(remote: false)
     omnibox.hold("swi")

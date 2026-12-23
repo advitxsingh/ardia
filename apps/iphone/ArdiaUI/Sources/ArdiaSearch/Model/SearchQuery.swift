@@ -53,6 +53,7 @@ public final class SearchQuery {
   @ObservationIgnored private var work: Task<Void, Never>?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var scopeFrom = ""
+  @ObservationIgnored private var localIDs: Set<String> = []
 
   public init(
     core: any CoreServices,
@@ -315,7 +316,7 @@ public final class SearchQuery {
         return
       }
       work = Task { [weak self] in
-        try? await self?.fetchRemote(query: query, generation: current, preventInline: preventInline)
+        await self?.showRemote(query: query, generation: current, preventInline: preventInline)
       }
       return
     }
@@ -330,16 +331,27 @@ public final class SearchQuery {
       let local = try await omnibox.suggest(query, options: options(preventInline: preventInline, remote: .none))
       guard current == generation, !Task.isCancelled else { return }
       publish(local, query: query, generation: current)
-      try await fetchRemote(query: query, generation: current, preventInline: preventInline)
+      await showRemote(query: query, generation: current, preventInline: preventInline)
     } catch {
       return
     }
   }
 
-  private func fetchRemote(query: String, generation current: Int, preventInline: Bool) async throws {
-    guard let suggestable = remoteText(for: query), let request = omnibox.remoteRequest(suggestable), let url = URL(string: request) else { return }
+  private func showRemote(query: String, generation current: Int, preventInline: Bool) async {
+    let merged = try? await fetchRemote(query: query, generation: current, preventInline: preventInline)
+    guard current == generation, !Task.isCancelled, !incognito else { return }
+    if let merged {
+      publish(merged, query: query, generation: current, isMerged: true)
+    } else if rows.contains(where: { !localIDs.contains($0.id) }) {
+      rows.removeAll { !localIDs.contains($0.id) }
+      keepHighlightInRange()
+    }
+  }
+
+  private func fetchRemote(query: String, generation current: Int, preventInline: Bool) async throws -> OmniboxResult? {
+    guard let request = remoteRequest(for: query), let url = URL(string: request) else { return nil }
     try await sleep(SearchTiming.remoteDebounce)
-    guard current == generation, !incognito else { return }
+    guard current == generation, !incognito else { return nil }
     remoteFetches += 1
     let body: Data
     do {
@@ -347,15 +359,17 @@ public final class SearchQuery {
       omnibox.remoteAnswered(request, status: 200)
     } catch SuggestionFetchError.badStatus(let status) {
       omnibox.remoteAnswered(request, status: status)
-      return
+      return nil
     }
     try Task.checkCancellation()
-    guard body.count <= SearchTiming.longestRemoteBody, current == generation, !incognito else { return }
+    guard body.count <= SearchTiming.longestRemoteBody, current == generation, !incognito else { return nil }
     let remote = omnibox.parseRemote(body)
-    guard !remote.isEmpty else { return }
-    let merged = try await omnibox.suggest(query, options: options(preventInline: preventInline || completion.isEmpty, remote: remote))
-    guard current == generation, !Task.isCancelled, !incognito else { return }
-    publish(merged, query: query, generation: current)
+    guard !remote.isEmpty else { return nil }
+    return try await omnibox.suggest(query, options: options(preventInline: preventInline || completion.isEmpty, remote: remote))
+  }
+
+  private func remoteRequest(for query: String) -> String? {
+    remoteText(for: query).flatMap { omnibox.remoteRequest($0) }
   }
 
   private func remoteText(for query: String) -> String? {
@@ -378,19 +392,38 @@ public final class SearchQuery {
     )
   }
 
-  private func publish(_ result: OmniboxResult, query: String, generation current: Int) {
+  private func publish(_ result: OmniboxResult, query: String, generation current: Int, isMerged: Bool = false) {
     publishedGenerations.append(current)
     let typed = query.trimmingCharacters(in: .whitespaces)
     let blocked = SearchInput.isBlocked(typed)
     completion = blocked ? "" : result.completion
     let suggestActions = offersSearchActions(typed)
-    rows = Self.typedRows(
+    let answer = Self.typedRows(
       result.items,
       browseForMe: context.browseForMeAvailable && suggestActions ? typed : nil,
       settings: suggestActions && !blocked ? settingsSearch?.suggestions(for: typed) ?? [] : []
     )
-    if let highlighted, !rows.indices.contains(highlighted) { self.highlighted = nil }
+    rows = isMerged ? answer : answer + heldRows(under: answer, query: query)
+    if !isMerged { localIDs = Set(answer.map(\.id)) }
+    keepHighlightInRange()
     reoffer()
+  }
+
+  private func heldRows(under answer: [SearchRow], query: String) -> [SearchRow] {
+    let web = rows.filter { !localIDs.contains($0.id) }
+    guard !web.isEmpty, remoteRequest(for: query) != nil else { return [] }
+    let fresh = Set(answer.map(\.id))
+    let held = (web + rows.filter { localIDs.contains($0.id) }).filter { row in
+      switch row.kind {
+      case .query, .page: !fresh.contains(row.id)
+      default: false
+      }
+    }
+    return Array(held.prefix(max(0, rows.count - answer.count)))
+  }
+
+  private func keepHighlightInRange() {
+    if let highlighted, !rows.indices.contains(highlighted) { self.highlighted = nil }
   }
 
   static func typedRows(_ items: [OmniboxSuggestion], browseForMe: String?, settings: [SettingsSearchResult]) -> [SearchRow] {
