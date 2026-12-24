@@ -1,4 +1,3 @@
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,13 +71,6 @@ fn build_at(version: &str, body: &str) -> Vec<u8> {
     ]))
 }
 
-fn copy_unless_gone(from: &Path, to: &Path) {
-    if let Err(problem) = std::fs::copy(from, to) {
-        let gone = problem.kind() == ErrorKind::NotFound && matches!(from.try_exists(), Ok(false));
-        assert!(gone, "couldn't copy {}: {problem}", from.display());
-    }
-}
-
 fn copy_folder(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -89,7 +81,7 @@ fn copy_folder(from: &Path, to: &Path) {
         } else if kind.is_symlink() {
             client::copy_link(&entry.path(), &target);
         } else if kind.is_file() {
-            copy_unless_gone(&entry.path(), &target);
+            std::fs::copy(entry.path(), target).unwrap();
         }
     }
     std::fs::set_permissions(to, std::fs::metadata(from).unwrap().permissions()).unwrap();
@@ -242,7 +234,18 @@ impl Machine {
         bench.manager = idle_manager(&bench.scratch, &bench.data, &bench.config);
     }
 
+    fn wait_until_sync_has_loaded(&self) {
+        self.pump_main_thread();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while self.run().app.bridge.lock().sync_init.building() {
+            assert!(Instant::now() < deadline, "sync never finished loading");
+            self.pump_main_thread();
+            std::thread::yield_now();
+        }
+    }
+
     fn crash(&mut self) {
+        self.wait_until_sync_has_loaded();
         assert!(self.run().app.store().flush(Duration::from_secs(10)));
         let as_killed = self.bench.scratch.root.join("as-killed");
         copy_folder(&self.bench.data, &as_killed);
