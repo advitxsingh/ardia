@@ -2049,7 +2049,8 @@ longer reached from the GPUI app.
   list the seed lacks. When they select one (German selects `DEU-0`), it copies the default lists' compiled output from
   `ardia-seed/compiled.json.gz` and the seed without its engine, list selection and version, so uBlock Origin selects
   the lists itself, compiles only the missing ones and builds the engine as usual. Without a stored version it still
-  counts as a first install, which lets requests through while lists load, so a slow list download holds no page.
+  counts as a first install, so uBlock Origin holds no request while lists load, and a slow list download holds the
+  first page only as long as Ardia's own navigation hold does.
   Adding a list to the seeded engine would change what is blocked: `$badfilter` only removes filters that aren't in the
   engine yet. Any other profile compiles its own lists. `scripts/ubo/seed.mjs` makes both files in one run: it runs the
   packaged engine headless and offline with a copy of the blocker and a non-headless user agent (a `HeadlessChrome`
