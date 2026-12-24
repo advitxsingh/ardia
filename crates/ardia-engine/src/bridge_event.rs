@@ -95,6 +95,13 @@ impl LinkActivation {
             .map_or(Self::Normal, |t| Self::Token(t.to_owned()))
     }
 
+    pub(crate) fn weight(&self) -> usize {
+        match self {
+            Self::Token(token) => token.len(),
+            _ => 0,
+        }
+    }
+
     pub fn take_for_link(&mut self) -> Self {
         if *self == Self::Background {
             Self::Background
@@ -295,6 +302,10 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         "showRequested" => EngineEvent::ShowRequested {
             window: window?,
             active: flag(event, "active"),
+        },
+        "appLinkShown" => EngineEvent::AppLinkShown {
+            window: window?,
+            activation: LinkActivation::from_wire(event.get("activationToken"), event.get("focus")),
         },
         "closeCancelled" => EngineEvent::WindowCloseCancelled { window: window? },
         "canTakeTabs" => EngineEvent::WindowCanTakeTabs { window: window? },

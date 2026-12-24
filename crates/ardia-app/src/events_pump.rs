@@ -1251,6 +1251,11 @@ impl AppCoordinator {
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
             EngineEvent::ShowRequested { window, active } => self.on_show_requested(window, active),
+            EngineEvent::AppLinkShown { window, activation } => {
+                if let Some(window) = self.state_window(window) {
+                    self.focus_link_window(window, activation, false);
+                }
+            }
             EngineEvent::PopupBlocked { tab, popup } => {
                 if let Some(tab) = self.state_tab(tab) {
                     let window = self.window_of(&tab);

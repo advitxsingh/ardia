@@ -528,7 +528,7 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
-    fn focus_link_window(
+    pub(crate) fn focus_link_window(
         &self,
         window: ardia_state::WindowId,
         activation: LinkActivation,

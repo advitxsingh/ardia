@@ -3788,6 +3788,18 @@
       "detected": false
     },
     {
+      "id": "engine-bridge:appLinkShown",
+      "source": "page",
+      "guard": "Linux: a page can ask Chromium to show the window a new tab opens in, so the show request alone never brings Ardia forward. The host sends appLinkShown only for a tab that was asked for as a foreground tab, whose live original opener (kept by Chromium for noopener too) sits in an app window Ardia doesn't host, while that window is active. It decides when the tab is inserted and spends the decision on the next show request, so a page Ardia hosts can't reuse it, and it drops the event when the window detached or is a hidden one. LinkActivation accepts 1 to 1024 visible ASCII bytes of the activation token, which is never logged. ARDIA_BACKGROUND suppresses the focus.",
+      "checks": [
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#bool OpenedByFocusedApp(",
+        "engine/ardiacore-linux/tests/test_app_host.py#test_only_a_link_from_the_focused_app_window_brings_ardia_forward",
+        "crates/ardia-engine/src/platform/linux.rs#external_links_accept_only_bounded_activation_tokens_and_honor_no_focus",
+        "crates/ardia-app/src/coordinator/tests.rs#an_installed_apps_link_brings_its_window_forward_unless_ardia_runs_in_the_background"
+      ],
+      "detected": false
+    },
+    {
       "id": "engine-bridge:resizeAck",
       "source": "page",
       "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. Only a page shown alone can use its own timing to skip intermediate layouts during a dock slide. Split panes always resize together independently of page timings. Pages never receive the sample. Only a bucketed timing can reach consented telemetry.",

@@ -72,6 +72,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/nix/xdg_util.h"
 #include "base/no_destructor.h"
 #include "base/one_shot_event.h"
 #include "base/path_service.h"
@@ -1203,6 +1204,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
           browser->GetTabStripModel()->GetActiveWebContents();
       const AppTabObserver* observer =
           active ? AppTabObserver::FromWebContents(active) : nullptr;
+      const bool app_link =
+          active && std::exchange(app_link_, nullptr).get() == active;
       if (observer && !observer->key().empty()) {
         const bool pip =
             PictureInPictureWindowManager::GetInstance()->GetWebContents() ==
@@ -1211,6 +1214,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                            .Set("event", "activation")
                            .Set("key", observer->key())
                            .Set("reason", pip ? "pictureInPicture" : "page"));
+      } else if (app_link) {
+        base::nix::CreateXdgActivationToken(
+            base::BindOnce(&LinuxAppHost::ShowAppLink,
+                           weak_factory_.GetWeakPtr(), hosted.parent));
       }
       return true;
     }
@@ -3483,6 +3490,33 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return DesktopNameOfProfile(profile);
   }
 
+  bool OpenedByFocusedApp(content::WebContents* contents) const {
+    if (contents->GetOriginalWindowOpenDisposition() !=
+        WindowOpenDisposition::kNewForegroundTab) {
+      return false;
+    }
+    content::WebContents* opener =
+        contents->GetFirstWebContentsInLiveOriginalOpenerChain();
+    Browser* app = opener ? BrowserOf(opener) : nullptr;
+    return app && app->GetType() == BrowserWindowInterface::TYPE_APP &&
+           !hosted_.contains(app) && app->GetWindow() &&
+           app->GetWindow()->IsActive();
+  }
+
+  void ShowAppLink(uint64_t parent, std::string token) {
+    if (!attached_windows_.Contains(parent) ||
+        linux_app::IsHiddenParent(parent)) {
+      return;
+    }
+    base::DictValue event;
+    event.Set("event", "appLinkShown");
+    event.Set("windowHandle", FormatDecimalUint64(parent));
+    if (!token.empty()) {
+      event.Set("activationToken", std::move(token));
+    }
+    Emit("bridge", std::move(event));
+  }
+
   void NoteOpenedTab(Browser* browser,
                      TabStripModel* model,
                      content::WebContents* contents,
@@ -3501,6 +3535,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     core_.NoteOffer(contents, parent, kOfferDeadline, ui_task_runner_,
                     *offered_profile);
+    app_link_ = OpenedByFocusedApp(contents) ? contents->GetWeakPtr() : nullptr;
     ardia::desktop::DesktopOpenedTab opened = core_.BuildOpenedTab(
         browser, model, contents, index, foreground, parent, *offered_profile);
     extension_windows_.DescribeOffer(opened.payload, contents);
@@ -3626,6 +3661,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<std::string, HostedExtensionView> extension_views_;
   std::map<uint64_t, Browser*> extension_view_browsers_;
   ardia::desktop::DesktopHostCore core_;
+  base::WeakPtr<content::WebContents> app_link_;
   std::map<Profile*, std::string> profile_names_;
   std::map<uint64_t, std::string> keyboard_wanted_;
   linux_app::ExtensionWindows extension_windows_{*this};

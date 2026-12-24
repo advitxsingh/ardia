@@ -27,6 +27,12 @@ mod tests {
             assert!(
                 matches!(window, Some(EngineEvent::WindowRequested { activation, .. }) if activation == expected)
             );
+            let shown_message =
+                json!({"event":"appLinkShown","window":7,"activationToken":token,"focus":focus});
+            let shown = crate::bridge_event::decode_bridge_event(&shown_message.to_string());
+            assert!(
+                matches!(shown, Some(EngineEvent::AppLinkShown { window, activation }) if window.get() == 7 && activation == expected)
+            );
         }
     }
 }

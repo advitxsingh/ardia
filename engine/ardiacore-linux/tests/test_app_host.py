@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE, method
+from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE, VALUES, compile_and_run, method
 
 
 PLUGIN_SOURCE = r'''
@@ -38,6 +38,170 @@ const char* ARDIA_CALL ArdiaAppStartFailureText(void) {
   return g_failure;
 }
 
+}
+'''
+
+
+APP_LINK_PROGRAM = r'''
+#include <cassert>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+#include "base/values.h"
+
+enum class WindowOpenDisposition { kUnknown, kNewForegroundTab, kNewBackgroundTab };
+struct Browser;
+namespace content {
+struct WebContents {
+  Browser* browser = nullptr;
+  WebContents* opener = nullptr;
+  WindowOpenDisposition disposition = WindowOpenDisposition::kNewForegroundTab;
+  std::string key{};
+  WindowOpenDisposition GetOriginalWindowOpenDisposition() const { return disposition; }
+  WebContents* GetFirstWebContentsInLiveOriginalOpenerChain() { return opener; }
+  WebContents* GetWeakPtr() { return this; }
+};
+}
+struct Pointer {
+  content::WebContents* contents = nullptr;
+  Pointer(content::WebContents* value = nullptr) : contents(value) {}
+  content::WebContents* get() const { return contents; }
+};
+struct BaseWindow {
+  bool active = false;
+  bool IsActive() const { return active; }
+};
+struct TabStripModel {
+  content::WebContents* active = nullptr;
+  content::WebContents* GetActiveWebContents() { return active; }
+};
+struct BrowserWindowInterface {
+  enum Type { TYPE_NORMAL, TYPE_APP };
+};
+struct Browser : BrowserWindowInterface {
+  Type type = TYPE_NORMAL;
+  BaseWindow window;
+  TabStripModel strip;
+  Type GetType() const { return type; }
+  BaseWindow* GetWindow() { return &window; }
+  TabStripModel* GetTabStripModel() const { return const_cast<TabStripModel*>(&strip); }
+};
+struct AppTabObserver {
+  std::string name;
+  const std::string& key() const { return name; }
+  static const AppTabObserver* FromWebContents(content::WebContents* contents) {
+    static AppTabObserver observer;
+    observer.name = contents->key;
+    return &observer;
+  }
+};
+struct PictureInPictureWindowManager {
+  static PictureInPictureWindowManager* GetInstance() {
+    static PictureInPictureWindowManager manager;
+    return &manager;
+  }
+  content::WebContents* GetWebContents() { return nullptr; }
+};
+std::function<void(std::string)> pending;
+namespace base {
+template <class T>
+std::function<void(std::string)> BindOnce(void (T::*run)(uint64_t, std::string), T* host, uint64_t parent) {
+  return [=](std::string token) { (host->*run)(parent, std::move(token)); };
+}
+namespace nix {
+void CreateXdgActivationToken(std::function<void(std::string)> done) { pending = std::move(done); }
+}
+}
+namespace linux_app {
+bool IsHiddenParent(uint64_t parent) { return parent >= uint64_t{1} << 62; }
+}
+std::string FormatDecimalUint64(uint64_t value) { return std::to_string(value); }
+
+struct LinuxAppHost {
+  struct Hosted { uint64_t parent = 0; };
+  struct Windows {
+    std::set<uint64_t> handles;
+    bool Contains(uint64_t handle) const { return handles.count(handle) != 0; }
+  };
+  struct Factory {
+    LinuxAppHost* host;
+    LinuxAppHost* GetWeakPtr() { return host; }
+  };
+  std::map<Browser*, Hosted> hosted_;
+  Windows attached_windows_;
+  Pointer app_link_;
+  Factory weak_factory_{this};
+  std::vector<std::string> events;
+  Browser* BrowserOf(content::WebContents* contents) const { return contents->browser; }
+  void Emit(std::string_view, base::DictValue payload) {
+    std::string line = *payload.FindString("event");
+    for (const char* field : {"key", "windowHandle", "activationToken"}) {
+      if (const std::string* value = payload.FindString(field)) line += " " + *value;
+    }
+    events.push_back(line);
+  }
+  void Insert(Browser& browser, content::WebContents* contents) {
+    contents->browser = &browser;
+    browser.strip.active = contents;
+    @MARK@
+  }
+@METHODS@
+};
+
+int main() {
+  using content::WebContents;
+  using Events = std::vector<std::string>;
+  LinuxAppHost host;
+  Browser ardia, app;
+  app.type = BrowserWindowInterface::TYPE_APP;
+  app.window.active = true;
+  host.hosted_[&ardia].parent = 7;
+  host.attached_windows_.handles = {7};
+  WebContents app_page{.browser = &app};
+  WebContents ardia_page{.browser = &ardia, .key = "t1"};
+  const auto shows = [&](WebContents opened, const char* token = "press", bool detach = false) {
+    host.events.clear();
+    pending = nullptr;
+    host.Insert(ardia, &opened);
+    for (int request = 0; request < 2; ++request) {
+      assert(host.PresentsHostedPage(&ardia, true));
+      if (detach) host.attached_windows_.handles.clear();
+      if (auto done = std::exchange(pending, nullptr)) done(token);
+    }
+    host.attached_windows_.handles = {host.hosted_[&ardia].parent};
+    return host.events;
+  };
+  assert(shows({.opener = &app_page}) == Events{"appLinkShown 7 press"});
+  assert(shows({.opener = &app_page}, "") == Events{"appLinkShown 7"});
+  assert(shows({.opener = &app_page}, "press", true).empty());
+  assert(shows({.opener = &ardia_page}).empty());
+  assert(shows({}).empty());
+  assert(shows({.opener = &app_page, .disposition = WindowOpenDisposition::kNewBackgroundTab}).empty());
+  assert(shows({.opener = &app_page, .disposition = WindowOpenDisposition::kUnknown}).empty());
+  assert((shows({.opener = &app_page, .key = "t2"}) == Events{"activation t2", "activation t2"}));
+
+  WebContents link{.opener = &app_page};
+  host.events.clear();
+  host.Insert(ardia, &link);
+  WebContents later{.opener = &ardia_page};
+  host.Insert(ardia, &later);
+  later.opener = &app_page;
+  assert(host.PresentsHostedPage(&ardia, true) && !pending);
+  assert(!host.PresentsHostedPage(&app, true) && !host.PresentsHostedPage(&ardia, false));
+
+  app.window.active = false;
+  assert(shows({.opener = &app_page}).empty());
+  app.window.active = true;
+  app.type = BrowserWindowInterface::TYPE_NORMAL;
+  assert(shows({.opener = &app_page}).empty());
+  app.type = BrowserWindowInterface::TYPE_APP;
+  host.hosted_[&ardia].parent = uint64_t{1} << 62;
+  host.attached_windows_.handles = {uint64_t{1} << 62};
+  assert(shows({.opener = &app_page}).empty());
 }
 '''
 
@@ -464,6 +628,22 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertEqual(activating, {'Show', 'Activate'})
         self.assertIn('ShowInactive', {name for name, activate in asks if activate == 'false'})
 
+
+    def test_only_a_link_from_the_focused_app_window_brings_ardia_forward(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        methods = '\n'.join(method(host, signature) for signature in (
+            '  bool PresentsHostedPage(', '  bool OpenedByFocusedApp(', '  void ShowAppLink('))
+        noted = method(host, '  void NoteOpenedTab(')
+        mark = 'app_link_ = OpenedByFocusedApp(contents) ? contents->GetWeakPtr() : nullptr;'
+        self.assertLess(noted.index('core_.NoteOffer('), noted.index(mark))
+        self.assertLess(noted.index(mark), noted.index('Emit("tab.opened"'))
+        with tempfile.TemporaryDirectory(prefix='ardia-app-link-') as directory:
+            root = Path(directory)
+            (root / 'base').mkdir()
+            (root / 'base/values.h').write_text(VALUES)
+            program = root / 'app_link_test.cc'
+            program.write_text(APP_LINK_PROGRAM.replace('@METHODS@', methods).replace('@MARK@', mark))
+            compile_and_run(self, 'app-link', [program], extra_includes=[root])
 
     def test_the_shell_reads_paste_text_from_chromiums_copy_paste_clipboard(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

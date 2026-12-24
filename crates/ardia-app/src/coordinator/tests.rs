@@ -809,6 +809,47 @@ fn external_activation_follows_the_routed_window_unless_focus_is_suppressed() {
 }
 
 #[test]
+fn an_installed_apps_link_brings_its_window_forward_unless_ardia_runs_in_the_background() {
+    use ardia_engine::LinkActivation;
+
+    for background in [false, true] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, mock) = unstarted_app_with(
+            "app-link-focus",
+            CoordinatorConfig {
+                background,
+                ..Default::default()
+            },
+        );
+        app.start();
+        app.pump();
+        let main = app.focused_window().unwrap();
+        let window = app.engine_window(&main).unwrap();
+        for activation in [LinkActivation::Token("app".into()), LinkActivation::Normal] {
+            app.take_effects();
+            mock.emit(EngineEvent::AppLinkShown {
+                window,
+                activation: activation.clone(),
+            });
+            app.pump();
+            let focused: Vec<_> = app
+                .take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    ShellEffect::FocusWindow { window } => Some((window, LinkActivation::Normal)),
+                    ShellEffect::FocusWindowWithToken { window, token } => {
+                        Some((window, LinkActivation::Token(token)))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let expected = (!background).then(|| (main.clone(), activation));
+            assert_eq!(focused, Vec::from_iter(expected));
+        }
+    }
+}
+
+#[test]
 fn a_background_launch_with_no_windows_shows_the_first_main_window_inactive() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (app, _) = unstarted_app("background-launch");

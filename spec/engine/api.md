@@ -763,7 +763,7 @@ Everything `decode_bridge_value` decodes except `TAB_TOPIC_EVENTS` and `MAC_ONLY
 | Extensions | `extensionSidePanel`, `extensionActionPopup`, `extensionActionShortcut`, `extensionInstallPrompt`, `extensionInstallFailed` | the same names in `EngineEvent` |
 | Devices and cast | `deviceChooser`, `castDialog`, `castRoutes` | `DeviceChooser`, `CastDialog`, `CastRoutes` |
 | Prompts | `passwordPrompt`, `autofillPrompt`, `autofillSuggestions`, `externalApp`, `confirmCloseWithDownloads` | `PasswordPrompt…`, `AutofillPrompt…`, `AutofillSuggestionsShown`, `ExternalAppRequest`, `ConfirmCloseWithDownloads` |
-| Windows | `showRequested`, `closeCancelled`, `canTakeTabs`, `devToolsChanged` | `ShowRequested`, `WindowCloseCancelled`, `WindowCanTakeTabs`, `DevToolsChanged` |
+| Windows | `showRequested`, `appLinkShown`, `closeCancelled`, `canTakeTabs`, `devToolsChanged` | `ShowRequested`, `AppLinkShown`, `WindowCloseCancelled`, `WindowCanTakeTabs`, `DevToolsChanged` |
 | Titles | `shownTitle` | `ShownTitleChanged` |
 | Picture in picture | `pip`, `pipActivity` | `PipChanged`, `PipActivity` |
 | Page | `pageMessage`, `appUrl`, `preferredSize`, `activation`, `blockedRequests` | `PageMessage`, `AppUrlRequested`, `PreferredSizeChanged`, `ActivationRequested`, `RequestsBlocked` |
@@ -778,6 +778,12 @@ as `width * scale / window scale` and treats a missing `scale` as the window's o
 The Linux host sends `activation` with `reason: "extension"` when an extension asks for a tab that isn't on screen
 (`tabs.update` with `active` or `highlighted`, `tabs.highlight`): the app switches that tab's window to it without
 raising the window, and the engine answers `tabs.update` once `tab.show` puts the tab on screen, or after 1 s.
+
+The Linux host sends `appLinkShown {windowHandle, activationToken?}` when a link in a focused standalone app window
+(`--app=` or an installed app) opens a foreground tab in one of Ardia's windows, and the app brings that window
+forward. `activationToken` is the Wayland activation token Chromium made from the press in the app window; X11 has
+none. The host decides as the tab is inserted, from the page that opened it, and uses that decision for the next show
+request only, so a page Ardia hosts never causes this event. A middle-click or another background tab doesn't either.
 
 ## Questions
 
