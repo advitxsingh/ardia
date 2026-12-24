@@ -41,8 +41,8 @@ class AdaptiveDarkScenarioTests(unittest.TestCase):
                           if line.startswith((" ", "+")) and not line.startswith("+++"))
         source = AUTHORED_COLORS.read_text()
         for name, start, end in (
-            ("@ENGINE@", "  enum class AuthoredColors", "AuthoredColors::kKept;\n  }\n"),
-            ("@POLICY@", "bool IsDarkColor", "!IsDarkColor(text));\n}\n"),
+            ("@ENGINE@", "  struct PageColors {", "root_sets_text_color_ = sets; }\n"),
+            ("@POLICY@", "bool IsDarkColor", "!IsDarkColor(colors.text));\n}\n"),
             ("@APPLY@", "bool PostStyleUpdateScope::ApplyAuthoredColors", "\n}\n"),
         ):
             offset = after.index(start)
@@ -75,8 +75,10 @@ class AdaptiveDarkWiringTests(unittest.TestCase):
         self.assertEqual(added.count("force_dark_mode_enabled ="), 2)
         self.assertIn("prefs_changed |= web_prefs->force_dark_mode_enabled != adaptive_dark;", added)
 
-    def test_the_decision_runs_before_transitions_start(self):
-        self.assertRegex(self.patch, r"\+  if \(ApplyPseudo\(\) \|\| ApplyAuthoredColors\(\)\) \{\n     return true;\n   \}\n   ApplyAnimations\(\);")
+    def test_old_styles_are_saved_whenever_a_second_style_pass_is_possible(self):
+        returned = self.patch[self.patch.index("return ((frame_view && frame_view->IsAutoSizeModeEnabled()) ||"):]
+        self.assertTrue(returned.splitlines()[1].startswith(
+            "+          state.GetDocument().GetStyleEngine().IsForceDarkModeRequested() ||"))
 
     def test_the_hook_never_reads_page_content(self):
         self.assertNotIn("ExecuteJavaScript", self.service)

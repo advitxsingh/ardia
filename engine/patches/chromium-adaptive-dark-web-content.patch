@@ -111,7 +111,12 @@
  }
 --- a/third_party/blink/renderer/core/css/post_style_update_scope.cc
 +++ b/third_party/blink/renderer/core/css/post_style_update_scope.cc
-@@ -7,11 +7,56 @@
+@@ -4,14 +4,71 @@
+ 
+ #include "third_party/blink/renderer/core/css/post_style_update_scope.h"
+ 
++#include <optional>
++
  #include "third_party/blink/renderer/core/animation/css/css_animations.h"
  #include "third_party/blink/renderer/core/animation/document_animations.h"
  #include "third_party/blink/renderer/core/animation/element_animations.h"
@@ -132,11 +137,33 @@
 +  return color.Red() * 299 + color.Green() * 587 + color.Blue() * 114 < 96000;
 +}
 +
-+bool IsAlreadyDark(const Document& document, bool keeps_authored_colors) {
-+  const StyleEngine& engine = document.GetStyleEngine();
++StyleEngine::PageColors ReadPageColors(const Document& document) {
 +  const Element* root = document.documentElement();
-+  if (!root || !root->GetComputedStyle() ||
-+      engine.GetForcedColors() != ForcedColors::kNone) {
++  const Element* body = document.FirstBodyElement();
++  if (!root || !root->GetComputedStyle() || !body ||
++      !body->GetComputedStyle()) {
++    return {};
++  }
++  const ComputedStyle& root_style =
++      *root->GetComputedStyle()->GetBaseComputedStyleOrThis();
++  const ComputedStyle& body_style =
++      *body->GetComputedStyle()->GetBaseComputedStyleOrThis();
++  const Color page =
++      body_style.VisitedDependentColor(GetCSSPropertyBackgroundColor());
++  return {.canvas = root_style.HasBackground()
++                        ? root_style.VisitedDependentColor(
++                              GetCSSPropertyBackgroundColor())
++                        : page,
++          .page = page,
++          .text = body_style.VisitedDependentColor(GetCSSPropertyColor()),
++          .unset_text = body_style.ColorIsInherited() &&
++                        !document.GetStyleEngine().RootSetsTextColor()};
++}
++
++bool IsAlreadyDark(const Document& document,
++                   const StyleEngine::PageColors& colors) {
++  const StyleEngine& engine = document.GetStyleEngine();
++  if (engine.GetForcedColors() != ForcedColors::kNone) {
 +    return false;
 +  }
 +  const ComputedStyle& canvas = document.GetLayoutView()->Style();
@@ -147,28 +174,16 @@
 +           (owner ? owner->GetColorScheme() : engine.GetOwnerColorScheme()) ==
 +               mojom::blink::ColorScheme::kLight;
 +  }
-+  const Element* body = document.FirstBodyElement();
-+  if (!body || !body->GetComputedStyle()) {
-+    return false;
-+  }
-+  const ComputedStyle& root_style =
-+      *root->GetComputedStyle()->GetBaseComputedStyleOrThis();
-+  const ComputedStyle& body_style =
-+      *body->GetComputedStyle()->GetBaseComputedStyleOrThis();
-+  const Color background =
-+      (root_style.HasBackground() ? root_style : body_style)
-+          .VisitedDependentColor(GetCSSPropertyBackgroundColor());
-+  const Color text = body_style.VisitedDependentColor(GetCSSPropertyColor());
-+  const bool unset_text = keeps_authored_colors && text == Color::kBlack;
-+  return background.IsOpaque() && IsDarkColor(background) &&
-+         (unset_text || !IsDarkColor(text));
++  return colors.canvas.IsOpaque() && IsDarkColor(colors.canvas) &&
++         (!colors.page.IsOpaque() || IsDarkColor(colors.page)) &&
++         (colors.unset_text || !IsDarkColor(colors.text));
 +}
 +
 +}  // namespace
  
  PostStyleUpdateScope* PostStyleUpdateScope::current_ = nullptr;
  
-@@ -48,7 +93,7 @@
+@@ -48,7 +105,7 @@
      return false;
    }
  
@@ -177,7 +192,7 @@
      return true;
    }
    ApplyAnimations();
-@@ -69,6 +114,35 @@
+@@ -69,6 +126,38 @@
      element->ApplyPendingBackdropPseudoElementUpdate();
    }
  
@@ -185,30 +200,33 @@
 +}
 +
 +bool PostStyleUpdateScope::ApplyAuthoredColors() {
-+  using AuthoredColors = StyleEngine::AuthoredColors;
 +  if (!document_.IsActive() || document_.Printing() ||
 +      document_.Lifecycle().GetState() < DocumentLifecycle::kStyleClean) {
 +    return false;
 +  }
 +  StyleEngine& engine = document_.GetStyleEngine();
 +  if (!engine.IsForceDarkModeRequested()) {
-+    engine.SetAuthoredColors(AuthoredColors::kAdapted);
++    engine.SetKeepsAuthoredColors(false);
++    engine.SetRejectedColors(std::nullopt);
 +    return false;
 +  }
-+  const AuthoredColors current = engine.GetAuthoredColors();
-+  const bool keeps = current == AuthoredColors::kKept;
-+  if (current == AuthoredColors::kUnstable ||
-+      (!keeps && !document_.GetLayoutView()->Style().ColorSchemeForced()) ||
-+      IsAlreadyDark(document_, keeps) == keeps) {
++  const bool keeps = engine.KeepsAuthoredColors();
++  const StyleEngine::PageColors colors = ReadPageColors(document_);
++  if (IsAlreadyDark(document_, colors) == keeps) {
 +    return false;
 +  }
 +  if (!keeps) {
-+    engine.SetAuthoredColors(AuthoredColors::kKept);
-+  } else {
-+    engine.SetAuthoredColors(kept_authored_colors_ ? AuthoredColors::kUnstable
-+                                                   : AuthoredColors::kAdapted);
++    if (!document_.GetLayoutView()->Style().ColorSchemeForced() ||
++        engine.RejectedColors() == colors) {
++      return false;
++    }
++    if (kept_authored_colors_) {
++      engine.SetRejectedColors(colors);
++      return false;
++    }
++    kept_authored_colors_ = true;
 +  }
-+  kept_authored_colors_ |= !keeps;
++  engine.SetKeepsAuthoredColors(!keeps);
 +  engine.PlatformColorsChanged();
    return true;
  }
@@ -228,27 +246,69 @@
    PseudoData* GetPseudoData() {
 --- a/third_party/blink/renderer/core/css/style_engine.h
 +++ b/third_party/blink/renderer/core/css/style_engine.h
-@@ -803,7 +803,14 @@
+@@ -803,7 +803,27 @@
    mojom::blink::PreferredContrast GetPreferredContrast() const {
      return preferred_contrast_;
    }
 -  bool GetForceDarkModeEnabled() const { return force_dark_mode_enabled_; }
-+  enum class AuthoredColors { kAdapted, kKept, kUnstable };
-+  AuthoredColors GetAuthoredColors() const { return authored_colors_; }
-+  void SetAuthoredColors(AuthoredColors colors) { authored_colors_ = colors; }
++  struct PageColors {
++    Color canvas;
++    Color page;
++    Color text;
++    bool unset_text;
++    bool operator==(const PageColors&) const = default;
++  };
 +  bool IsForceDarkModeRequested() const { return force_dark_mode_enabled_; }
 +  bool GetForceDarkModeEnabled() const {
-+    return force_dark_mode_enabled_ &&
-+           authored_colors_ != AuthoredColors::kKept;
++    return force_dark_mode_enabled_ && !keeps_authored_colors_;
 +  }
++  bool KeepsAuthoredColors() const { return keeps_authored_colors_; }
++  void SetKeepsAuthoredColors(bool keeps) { keeps_authored_colors_ = keeps; }
++  const std::optional<PageColors>& RejectedColors() const {
++    return rejected_colors_;
++  }
++  void SetRejectedColors(std::optional<PageColors> colors) {
++    rejected_colors_ = colors;
++  }
++  bool RootSetsTextColor() const { return root_sets_text_color_; }
++  void SetRootSetsTextColor(bool sets) { root_sets_text_color_ = sets; }
    ForcedColors GetForcedColors() const { return forced_colors_; }
    void UpdateColorSchemeBackground(bool color_scheme_changed = false);
    Color ForcedBackgroundColor() const { return forced_background_color_; }
-@@ -1261,6 +1268,7 @@
+@@ -1261,6 +1281,9 @@
    Color forced_background_color_;
  
    bool force_dark_mode_enabled_{false};
-+  AuthoredColors authored_colors_{AuthoredColors::kAdapted};
++  bool keeps_authored_colors_{false};
++  bool root_sets_text_color_{false};
++  std::optional<PageColors> rejected_colors_;
  
    friend class NodeTest;
    friend class StyleCascadeTest;
+--- a/third_party/blink/renderer/core/css/resolver/style_resolver.cc
++++ b/third_party/blink/renderer/core/css/resolver/style_resolver.cc
+@@ -200,6 +200,7 @@
+   // descendants of elements with anchor queries as well.
+   LocalFrameView* frame_view = state.GetDocument().View();
+   return ((frame_view && frame_view->IsAutoSizeModeEnabled()) ||
++          state.GetDocument().GetStyleEngine().IsForceDarkModeRequested() ||
+           style_recalc_context.size_container ||
+           style_recalc_context.has_anchored_container ||
+           state.StyleBuilder().HasAnchorFunctions() ||
+@@ -2040,6 +2041,16 @@
+     MatchAllRules(
+         state, collector,
+         style_request.matching_behavior != kMatchAllRulesExcludingSMIL);
++    if (element == GetDocument().documentElement() &&
++        !style_request.IsPseudoStyleRequest()) {
++      GetDocument().GetStyleEngine().SetRootSetsTextColor(std::ranges::any_of(
++          cascade.GetMatchResult().GetMatchedProperties(),
++          [](const MatchedProperties& matched) {
++            return matched.properties !=
++                       DocumentElementUserAgentDeclarations() &&
++                   matched.properties->HasProperty(CSSPropertyID::kColor);
++          }));
++    }
+   }
+ 
+   const MatchResult& match_result = cascade.GetMatchResult();
