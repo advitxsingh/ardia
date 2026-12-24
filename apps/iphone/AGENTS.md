@@ -136,8 +136,7 @@ Storage
   it is, and the next launch adds the old device ids unless sync was connected again before that.
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
-  Before a changed Expo `sync.json` replaces or drops a pairing, its ids are saved here. If that fails, the pairing and
-  the Expo key stay, sync waits, and it is tried again.
+  Before a changed Expo `sync.json` replaces or drops a pairing, that pairing's ids are saved here.
 - Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
   Only `retire.json` is oldest first on disk, as released builds write it.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
