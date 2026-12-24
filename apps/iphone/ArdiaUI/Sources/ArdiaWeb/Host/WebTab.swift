@@ -130,7 +130,7 @@ public final class WebTab: NSObject {
       pendingState = nil
       pendingTransition = .restored
       view.interactionState = restore
-      loadStart.requested(nil)
+      loadStart = .requested(nil)
       if view.url == nil, let pendingURL {
         session?.blocker.prepare(view.configuration.userContentController, forHost: pendingURL.host(), isPrivate: isPrivate)
         requested(view.load(URLRequest(url: pendingURL)))
@@ -225,7 +225,7 @@ public final class WebTab: NSObject {
 
   func requested(_ navigation: WKNavigation?) {
     guard navigation != nil else { return }
-    loadStart.requested(navigation)
+    loadStart = .requested(navigation)
     showLoading()
   }
 
@@ -935,7 +935,7 @@ extension WebTab: WKNavigationDelegate {
       }
       if isMainFrame {
         preferences.preferredContentMode = desktopSite(for: request.url) ? .desktop : .mobile
-        if !request.isRedirect || loadStart.isAwaited { loadStart.allowed() }
+        if !request.isRedirect || loadStart.wait != .none { loadStart.asked() }
         if navigationAction.navigationType == .backForward, !request.isRedirect { approvedTraversal = request.url }
       }
       return (.allow, preferences)
