@@ -436,6 +436,7 @@ jobs:
           key: mobile-core-xcframework-sim-mobile-ci-v1-${{ needs.changes.outputs.mobile_lock_hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/mobile/build-core.sh', 'scripts/lib/cargo-path.sh', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
       - id: cas-key
         run: |
+          set -euo pipefail
           xcode_out="$(mktemp)"
           trap 'rm -f "$xcode_out"' EXIT
           GITHUB_OUTPUT="$xcode_out" bash scripts/ci/xcode-cache-build.sh

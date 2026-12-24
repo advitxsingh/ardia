@@ -5298,6 +5298,18 @@ test("mobile-core cas-key produces daily prefix and zero-padded 4-hour UTC windo
   const casKey = YAML.parse(workflow("mobile-core.yml")).jobs.xcframework.steps.find((step) => step.id === "cas-key");
   const dir = mkdtempSync(join(tmpdir(), "mobile-cas-key-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, "plutil"),
+    `#!/bin/bash\n[ "$1" = -extract ] && [ "$3" = raw ] || exit 1\nexec env -u DEVELOPER_DIR python3 -I -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[2], "rb"))[sys.argv[1]])' "$2" "$4"\n`,
+    { mode: 0o755 },
+  );
+  writeFileSync(
+    join(bin, "xcodebuild"),
+    '#!/bin/bash\necho "xcodebuild should not run when version.plist is readable" >&2\nexit 99\n',
+    { mode: 0o755 },
+  );
   const fakeXcode = join(dir, "Xcode.app/Contents");
   mkdirSync(join(fakeXcode, "Developer"), { recursive: true });
   writeFileSync(
@@ -5308,7 +5320,6 @@ test("mobile-core cas-key produces daily prefix and zero-padded 4-hour UTC windo
     const out = join(dir, `out-${stamp.replace(/\s+/g, "_")}`);
     writeFileSync(out, "");
     const stub = [
-      'xcodebuild() { echo "xcodebuild should not run when version.plist is readable" >&2; return 99; }',
       `date() { echo "${stamp}"; }`,
       'git() { echo "abcdef0123456789"; }',
     ].join("\n");
@@ -5316,7 +5327,7 @@ test("mobile-core cas-key produces daily prefix and zero-padded 4-hour UTC windo
       cwd: REPO,
       encoding: "utf8",
       env: {
-        PATH: process.env.PATH,
+        PATH: `${bin}:${process.env.PATH}`,
         DEVELOPER_DIR: join(fakeXcode, "Developer"),
         GITHUB_OUTPUT: out,
         GITHUB_SHA: "0000000000000000",
