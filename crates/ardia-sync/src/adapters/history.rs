@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use ardia_state::closed::{Removed, forget_removed_pages};
 use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
 use ardia_state::sync_engine::{IndexMap, IndexSet, canonical};
@@ -257,7 +258,7 @@ impl Adapter for HistoryAdapter {
         }
         self.cx
             .host
-            .update_state(|state| (merged_state(state, &self.profile, &plan.updates), ()))
+            .update_state(|state| (applied_state(state, &self.profile, &plan), ()))
             .is_some()
     }
 }
@@ -334,6 +335,18 @@ pub fn plan_apply(
         }
     }
     Some(plan)
+}
+
+pub fn applied_state(
+    state: &BrowserState,
+    profile: &ProfileId,
+    plan: &ApplyPlan,
+) -> Option<BrowserState> {
+    let merged = merged_state(state, profile, &plan.updates);
+    let changed = merged.is_some();
+    let mut next = merged.unwrap_or_else(|| state.clone());
+    let forgot = forget_removed_pages(&mut next, profile, Removed::Pages(&plan.remove));
+    (changed || forgot).then_some(next)
 }
 
 pub fn merged_state(
@@ -433,6 +446,41 @@ mod tests {
             device,
             vec![adapter(cx, &ProfileId::default_profile())],
         );
+    }
+
+    #[test]
+    fn a_page_deleted_elsewhere_leaves_the_closed_tabs_and_one_that_aged_out_stays() {
+        let now = ardia_state::store::now_ms();
+        let (gone, aged) = ("https://gone.example/", "https://aged.example/");
+        let history = [
+            entry(gone, "", &[now]),
+            entry(aged, "", &[now - HISTORY_KEPT_MS - 1]),
+        ];
+        let with = |entries: Vec<HistoryEntry>| {
+            let mut state = state_with(entries);
+            Arc::make_mut(&mut state.closed).tabs = [gone, aged]
+                .map(|url| {
+                    serde_json::from_value(json!({
+                        "id": url, "closedAt": now, "tab": { "url": url, "profileId": "default" }
+                    }))
+                    .unwrap()
+                })
+                .to_vec();
+            state
+        };
+        let profile = ProfileId::default_profile();
+        let changed: IndexSet<String> = [gone, aged]
+            .map(|url| format!("{HISTORY}{url}"))
+            .into_iter()
+            .collect();
+        let known = History::from_entries(history.clone());
+        let plan = plan_apply(&known, &IndexMap::new(), &changed, now).unwrap();
+        for entries in [history.to_vec(), Vec::new()] {
+            let next = applied_state(&with(entries), &profile, &plan).unwrap();
+            assert_eq!(next.closed.tabs.len(), 1);
+            assert_eq!(next.closed.tabs[0].tab.url, aged);
+            assert!(applied_state(&next, &profile, &plan).is_none());
+        }
     }
 
     #[test]

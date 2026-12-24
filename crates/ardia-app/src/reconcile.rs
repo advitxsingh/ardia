@@ -4841,6 +4841,69 @@ mod little_frame_tests {
     }
 
     #[test]
+    fn clearing_history_empties_the_closed_tabs_before_and_after_the_engine_ran() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _engine) = coordinator_with_mock();
+        let window = app.store().snapshot().window_order[0].clone();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let open = |url: &str| {
+            let tab = new_tab(&app, &window, url, None);
+            pump_settled(&app);
+            tab
+        };
+        let close = |tab: TabId| {
+            app.dispatch_action(Action::CloseTabs {
+                tabs: vec![tab],
+                last_closes_window: false,
+            })
+            .unwrap();
+        };
+        let closed = || app.store().snapshot().closed.tabs.len();
+        close(open("https://before.example/"));
+        let during = open("https://during.example/");
+        app.dispatch_action(Action::RecordVisit {
+            profile: home.clone(),
+            url: "https://during.example/".into(),
+            title: String::new(),
+            favicon: None,
+        })
+        .unwrap();
+        assert_eq!(closed(), 1);
+        let started_at = ardia_state::store::now_ms();
+        let request = ardia_ui::ClearBrowsingData {
+            history: true,
+            site_data: false,
+            since: Some(started_at - 3_600_000),
+            started_at,
+        };
+        let mut pool = futures::executor::LocalPool::new();
+        let spawner = pool.spawner();
+        app.attach_spawner(move |task| {
+            futures::task::LocalSpawnExt::spawn_local(&spawner, task).unwrap()
+        });
+        let mut answer = app.clear_browsing_data_for(home, request);
+        assert_eq!(closed(), 0, "the entries go when clearing starts");
+        assert_eq!(answer.try_recv(), Ok(None), "the engine is still clearing");
+        app.store().edit(|state| {
+            let mut next = state.clone();
+            let tabs = std::sync::Arc::make_mut(&mut next.tabs);
+            let tab = std::sync::Arc::make_mut(tabs.get_mut(&during)?);
+            tab.last_active_at = started_at - 7_200_000;
+            let engine = state.engine_profile(&tab.profile_id);
+            std::sync::Arc::make_mut(&mut next.history).shift_remove(&engine);
+            Some((next, ()))
+        });
+        close(during);
+        assert_eq!(closed(), 1);
+        for _ in 0..12 {
+            pool.run_until_stalled();
+            pump_settled(&app);
+        }
+        assert_eq!(answer.try_recv(), Ok(Some(true)));
+        assert_eq!(closed(), 0, "a tab closed meanwhile goes at the end");
+    }
+
+    #[test]
     fn clearing_profile_data_asks_the_engine_once_for_the_profile_itself() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();

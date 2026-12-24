@@ -114,6 +114,23 @@ document. The Incognito rules below are the same.
 - A normal window drawing an icon with no profile given (the command bar, history menus) may ask any regular profile's
   local icon store. Chromium then marks that icon used in the profile that answered.
 
+### Closed tabs when history is deleted
+
+- When a person deletes history on the desktop (Clear Browsing Data, Remove from History, the history page or the
+  `ardia` command, or a deletion that arrives through sync), the same pages leave Recently Closed, Recently Cleaned,
+  recently deleted groups, Undo and Reopen Closed Tab. A closed window or group keeps its other pages. Open tabs stay
+  open. Pages that only got too old for the history stay in these lists.
+- A time range goes by a page's last visit, as Chrome does. If the history doesn't know the page, the time its tab was
+  last shown counts, or else the time it was closed. A page that was closed twice leaves both times.
+- A pin stays. If it was away from its pinned address on a deleted page while no window showed it, it goes back to its
+  pinned address and forgets that page's title and icon. A name given by hand stays.
+- **With All Open Tabs on for a profile, its tabs in Recently Cleaned keep their address and title, and Undo after a
+  clean-up still brings them back,** until they drop out after a week or because newer ones take their place. Without
+  them, sync would open the deleted page again here while another computer still has it open.
+- Not covered: older copies of the session that Ardia keeps on this computer in case the newest can't be read (#15905),
+  pages an extension deletes (#15907), the Back list of a closed WebKit tab when a single page is deleted (#15908), the
+  addresses in the list of downloads (#15934), and Recently Cleaned with All Open Tabs on, as described above (#15910).
+
 ## Which crashes an instance may send
 
 With sharing on, the next launch reads the crash reports the system or Ardia's crash handler left on this computer. On

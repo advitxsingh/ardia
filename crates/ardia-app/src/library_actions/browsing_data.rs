@@ -1,6 +1,8 @@
 use ardia_engine::{BrowsingDataKind, Services};
 use ardia_state::ProfileId;
 use ardia_state::actions::Action;
+use ardia_state::closed::{Removed, forget_removed_pages};
+use ardia_state::history::History;
 use ardia_ui::ClearBrowsingData;
 use futures::channel::oneshot;
 
@@ -74,6 +76,27 @@ impl AppCoordinator {
         reply
     }
 
+    fn forget_cleared_closed_pages(
+        &self,
+        profile: &ProfileId,
+        request: &ClearBrowsingData,
+        before: Option<&History>,
+    ) {
+        if !request.history {
+            return;
+        }
+        let removed = Removed::Visited {
+            since: request.since,
+            until: request.started_at,
+            before,
+        };
+        self.store().edit(|state| {
+            let mut next = state.clone();
+            forget_removed_pages(&mut next, profile, removed).then_some((next, ()))
+        });
+        self.store().flush_soon();
+    }
+
     pub fn clear_browsing_data_for(
         &self,
         profile: ProfileId,
@@ -127,6 +150,8 @@ impl AppCoordinator {
             site_data: false,
             history: false,
         });
+        let visits = self.store().snapshot().history_of(&profile).cloned();
+        self.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
         let since = request.since.map(|ms| ms as f64);
         let me = self.weak();
         let consent = crate::counted::token();
@@ -185,11 +210,13 @@ impl AppCoordinator {
                 && engine_cleared != Some(false)
                 && let Some(me) = me.upgrade()
             {
+                me.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
                 me.dispatch_quietly(Action::ClearHistory {
                     profile,
                     since: request.since,
                     until: request.started_at,
                 });
+                me.store().flush_soon();
             }
             let icons_cleared = match me.upgrade().map(|me| me.clear_stored_icons()) {
                 Some(cleared) => cleared.await.unwrap_or(false),
