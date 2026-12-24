@@ -1471,10 +1471,10 @@ if (ARGS.includes("--expired")) {
     const writers = (text) => {
       const { code } = scanFile(text, "swift");
       const functions = [...code.matchAll(/\bfunc (\w+)/g)];
-      return [...code.matchAll(/\bpairingStore\.save\(|(?<!\b(?:let|var)\s+)\bpairing = /g)].map(({ index }) => functions.findLast((match) => match.index < index)?.[1]);
+      return [...code.matchAll(/\bpairingStore\s*\.\s*save\s*\(|(?<!\b(?:let|var)\s+)\bpairing\s*=(?!=)/g)].map(({ index }) => functions.findLast((match) => match.index < index)?.[1]);
     };
-    assert.deepEqual(writers("func rename() {\n  try? pairingStore.save(updated)\n  self.pairing = updated\n}\nfunc move() { pairing = updated }"), ["rename", "rename", "move"]);
-    assert.deepEqual(writers("func read() {\n  let pairing = load()\n  guard var pairing = self.pairing else { return }\n  updatePairing(of: id) { $0.deviceName = name }\n}"), []);
+    assert.deepEqual(writers("func rename() {\n  try? pairingStore.save(updated)\n  self.pairing = updated\n}\nfunc move() { pairing=updated }\nfunc keep() {\n  pairingStore\n    .save(updated)\n}"), ["rename", "rename", "move", "keep"]);
+    assert.deepEqual(writers("func read() {\n  let pairing = load()\n  guard var pairing = self.pairing, self.pairing == pairing else { return }\n  updatePairing(of: id) { $0.deviceName = name }\n}"), []);
     const allowed = ["performStart", "stamped", "adoptExpo", "adoptExpo", "updatePairing", "updatePairing", "connect", "connect", "stop"];
     assert.deepEqual(writers(readFileSync(REPO + "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/SyncCoordinator.swift", "utf8")), allowed, "change the current pairing with updatePairing");
   });

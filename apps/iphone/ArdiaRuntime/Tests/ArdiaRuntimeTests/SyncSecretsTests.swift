@@ -610,7 +610,7 @@ struct SyncSecretsTests {
     let release = try await holdWriting(new)
     items.state.withLock { $0.reads = [] }
     let choosing = Task { await sync.useFolder(new) }
-    while !items.state.withLock({ $0.reads.contains(material) }) { await Task.yield() }
+    while !items.state.withLock({ $0.reads.contains(material) }), !Task.isCancelled { await Task.yield() }
     #expect(sync.pairing?.folderName == "Ardia Sync")
     sync.setDeviceName("Renamed")
     release.signal()
