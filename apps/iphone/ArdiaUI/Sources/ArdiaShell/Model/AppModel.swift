@@ -166,6 +166,7 @@ public final class AppModel {
   private func settleMode(after event: ShellEvent, from surface: Surface) {
     if shell.isDetour {
       modeBeforeDetour = modeBeforeDetour ?? isIncognito
+      if event.opensSearch, shell.search?.incognito == true { isIncognito = true }
     } else if let mode = modeBeforeDetour {
       modeBeforeDetour = nil
       if event.cancelsDetour, shell.surface != .start { isIncognito = mode }

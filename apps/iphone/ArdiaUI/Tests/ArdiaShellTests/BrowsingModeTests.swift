@@ -97,6 +97,19 @@ struct BrowsingModeTests {
     #expect(model.shell.search?.incognito == false)
   }
 
+  @Test func `a plain search link replaces an Incognito search a view opened itself`() throws {
+    let model = model(on: "regular")
+    model.send(.openSearch(SearchSession(anchor: nil, incognito: true)))
+    #expect(model.isIncognito)
+    let epoch = model.searchEpoch
+    model.receive(url: try #require(URL(string: "ardiarust://search")))
+    #expect(model.searchEpoch != epoch)
+    #expect(model.shell.search == SearchSession(anchor: nil, incognito: false))
+    #expect(!model.isIncognito)
+    model.send(.closeSearch)
+    #expect(!model.isIncognito)
+  }
+
   @Test func `a regular Browse for Me stays visible in the app switcher`() {
     let model = model(on: "regular")
     handOverToBrowseForMe(model, incognito: false)
