@@ -6960,6 +6960,12 @@ test("the app, its launcher and its installer agree on which Windows errors are 
   assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
 });
 
+test("a Windows setup opened by hand asks for Ardia to be quit before anything else, and never closes a program by force", () => {
+  const setup = read("scripts/windows/installer/Ardia.iss");
+  assert.match(setup, /function PrepareToInstall\([\s\S]*?begin\s+Result := '';\s+if ArdiaLeftOpen then/);
+  assert.match(setup, /^CloseApplications=yes\s*$/m);
+});
+
 test("a message in a sheet is announced to screen readers, never only drawn", () => {
   const drawn = files("crates/ardia-ui/src", (path) => path.endsWith(".rs") && !path.endsWith("primitives/sheets.rs"))
     .filter((path) => /\bsheet_note\(\s*(?!p\.text_secondary\))/.test(read(path)));

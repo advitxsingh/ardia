@@ -270,6 +270,31 @@ begin
   end;
 end;
 
+function ArdiaLeftOpen: Boolean;
+var
+  Launcher: String;
+  Waited: Integer;
+begin
+  Result := False;
+  if RelaunchAsked or WizardSilent then Exit;
+  Launcher := ExpandConstant('{app}\Ardia.exe');
+  while AppBlocksUpdate and ArdiaRuns(Launcher) do
+  begin
+    if MsgBox('Ardia is open, so setup can''t install this version yet.' + #13#10#13#10 + 'Choose Quit Ardia in Ardia''s menu, then click Retry. Or click Cancel to install nothing.', mbInformation, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Log('Ardia stays open, so nothing is installed');
+      Result := True;
+      Exit;
+    end;
+    Waited := 0;
+    while AppBlocksUpdate and (Waited < 10000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+  end;
+end;
+
 procedure ReopenArdia;
 var
   Launcher: String;
@@ -298,6 +323,11 @@ var
   Waited, Block: Integer;
 begin
   Result := '';
+  if ArdiaLeftOpen then
+  begin
+    Result := 'Ardia is still open, so nothing was installed or changed. Quit Ardia, then run this installer again.';
+    Exit;
+  end;
   Waited := 0;
   while RelaunchAsked and AppBlocksUpdate and (Waited < 30000) do
   begin
