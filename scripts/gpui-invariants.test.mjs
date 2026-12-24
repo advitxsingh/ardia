@@ -6935,6 +6935,18 @@ test("the app renames the very file in which Windows' launch guard counts starts
   assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
 });
 
+test("every Settings call goes through the one gate that opens a profile the engine closed", () => {
+  const gate = read("crates/ardia-app/src/reconcile/service_profile.rs").match(/fn run_settings_call\([\s\S]*?\n    }\n/)?.[0] ?? "";
+  assert.match(gate, /call\.profile\(\)/);
+  assert.match(gate, /self\.with_service_profile\(&profile,/);
+  const calls = (text) => text.match(/\.settings_call_in\(/g)?.length ?? 0;
+  const app = rust("crates/ardia-app/src").reduce((sum, path) => sum + calls(read(path)), 0);
+  assert.equal(app, calls(gate), "call run_settings_call instead of settings_call_in");
+  const profiles = read("crates/ardia-ui/src/settings/data.rs").match(/impl SettingsCall \{\s*pub fn profile\([\s\S]*?\n    }\n/)?.[0] ?? "";
+  assert.match(profiles, /SettingsCall::SaveCard/);
+  assert.doesNotMatch(profiles, /\b_ =>/, "name the profile of a new Settings call");
+});
+
 test("every promisor stdin blob fetch disables negotiation and blob filtering", () => {
   const fetchStdin = /(?:["']fetch["'][\s\S]{0,240}["']--stdin["']|\bgit\b[^\n]*\bfetch\b[^\n]*--stdin)/g;
   const sites = [...files("engine", (path) => /\.(?:[cm]?js|py|sh)$/.test(path)), ...files("scripts", (path) => /\.(?:[cm]?js|py|sh)$/.test(path))]

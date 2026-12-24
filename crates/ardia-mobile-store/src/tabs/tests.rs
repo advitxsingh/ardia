@@ -380,12 +380,14 @@ fn moving_with_no_room_renumbers_and_keeps_order() {
 #[test]
 fn spaces_filter_the_deck_and_reselect() {
     let (mut data, a, b, _) = three();
-    data.move_to_space(&a.id, Some("work".into()), &mut Delta::default());
-    data.set_spaces(TabSpaces {
+    let mut delta = Delta::default();
+    data.move_to_space(&a.id, Some("work".into()), 4, &mut delta);
+    let spaces = TabSpaces {
         current: Some("work".into()),
         default_id: Some("home".into()),
         known: vec!["home".into(), "work".into()],
-    });
+    };
+    data.set_spaces(spaces, 5, &mut delta);
     let shown: Vec<String> = data.space_tabs().map(|t| t.id.clone()).collect();
     assert_eq!(shown, vec![a.id.clone()]);
     assert_eq!(data.selected_id.as_deref(), Some(a.id.as_str()));
@@ -578,6 +580,7 @@ enum Step {
     CloseAll,
     AutoArchive(i64),
     Restore,
+    Space(usize),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -596,6 +599,7 @@ fn step() -> impl Strategy<Value = Step> {
         Just(Step::CloseAll),
         (0i64..200_000_000).prop_map(Step::AutoArchive),
         Just(Step::Restore),
+        (0usize..12).prop_map(Step::Space),
     ]
 }
 
@@ -650,6 +654,13 @@ proptest! {
                     if let Some(tab) = archived.pop() {
                         data.restore_archived(tab, now, &mut delta);
                     }
+                }
+                Step::Space(i) => {
+                    let moved: Vec<String> = pick(&data, i).into_iter().collect();
+                    data.move_tabs_to_space(&moved, Some(&"work".to_owned()), now, &mut delta);
+                    let known = vec!["home".to_owned(), "work".to_owned()];
+                    let spaces = TabSpaces { current: known.get(i % 2).cloned(), default_id: Some("home".into()), known };
+                    data.set_spaces(spaces, now, &mut delta);
                 }
             }
             archived.extend(delta.put.iter().filter(|t| t.archived_at_ms.is_some()).cloned());
