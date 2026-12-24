@@ -1397,6 +1397,9 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
             .stage("cards")
             .filter(|stage| stage.state != StageState::Waiting)
             .map_or(0, |stage| stage.done);
+    let tabs = counted("tabs", "tab").or_else(|| counted("pinnedTabs", "pinned tab"));
+    let tabs_include_favorites = tabs.is_some() && progress.stage("spaces").is_some();
+    let favorites = counted("favorites", "favorite").filter(|_| !tabs_include_favorites);
     [
         counted("bookmarks", "bookmark"),
         counted("history", "history item"),
@@ -1413,7 +1416,8 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
             )
         }),
         (cards > 0).then(|| plural(cards, "card")),
-        counted("tabs", "tab"),
+        tabs,
+        favorites,
         counted("linkRules", "Air Traffic Control rule"),
         counted("archive", "archived tab"),
     ]
@@ -2040,6 +2044,38 @@ mod tests {
             Some("Arc searches with DuckDuckGo. Ardia kept the search engine you chose.")
         );
         assert_eq!(kind_look("autofill").0, "Addresses and cards");
+    }
+
+    #[test]
+    fn the_done_step_counts_favorites_and_pinned_tabs_once() {
+        let imported = |stages: &[(&str, usize)]| {
+            let stages = stages
+                .iter()
+                .map(|&(key, done)| ImportStage {
+                    state: StageState::Done,
+                    done,
+                    ..ImportStage::new(key, key)
+                })
+                .collect();
+            ImportProgress::new(1, "Arc", stages)
+        };
+        let mut partial = imported(&[("favorites", 3)]);
+        partial.stages[0].state = StageState::Failed("Work: refused".into());
+        assert_eq!(summary(&partial), ["3 favorites"]);
+        assert_eq!(failures(&partial), ["Favorites import failed"]);
+        let by_spaces = [
+            ("tabs", 9),
+            ("spaces", 9),
+            ("pinnedTabs", 9),
+            ("favorites", 3),
+        ];
+        assert_eq!(summary(&imported(&by_spaces)), ["9 tabs"]);
+        let without_spaces = [("tabs", 6), ("pinnedTabs", 6), ("favorites", 1)];
+        assert_eq!(
+            summary(&imported(&without_spaces)),
+            ["6 tabs", "1 favorite"]
+        );
+        assert_eq!(summary(&imported(&[("pinnedTabs", 1)])), ["1 pinned tab"]);
     }
 
     fn settings_with_taken_shortcuts() -> ardia_state::settings::Settings {

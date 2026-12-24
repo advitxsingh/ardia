@@ -738,6 +738,47 @@ fn alpha_then_work() -> Vec<ReadProfile> {
 }
 
 #[test]
+fn dia_favorites_are_counted_apart_from_tabs() {
+    let read = |groups| {
+        let mut saved = dia_profile_read("Personal", "Default", groups);
+        let (spaces, _) = saved.dia_spaces.as_mut().unwrap();
+        spaces[0].favorites = ["https://one.example/", "https://two.example/"]
+            .map(|url| ImportedTab {
+                url: url.into(),
+                ..ImportedTab::default()
+            })
+            .to_vec();
+        let refused = ReadProfile {
+            name: "Work".into(),
+            refused: vec!["favorites"],
+            ..ReadProfile::default()
+        };
+        vec![saved, refused]
+    };
+    let studio = dia_group("Studio", &["https://studio.example/"]);
+    for (kinds, groups, listed) in [
+        (vec!["favorites"], Vec::new(), vec!["2 favorites"]),
+        (
+            vec!["tabs", "favorites"],
+            vec![studio],
+            vec!["1 tab", "2 favorites"],
+        ),
+    ] {
+        let app = coordinator(|_| {});
+        let plan = ImportPlan {
+            kinds: kinds.into_iter().map(str::to_owned).collect(),
+            ..dia_tabs_into(None)
+        };
+        apply(&app, plan, read(groups));
+        let progress = app.import_progress().unwrap();
+        let favorites = progress.stage("favorites").unwrap();
+        assert!(matches!(favorites.state, StageState::Failed(_)));
+        assert_eq!(favorites.done, 2);
+        assert_eq!(ardia_ui::import::summary(&progress), listed);
+    }
+}
+
+#[test]
 fn switching_profiles_while_asked_keeps_the_profile_the_import_fills_first() {
     let _serial = crate::telemetry::test_client::serial();
     let app = coordinator(|_| {});
