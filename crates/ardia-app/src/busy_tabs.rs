@@ -10,6 +10,7 @@ use ardia_state::{BrowserState, TabId, WindowId};
 use serde_json::{Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::tab_lifecycle::KeptAwake;
 
 mod sites;
 
@@ -28,6 +29,7 @@ const CONFIRM_MS: Millis = 2_600;
 const ICON: &str = "bolt.fill";
 const ASLEEP_ICON: &str = "moon.zzz";
 
+use ardia_ui::popovers::toast::TOAST_ACTION_MS;
 pub use ardia_ui::popovers::toast::{BUSY_TAB_ACTION, BUSY_TAB_KEEP, BUSY_TAB_SLEEP};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -194,7 +196,7 @@ pub enum SleepOutcome {
     Gone,
     Shown,
     Already,
-    Kept,
+    Kept(KeptAwake),
     Dropped,
     Asleep,
 }
@@ -289,12 +291,15 @@ impl AppCoordinator {
                 .is_some_and(|w| w.kind == WindowKind::Incognito)
     }
 
+    fn page_asleep(&self, tab: &Tab) -> bool {
+        self.engine_tab(&tab.id).is_none()
+            || matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
+            || self.bridge.lock().runtime(&tab.id).asleep()
+    }
+
     fn can_sleep_tab(&self, state: &BrowserState, tab: &Tab, shown: &HashSet<TabId>) -> bool {
-        let asleep = matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
-            || self.bridge.lock().runtime(&tab.id).asleep();
         !tab.url.is_empty()
-            && !asleep
-            && self.engine_tab(&tab.id).is_some()
+            && !self.page_asleep(tab)
             && !shown.contains(&tab.id)
             && state.tab(tab.id.as_str()).is_some()
     }
@@ -882,10 +887,8 @@ impl AppCoordinator {
         id
     }
 
-    pub(crate) fn push_stayed_awake_toast(&self, window: &WindowId, who: &str, why: Option<&str>) {
-        let why = why.map_or_else(String::new, |why| format!(": {why}"));
-        let message = format!("{who} stayed awake{why}");
-        self.push_busy_toast(window, message, ICON, None, CONFIRM_MS);
+    pub(crate) fn push_stayed_awake_toast(&self, window: &WindowId, line: String) {
+        self.push_busy_toast(window, line, ICON, None, CONFIRM_MS);
     }
 
     fn warn_about_tabs(
@@ -1012,17 +1015,17 @@ impl AppCoordinator {
         if !self.busy_still_wanted(warning.generation)
             || !self.still_hot(warning.pid, warning.started)
         {
-            return note_busy_tab(&asked, "busy_tab_sleep_moot");
+            return self.settle_busy_sleep(&asked, warning_id, &warning, &[]);
         }
         let now = ardia_state::store::now_ms();
         self.fresh_owners(vec![warning.pid], now, move |me, found| {
             let Some(owner) = found.and_then(|mut f| f.remove(&warning.pid)) else {
-                return note_busy_tab(&asked, "busy_tab_sleep_moot");
+                return me.settle_busy_sleep(&asked, warning_id, &warning, &[]);
             };
             if !me.busy_still_wanted(warning.generation)
                 || !me.still_hot(warning.pid, warning.started)
             {
-                return note_busy_tab(&asked, "busy_tab_sleep_moot");
+                return me.settle_busy_sleep(&asked, warning_id, &warning, &[]);
             }
             let state = me.store().snapshot();
             let shown = me.shown_family(&state);
@@ -1035,9 +1038,6 @@ impl AppCoordinator {
                 })
                 .cloned()
                 .collect();
-            if still.is_empty() {
-                return note_busy_tab(&asked, "busy_tab_sleep_moot");
-            }
             let outcomes: Vec<SleepOutcome> = still
                 .iter()
                 .map(|id| {
@@ -1058,53 +1058,64 @@ impl AppCoordinator {
                     })
                 })
                 .collect();
-            if outcomes.iter().all(|o| *o == SleepOutcome::Dropped) {
-                return note_busy_tab(&asked, "busy_tab_sleep_moot");
-            }
-            let asleep: Vec<&TabId> = still
-                .iter()
-                .zip(&outcomes)
-                .filter(|(_, o)| **o == SleepOutcome::Asleep)
-                .map(|(id, _)| id)
-                .collect();
-            let kept: Vec<&TabId> = still
-                .iter()
-                .zip(&outcomes)
-                .filter(|(_, o)| **o == SleepOutcome::Kept)
-                .map(|(id, _)| id)
-                .collect();
-            note_busy_tab(
-                &asked,
-                if asleep.is_empty() {
-                    "busy_tab_stayed_awake"
-                } else {
-                    "busy_tab_slept"
-                },
-            );
-            if !me.busy_still_wanted(warning.generation)
-                || !me.toast_slot_free(&warning.window, Some(warning_id))
-            {
-                return;
-            }
-            let state = me.store().snapshot();
-            let fallback = state.tab(still[0].as_str()).cloned();
-            let name_of = |id: &TabId| {
-                fallback
-                    .as_ref()
-                    .map_or_else(|| warning.name.clone(), |f| Self::tab_name(&state, id, f))
-            };
-            if !asleep.is_empty() {
-                let message = if asleep.len() > 1 {
-                    format!("{} tabs are asleep", asleep.len())
-                } else {
-                    format!("“{}” is asleep", name_of(asleep[0]))
-                };
-                me.push_busy_toast(&warning.window, message, ASLEEP_ICON, None, CONFIRM_MS);
-            } else if let Some(first) = kept.first() {
-                let who = format!("“{}”", name_of(first));
-                me.push_stayed_awake_toast(&warning.window, &who, None);
-            }
+            let tried: Vec<(TabId, SleepOutcome)> = still.into_iter().zip(outcomes).collect();
+            me.settle_busy_sleep(&asked, warning_id, &warning, &tried);
         });
+    }
+
+    fn settle_busy_sleep(
+        &self,
+        asked: &crate::counted::Token,
+        warning_id: u64,
+        warning: &Warning,
+        tried: &[(TabId, SleepOutcome)],
+    ) {
+        let field = if tried.iter().all(|(_, o)| *o == SleepOutcome::Dropped) {
+            "busy_tab_sleep_moot"
+        } else if tried.iter().any(|(_, o)| *o == SleepOutcome::Asleep) {
+            "busy_tab_slept"
+        } else {
+            "busy_tab_stayed_awake"
+        };
+        note_busy_tab(asked, field);
+        if !self.busy_still_wanted(warning.generation)
+            || !self.toast_slot_free(&warning.window, Some(warning_id))
+        {
+            return;
+        }
+        let state = self.store().snapshot();
+        let mut asleep: Vec<String> = Vec::new();
+        let mut awake: Vec<(TabId, KeptAwake)> = Vec::new();
+        for id in &warning.tab_ids {
+            let Some(tab) = state.tab(id.as_str()) else {
+                continue;
+            };
+            match tried.iter().find(|(tab, _)| tab == id).map(|(_, o)| *o) {
+                Some(SleepOutcome::Asleep | SleepOutcome::Already) => {
+                    asleep.push(Self::tab_name(&state, id, tab));
+                }
+                _ if self.page_asleep(tab) => asleep.push(Self::tab_name(&state, id, tab)),
+                Some(SleepOutcome::Kept(reason)) => awake.push((id.clone(), reason)),
+                _ if self.tab_in_use(tab) => awake.push((id.clone(), self.why_in_use(tab))),
+                _ => awake.push((id.clone(), KeptAwake::Other)),
+            }
+        }
+        let slept = match asleep.as_slice() {
+            [] => None,
+            [name] => Some(format!("“{name}” is asleep")),
+            names => Some(format!("{} tabs are asleep", names.len())),
+        };
+        let icon = slept.as_ref().map_or(ICON, |_| ASLEEP_ICON);
+        let lines: Vec<String> = slept
+            .into_iter()
+            .chain(Self::stayed_awake_line(&state, &awake))
+            .collect();
+        let hold = match lines.len() {
+            0 => return,
+            1 => CONFIRM_MS,
+            _ => TOAST_ACTION_MS,
+        };
+        self.push_busy_toast(&warning.window, lines.join("\n"), icon, None, hold);
     }
 
     fn on_warned_site(me: &AppCoordinator, warning: &Warning) -> bool {
@@ -1214,7 +1225,7 @@ impl AppCoordinator {
             return SleepOutcome::Already;
         };
         if self.tab_in_use(&tab) {
-            return SleepOutcome::Kept;
+            return SleepOutcome::Kept(self.why_in_use(&tab));
         }
         if !still_wanted(self) {
             return SleepOutcome::Dropped;
@@ -1226,7 +1237,7 @@ impl AppCoordinator {
             return SleepOutcome::Asleep;
         }
         if !crate::tab_lifecycle::only_automatic_protections(&kept_by) {
-            return SleepOutcome::Kept;
+            return SleepOutcome::Kept(self.why_kept(id, kept_by));
         }
         let after = self.store().snapshot();
         if after.tab(id.as_str()).is_none() || self.engine_tab(id) != Some(engine_tab) {
@@ -1236,14 +1247,14 @@ impl AppCoordinator {
             return SleepOutcome::Shown;
         }
         if self.tab_in_use(&tab) {
-            return SleepOutcome::Kept;
+            return SleepOutcome::Kept(self.why_in_use(&tab));
         }
         if !still_wanted(self) {
             return SleepOutcome::Dropped;
         }
         match engine.discard(engine_tab) {
             Ok(true) => SleepOutcome::Asleep,
-            _ => SleepOutcome::Kept,
+            _ => SleepOutcome::Kept(KeptAwake::Other),
         }
     }
 }
@@ -1376,17 +1387,25 @@ mod tests {
     fn a_busy_tab_warning_its_owner_lookups_and_each_answer_are_counted_like_the_old_app() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
-        let world = World::new(1);
-        let tab = world.hidden[0].clone();
+        let world = World::new(2);
+        let [tab, other] = [0, 1].map(|index| world.hidden[index].clone());
         let engine_tab = world.engine_tab(&tab);
-        let chrome_tab = world.engine.tab_info(engine_tab).expect("tab info").tab_id;
+        let other_engine_tab = world.engine_tab(&other);
+        let chrome_tabs = [engine_tab, other_engine_tab]
+            .map(|tab| world.engine.tab_info(tab).expect("tab info").tab_id);
         world
             .engine
             .set_service_handler("ac_tasks_list", move |_, _| {
-                Ok(json!({ "tasks": [{ "pid": PID, "tabIds": [chrome_tab] }] }))
+                Ok(json!({ "tasks": [{ "pid": PID, "tabIds": chrome_tabs }] }))
             });
         let now = ardia_state::store::now_ms();
-        hidden_since(&world, &tab, now - 10 * 60_000);
+        for (id, title) in [(&tab, "Radio"), (&other, "Call")] {
+            world.app.dispatch_quietly(Action::RenameTab {
+                tab: id.clone(),
+                title: Some(title.into()),
+            });
+            hidden_since(&world, id, now - 10 * 60_000);
+        }
         heat_up(&world, now - 3 * 60_000);
         world.pump();
         taken(consent.as_ref());
@@ -1431,6 +1450,56 @@ mod tests {
 
         answer(&world, warning, BUSY_TAB_KEEP);
         assert_eq!(field(&taken(consent.as_ref()), "busy_tab_kept_running"), 1);
+
+        let state = world.app.store().snapshot();
+        let other_url = state.tab(other.as_str()).expect("the tab").url.clone();
+        {
+            let mut bridge = world.app.bridge.lock();
+            let warned = bridge.lifecycle.busy.warnings.get_mut(&warning).unwrap();
+            warned.tab_ids.push(other.clone());
+            warned.warned_urls.insert(other.clone(), other_url);
+        }
+        let press_sleep = |counted: &str| {
+            world.take_toasts();
+            taken(consent.as_ref());
+            answer(&world, warning, BUSY_TAB_SLEEP);
+            assert_eq!(field(&taken(consent.as_ref()), counted), 1, "{counted}");
+            world.take_toasts()
+        };
+        assert_eq!(
+            press_sleep("busy_tab_sleep_moot"),
+            ["2 tabs stayed awake"],
+            "a process that cooled down still gets an answer"
+        );
+        heat_up(&world, now - 3 * 60_000);
+        assert_eq!(
+            press_sleep("busy_tab_slept"),
+            ["“Call” is asleep\n“Radio” stayed awake: you typed in it"]
+        );
+        world.engine.set_soft_keeps(other_engine_tab, vec![27]);
+        assert_eq!(
+            press_sleep("busy_tab_stayed_awake"),
+            ["2 tabs stayed awake: you typed in them"]
+        );
+        world.app.dispatch_quietly(Action::CloseTabs {
+            tabs: vec![other],
+            last_closes_window: false,
+        });
+        world.engine.emit(ardia_engine::EngineEvent::PipChanged {
+            tab: engine_tab,
+            state: ardia_engine::PipState {
+                active: true,
+                ..ardia_engine::PipState::default()
+            },
+        });
+        world.pump();
+        assert_eq!(
+            press_sleep("busy_tab_sleep_moot"),
+            ["“Radio” stayed awake: Picture in Picture is open"],
+            "no warned tab can sleep, and the closed one is left out"
+        );
+        world.app.bridge.lock().lifecycle.busy.generation += 1;
+        assert!(press_sleep("busy_tab_sleep_moot").is_empty());
         drop(started);
     }
 

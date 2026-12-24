@@ -2816,7 +2816,7 @@ pub(crate) mod tests {
             self.take_toasts()
         }
 
-        fn take_toasts(&self) -> Vec<String> {
+        pub(crate) fn take_toasts(&self) -> Vec<String> {
             let state = self.app.store().snapshot();
             let window = state.tabs[&self.front].window_id.clone();
             let toasts = state.windows[&window].chrome.toasts.iter();

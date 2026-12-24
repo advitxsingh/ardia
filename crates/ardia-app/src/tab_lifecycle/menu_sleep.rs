@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
-use ardia_state::TabId;
 use ardia_state::model::Millis;
 use ardia_state::tab_use::only_in_picture_in_picture;
 use ardia_state::tabs::Tab;
+use ardia_state::{BrowserState, TabId};
 use ardia_telemetry::Consent;
 
 use super::engine_codes::DEVTOOLS_CLIENT_ATTACHED;
@@ -122,7 +122,7 @@ impl MenuSleeps {
 }
 
 impl AppCoordinator {
-    pub(super) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
+    pub(crate) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
         let state = self.store().snapshot();
         let tab = state.tab(listed.id.as_str()).map_or(listed, |now| now);
         if only_in_picture_in_picture(&state, tab) {
@@ -132,11 +132,31 @@ impl AppCoordinator {
         }
     }
 
-    pub(super) fn why_kept(&self, tab: &TabId, mut kept_by: Vec<i32>) -> KeptAwake {
+    pub(crate) fn why_kept(&self, tab: &TabId, mut kept_by: Vec<i32>) -> KeptAwake {
         if !self.devtools_open(tab) {
             kept_by.retain(|code| *code != DEVTOOLS_CLIENT_ATTACHED);
         }
         kept_awake_reason(&kept_by)
+    }
+
+    pub(crate) fn stayed_awake_line(
+        state: &BrowserState,
+        kept: &[(TabId, KeptAwake)],
+    ) -> Option<String> {
+        let (first, reason) = kept.first()?;
+        let several = kept.len() > 1;
+        let who = if several {
+            format!("{} tabs", kept.len())
+        } else {
+            let tab = state.tab(first.as_str())?;
+            format!("“{}”", Self::tab_name(state, first, tab))
+        };
+        let shared = kept.iter().all(|(_, other)| other == reason);
+        let why = shared
+            .then(|| reason.wording(several))
+            .flatten()
+            .map_or_else(String::new, |why| format!(": {why}"));
+        Some(format!("{who} stayed awake{why}"))
     }
 
     pub(crate) fn tell_menu_sleeps_kept_awake(&self) {
@@ -146,19 +166,10 @@ impl AppCoordinator {
         }
         let state = self.store().snapshot();
         for kept in asks.into_values() {
-            let (first, reason) = &kept[0];
-            let Some(tab) = state.tab(first.as_str()) else {
-                continue;
-            };
-            let several = kept.len() > 1;
-            let who = if several {
-                format!("{} tabs", kept.len())
-            } else {
-                format!("“{}”", Self::tab_name(&state, first, tab))
-            };
-            let shared = kept.iter().all(|(_, other)| other == reason);
-            let why = shared.then(|| reason.wording(several)).flatten();
-            self.push_stayed_awake_toast(&tab.window_id, &who, why);
+            let window = state.tab(kept[0].0.as_str()).map(|tab| &tab.window_id);
+            if let (Some(window), Some(line)) = (window, Self::stayed_awake_line(&state, &kept)) {
+                self.push_stayed_awake_toast(window, line);
+            }
         }
     }
 }
