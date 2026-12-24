@@ -171,7 +171,12 @@ flatpak install --user ./Ardia-<version>-linux-x64.flatpak
 You can take your tabs, saved passwords, saved cards and website sign-ins with you, on the same computer and with the same user account.
 
 1. Install the [`.deb`](#debian-and-ubuntu), in the same version as the Flatpak or a newer one. Don't open it yet.
-2. Close every Ardia window, of the Flatpak and of the `.deb`. That quits Ardia. If a download is still running, wait until it has finished.
+2. Close every Ardia window, of the Flatpak and of the `.deb`. That quits Ardia. If a download is still running, wait until it has finished. Then check that both have really ended:
+
+   ```bash
+   [ "$(pgrep -u "$(id -u)" -c -f lib/ardia/)" = 0 ] && echo "Go on" || echo "Ardia is still running"
+   ```
+
 3. Check for a profile from a version before 0.2.50. Those versions used another folder, and newer ones keep using it if it's there:
 
    ```bash
@@ -196,7 +201,7 @@ You can take your tabs, saved passwords, saved cards and website sign-ins with y
 
 [Config files](/config) that you put in yourself, such as `config.json`, themes and plugins, aren't copied. The Flatpak keeps them in `~/.var/app/dev.ardia.Ardia/config/ardia`.
 
-To go back to what you had before, close every Ardia window and swap the folders. Put in the date and time from the folder's name:
+To go back to what you had before, close every Ardia window, check it as in step 2 and swap the folders. Put in the date and time from the folder's name:
 
 ```bash
 mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-from-flatpak-$(date +%Y%m%d-%H%M%S)"
