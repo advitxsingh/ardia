@@ -59,6 +59,7 @@ public struct DeckRoot: View {
       openingTab = nil
     }
     .onChange(of: app.tabs.revision) { _, _ in controller.deck.refresh() }
+    .hidesInAppSwitcher(whileShowingIncognito: controller.deck.showsIncognito)
   }
 
   private func enter() {

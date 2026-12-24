@@ -63,7 +63,9 @@ pub fn stop(tab: &TabId) {
     let page = with_page(tab, |page| (page.web.clone(), page.delegate.clone()));
     if let Some((web, delegate)) = page {
         delegate.ivars().first_load.disarm();
-        stop_load(&delegate, &web);
+        if !hold_stop_until_start(&delegate, &web) {
+            stop_load(&delegate, &web);
+        }
         reveal_initial_page(&web);
     }
 }
