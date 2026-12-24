@@ -134,6 +134,23 @@ impl TabsData {
             .is_empty()
     }
 
+    pub fn restore_behind(&mut self, archived: Tab, now: i64, delta: &mut Delta) -> bool {
+        let id = archived.id.clone();
+        let selected = self.selected_id.clone();
+        let space = self.spaces.current.clone();
+        let next_launch = self.to_lifecycle().relaunch_tab().map(|tab| tab.id.clone());
+        if !self.restore_archived(archived, now, delta) {
+            return false;
+        }
+        self.selected_id = selected;
+        self.spaces.current = space;
+        if let Some(shown) = next_launch {
+            self.touch(&id, now.saturating_sub(1), delta);
+            self.touch(&shown, now, delta);
+        }
+        true
+    }
+
     pub fn run_auto_archive(
         &mut self,
         interval: AutoArchiveInterval,
