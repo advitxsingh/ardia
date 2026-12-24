@@ -440,6 +440,28 @@ struct SyncSecretsTests {
       [.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: scratch.paths.sync.appending(path: name).path(percentEncoded: false))
   }
 
+  @Test("Connecting again while the pairing file can't be read retires the device it held", arguments: [true, false])
+  func connectsAgainOverUnreadPairing(expoKey: Bool) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let key = expoKey ? KeychainItem.expoSyncEntropy(deviceId: device) : material
+    try items.write(expoKey ? entropy : derived(entropy), to: key)
+    try setReadable(false, "pairing.json", scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    let phrase = try syncPhraseOf(entropy: entropy)
+    #expect(sync.usePhrase(phrase))
+    #expect(await sync.useFolder(scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)))
+    let pairing = try #require(sync.pairing)
+    #expect(pairing.deviceId != device)
+    #expect(pairing.ghosts == [device])
+    #expect(items[key] == nil)
+    await runtime.close()
+  }
+
   @Test("An Expo sync file that couldn't be read at launch is read again, and the pairing carries over")
   func unreadExpoFile() async throws {
     let scratch = try Scratch()
