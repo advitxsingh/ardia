@@ -242,7 +242,7 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
               <p class="platform-sub">x86-64 and Arm64 · Wayland or X11 · {LINUX_VERSION}</p>
               <div class="platform-actions">
                 <a
-                  class="btn build-btn"
+                  class="btn build-btn linux-x64-btn"
                   href={LINUX_TARBALL}
                   data-track="download_clicked"
                   data-track-version={LINUX_VERSION}
@@ -258,7 +258,7 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
                   <span class="btn-meta">.tar.xz</span>
                 </a>
                 <a
-                  class="btn build-btn"
+                  class="btn build-btn linux-arm-btn"
                   href={LINUX_ARM_TARBALL}
                   data-track="download_clicked"
                   data-track-version={LINUX_ARM_VERSION}
@@ -554,7 +554,9 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
   }
 
   :global(:root[data-os="windows"]:not([data-arch="arm"])) .win-arm-btn,
-  :global(:root[data-os="windows"][data-arch="arm"]) .win-x64-btn {
+  :global(:root[data-os="windows"][data-arch="arm"]) .win-x64-btn,
+  :global(:root[data-os="linux"]:not([data-arch="arm"])) .linux-arm-btn,
+  :global(:root[data-os="linux"][data-arch="arm"]) .linux-x64-btn {
     --btn-bg: transparent;
     --btn-fg: var(--download-fill);
     --btn-wipe: color-mix(in srgb, var(--download-fill) 14%, transparent);
