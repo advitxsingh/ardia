@@ -1,5 +1,6 @@
 import ArdiaDesign
 import CoreGraphics
+import SwiftUI
 
 nonisolated public struct BarGeometry: Hashable, Sendable {
   public static let pillHeight: CGFloat = 30
@@ -43,6 +44,10 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
     if let strip, strip.isTrailing { return strip.rowInset }
     return insets.sideInset(safeSide: safeTrailing)
   }
+  public var bannerSides: EdgeInsets {
+    guard strip != nil else { return EdgeInsets() }
+    return EdgeInsets(top: 0, leading: safeLeading, bottom: 0, trailing: safeTrailing)
+  }
   public var centerY: CGFloat { screen.height - insets.bottom - control / 2 }
 
   public var row: CGRect {
@@ -73,9 +78,15 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
     return CGRect(x: row.minX, y: row.minY, width: width, height: control)
   }
 
+  public var deckRaisedButton: CGRect? {
+    guard strip != nil else { return nil }
+    let size = BarInsets.control
+    return CGRect(x: tabsButton.midX - size / 2, y: row.maxY - size * 2 - BarStrip.buttonGap, width: size, height: size)
+  }
+
   public var pullGhostDrop: CGFloat {
-    guard let strip else { return 0 }
-    return strip.raise + control / 2 - (BarInsets.control + BarStrip.buttonGap + BarInsets.control / 2)
+    guard let deckRaisedButton else { return 0 }
+    return deckRaisedButton.midY - navButton(forward: false).midY
   }
 
   public func address(forward: Bool) -> CGRect {
