@@ -136,6 +136,8 @@ Storage
   it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
   deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
   because the Rust core takes old device ids only when a new pairing first starts.
+- While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
+  unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
   again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
