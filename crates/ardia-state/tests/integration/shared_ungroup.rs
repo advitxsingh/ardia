@@ -350,61 +350,98 @@ fn shared_ungroup_and_unpin_from_either_window_keep_tabs_in_every_window() {
 
 type ListedRow = (String, Option<(String, bool, usize)>);
 
-fn listed_rows(w: &World, win: &WindowId) -> Vec<ListedRow> {
-    w.order(win)
+fn rows_and_blanks(w: &World, windows: &[WindowId]) -> Vec<(Vec<ListedRow>, usize)> {
+    let listed = |id: &&TabId| !w.state.tabs[*id].url.is_empty();
+    windows
         .iter()
-        .map(|id| &w.state.tabs[id])
-        .filter(|t| !t.url.is_empty())
-        .map(|t| {
-            let group = w.state.group_of(t.id.as_str());
-            let group = group.map(|g| (g.name.clone(), g.pinned, g.tab_ids.len()));
-            (t.url.clone(), group)
+        .map(|win| {
+            let order = w.order(win);
+            let rows: Vec<ListedRow> = order
+                .iter()
+                .filter(listed)
+                .map(|id| {
+                    let group = w.state.group_of(id.as_str()).map(|g| {
+                        let members = g.tab_ids.iter().filter(listed).count();
+                        (g.name.clone(), g.pinned, members)
+                    });
+                    (w.state.tabs[id].url.clone(), group)
+                })
+                .collect();
+            let blanks = order.len() - rows.len();
+            (rows, blanks)
         })
         .collect()
 }
 
+fn unpin_or_pin(group: &GroupId, pinned: bool) -> Action {
+    Action::MoveGroup {
+        group: group.clone(),
+        before: None,
+        pinned,
+        parent: None,
+    }
+}
+
 #[test]
-fn redoing_a_shared_ungroup_or_unpin_matches_doing_it_in_every_window() {
-    for (unpinning, from_front) in [(false, false), (false, true), (true, false), (true, true)] {
-        let at = format!("unpin={unpinning}, from the front window={from_front}");
+fn stepping_through_a_shared_group_change_repeats_it_in_every_window() {
+    let changes = ["ungroup", "unpin", "pin"];
+    for (change, from_front) in changes.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+        let at = format!("{change}, from the front window={from_front}");
         let (mut w, f) = folder(3, true);
         let origin = &f.all[2];
         let front = if from_front { origin } else { &f.all[0] };
         focus(&mut w, front);
         let group = group_in(&w, origin, &f.key).unwrap();
-        let action = if unpinning {
-            Action::MoveGroup {
-                group,
-                before: None,
-                pinned: false,
-                parent: None,
-            }
-        } else {
-            Action::Ungroup { group }
+        if change == "pin" {
+            w.act(unpin_or_pin(&group, false));
+        }
+        w.act(Action::NewTab {
+            window: origin.clone(),
+            tab: NewTab {
+                group: Some(group.clone()),
+                background: true,
+                ..NewTab::default()
+            },
+        });
+        let start = rows_and_blanks(&w, &f.all);
+        let action = match change {
+            "ungroup" => Action::Ungroup { group },
+            _ => unpin_or_pin(&group, change == "pin"),
         };
         let from = Arrangement::touched_by(&w.state, &action).unwrap();
         w.act(action);
         let to = from.current(&w.state).unwrap();
-        let done: Vec<_> = f.all.iter().map(|win| listed_rows(&w, win)).collect();
-        w.act(Action::Rearrange {
-            from: Box::new(to.clone()),
-            to: Box::new(from.clone()),
-        });
-        assert_eq!(pinned_copies(&w, &f.key).len(), f.all.len(), "{at}");
-        if from_front {
-            let tab = row_of(&w, &f.all[1], &site("one"));
-            w.act(Action::ActivateTab { tab });
-            focus(&mut w, front);
+        let done = rows_and_blanks(&w, &f.all);
+        let mut undone = Vec::new();
+        for _ in 0..2 {
+            w.act(Action::Rearrange {
+                from: Box::new(to.clone()),
+                to: Box::new(from.clone()),
+            });
+            undone.push(rows_and_blanks(&w, &f.all));
+            if from_front {
+                let tab = row_of(&w, &f.all[1], &site("one"));
+                w.act(Action::ActivateTab { tab });
+                focus(&mut w, front);
+            }
+            let before = pages(&w, &f.pair());
+            w.act(Action::Rearrange {
+                from: Box::new(from.clone()),
+                to: Box::new(to.clone()),
+            });
+            assert_eq!(rows_and_blanks(&w, &f.all), done, "{at}");
+            kept_pages(&w, &f.pair(), &before);
+            check_invariants(&w.state);
         }
-        let before = pages(&w, &f.pair());
-        w.act(Action::Rearrange {
-            from: Box::new(from),
-            to: Box::new(to),
-        });
-        let redone: Vec<_> = f.all.iter().map(|win| listed_rows(&w, win)).collect();
-        assert_eq!(redone, done, "{at}");
-        kept_pages(&w, &f.pair(), &before);
-        check_invariants(&w.state);
+        assert_eq!(undone[0], undone[1], "{at}");
+        if change == "pin" {
+            assert_eq!(undone[0], start, "{at}");
+        } else {
+            let rows = |all: &[(Vec<ListedRow>, usize)]| -> Vec<Vec<ListedRow>> {
+                all.iter().map(|(rows, _)| rows.clone()).collect()
+            };
+            assert_eq!(rows(&undone[0]), rows(&start), "{at}");
+        }
     }
 }
 

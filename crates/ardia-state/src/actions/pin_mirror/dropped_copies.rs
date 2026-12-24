@@ -26,6 +26,14 @@ fn is_untouched(tab: &Tab) -> bool {
 }
 
 impl Tx<'_> {
+    pub(in crate::actions) fn drop_unshown(&mut self, copies: &[TabId], prev: &BrowserState) {
+        let shown = |t: &Tab| outlives_its_pin(&prev.windows[&t.window_id], t);
+        let mut gone = copies.to_vec();
+        gone.retain(|id| prev.tabs.get(id).is_some_and(|t| !shown(t)));
+        self.remove_tabs(&gone, false);
+        self.record_dropped_copies(prev, prev);
+    }
+
     pub(in crate::actions) fn closing_page(&self, tab: &Arc<Tab>) -> Arc<Tab> {
         let own_page = holds_address(tab);
         if own_page && (was_opened(tab) || tab.page.has_page())

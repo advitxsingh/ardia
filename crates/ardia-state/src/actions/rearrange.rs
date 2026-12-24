@@ -11,7 +11,9 @@ impl Tx<'_> {
             return Err(ActionError::Invalid("the sidebar changed since then"));
         }
         let before = self.s.clone();
-        let released = self.released_copies(from, to);
+        let mut unlisted = self.unlisted_copies(from, to);
+        self.drop_unshown(&unlisted, &before);
+        let released = self.copies_leaving(from, to, |g| g.pinned || from.pins_group(&g.id));
         let leaving: HashSet<TabId> = released.iter().cloned().collect();
         let mut groups = groups::leave_groups(&self.s.groups, &leaving);
         groups.retain(|_, g| g.window_id != from.window || g.profile_id != from.profile);
@@ -64,6 +66,8 @@ impl Tx<'_> {
             self.unpin_mirrors(&before, &group.id);
         }
         self.keep_ungrouped_tabs(&from.window, &released);
+        unlisted.retain(|id| self.s.tabs.get(id).is_some_and(|t| t.url.is_empty()));
+        self.with_own_keys(&unlisted);
         Ok(())
     }
 }
