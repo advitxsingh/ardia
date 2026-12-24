@@ -2243,22 +2243,33 @@ fn site_moves_back_stays_on_for_earlier_pages_when_the_one_a_move_leaves_is_dele
 
 #[test]
 fn site_moves_pages_deleted_while_a_tab_leaves_webkit_dont_return_with_its_saved_list() {
-    let webkit = |url: &str| Some((PageEngine::Webkit, url.to_owned()));
-    for (deleted, kept, history) in [
-        (vec![], webkit(LIST), OpeningHistory::Saved),
-        (vec![LIST], webkit(FIRST), OpeningHistory::Fresh),
-        (vec![LIST, FIRST], None, OpeningHistory::Fresh),
+    let unrelated = "https://unrelated.example/";
+    for (returned, deleted, kept, history) in [
+        (true, vec![], vec![FIRST, LIST], OpeningHistory::Saved),
+        (false, vec![], vec![FIRST, LIST], OpeningHistory::Saved),
+        (
+            true,
+            vec![unrelated],
+            vec![FIRST, LIST],
+            OpeningHistory::Fresh,
+        ),
+        (true, vec![LIST], vec![FIRST], OpeningHistory::Fresh),
+        (true, vec![LIST, FIRST], vec![], OpeningHistory::Fresh),
     ] {
         let (_offered, lab) = webkit_lab(json!({}));
         let tab = lab.open(WATCH);
         open_in_webkit(&lab, &tab);
-        leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+        if returned {
+            leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+        }
         let work = lab
             .app
             .switch_engine(&tab, PageEngine::Chromium, None, true)
             .expect("the menu command moves the tab");
-        lab.app
-            .webkit_restored(&tab, &[FIRST.to_owned(), LIST.to_owned()]);
+        for _ in 0..2 {
+            lab.app
+                .webkit_restored(&tab, &[FIRST.to_owned(), LIST.to_owned()]);
+        }
         assert_eq!(lab.app.engine_back_of(&tab), None, "WebKit has them itself");
         for url in &deleted {
             delete_page(&lab, &tab, url);
@@ -2268,8 +2279,11 @@ fn site_moves_pages_deleted_while_a_tab_leaves_webkit_dont_return_with_its_saved
         });
         settle_a_while(&lab);
         assert_eq!(engine_of(&lab, &tab), PageEngine::Chromium);
-        assert_eq!(heading_for(&lab, &tab).2, kept.is_some(), "{deleted:?}");
-        assert_eq!(lab.app.engine_back_of(&tab), kept, "{deleted:?}");
+        assert_eq!(heading_for(&lab, &tab).2, !kept.is_empty(), "{deleted:?}");
+        let pages = lab.app.bridge.lock().webkit.engine_back.get(&tab).cloned();
+        let webkit = |url: &str| ((PageEngine::Webkit, url.to_owned()), true);
+        let kept: Vec<_> = kept.into_iter().map(webkit).collect();
+        assert_eq!(pages.unwrap_or_default(), kept, "{returned} {deleted:?}");
         assert_eq!(lab.app.opening_history(&tab), history, "{deleted:?}");
     }
 }

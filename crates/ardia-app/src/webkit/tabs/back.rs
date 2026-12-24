@@ -100,8 +100,19 @@ impl AppCoordinator {
         let restored: Vec<&String> = urls.iter().filter(|url| reopens(url)).collect();
         let mut bridge = self.bridge.lock();
         let book = &mut bridge.webkit;
+        let waiting = book.left_pages.iter_mut().find(|left| {
+            left.tab == *tab && left.webkit_lists_them && left.pages.is_empty() && left.under_way()
+        });
+        if !book.webkit_listed.contains_key(tab) {
+            if let Some(left) = waiting.filter(|left| !left.history_deleted) {
+                let pages = restored.into_iter().cloned();
+                left.pages
+                    .extend(pages.map(|url| (PageEngine::Webkit, url)));
+            }
+            return;
+        }
         let copies = last_from_webkit(&book.engine_back, tab);
-        if !book.webkit_listed.contains_key(tab) || !(1..=copies).contains(&restored.len()) {
+        if !(1..=copies).contains(&restored.len()) {
             return;
         }
         if let Some(pages) = book.engine_back.get_mut(tab) {
@@ -110,12 +121,7 @@ impl AppCoordinator {
                 return;
             }
             let restored = pages.split_off(older);
-            if let Some(left) = book.left_pages.iter_mut().find(|left| {
-                left.tab == *tab
-                    && left.webkit_lists_them
-                    && left.pages.is_empty()
-                    && left.under_way()
-            }) {
+            if let Some(left) = waiting {
                 left.pages
                     .extend(restored.into_iter().map(|(page, _)| page));
             }
