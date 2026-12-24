@@ -161,6 +161,9 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
         if delegate.track_stop(StoppedLoad::replaced) || kept {
             delegate.queue_navigation();
         }
+        if kept {
+            send_kept_load(delegate);
+        }
     }
 }
 
@@ -207,6 +210,7 @@ pub(super) fn once_list_is_back(
         let Some(delegate) = armed.filter(|delegate| stop_move_and_await_list(delegate)) else {
             return send();
         };
+        let limited = next.is_some() || delegate.ivars().kept_address.borrow().is_none();
         let kept = KeptLoad { ticket, next, send };
         delegate.ivars().kept_load.replace(Some(kept));
         delegate.queue_navigation();
@@ -217,12 +221,14 @@ pub(super) fn once_list_is_back(
                 selector: sel!(ardiaSendKeptLoad),
                 object: None::<&AnyObject>
             ];
-            let _: () = msg_send![
-                &*delegate,
-                performSelector: sel!(ardiaSendKeptLoad),
-                withObject: None::<&AnyObject>,
-                afterDelay: 1.0f64
-            ];
+            if limited {
+                let _: () = msg_send![
+                    &*delegate,
+                    performSelector: sel!(ardiaSendKeptLoad),
+                    withObject: None::<&AnyObject>,
+                    afterDelay: 1.0f64
+                ];
+            }
         }
     })
 }

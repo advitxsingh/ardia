@@ -2104,6 +2104,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             page::close(&busy.tab);
         }
 
+        let busy = StoppedMove::after(server, "busy-reload", &between, page::go_back, |tab| {
+            script(tab, &busy_for(1500, ""));
+            pump(Duration::from_millis(100));
+        });
+        run.check(
+            "Reload pressed right after Stop on a busy page leaves the history list on the shown page",
+            busy.lands_on(reload, "/stop-b") && busy.trail_becomes("a unreached [b]"),
+        );
+        page::close(&busy.tab);
+
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let half = TabId::new("half-loaded");
         HELD_OPEN.store(true, std::sync::atomic::Ordering::SeqCst);

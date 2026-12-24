@@ -1788,11 +1788,13 @@ test("a WebKit history repair is refused before anything else decides, by its ow
     assert.match(body(file, name), /\bcontent_rules::when_ready\s*\([^;]*\bonce_list_is_back\s*\(/,
       `${name} must hold its request until the history list is back on the shown page, or WebKit adds the next page after one never reached (#15588)`);
   }
-  assert.match(body("gate.rs", "once_list_is_back"), /\bfirst_load\s*\.\s*holds\s*\(\s*ticket\s*\)[^]*\bkept_load\b[^]*\bcancelPreviousPerformRequestsWithTarget:[^]*\bsel!\(\s*ardiaSendKeptLoad\s*\)[^]*\bafterDelay:/,
-    "hold only the newest request, drop an older one's timer, and send it after a delay even if a busy page never lets WebKit ask about the repair");
+  assert.match(body("gate.rs", "once_list_is_back"), /\bfirst_load\s*\.\s*holds\s*\(\s*ticket\s*\)[^]*\bkept_load\b[^]*\bcancelPreviousPerformRequestsWithTarget:[^]*\bsel!\(\s*ardiaSendKeptLoad\s*\)[^]*\];\s*if\s+limited\s*\{[^}]*\bafterDelay:/,
+    "hold only the newest request, drop an older one's timer whatever the new one is, and send an address after a delay even if a busy page never lets WebKit ask about the repair");
+  assert.match(body("gate.rs", "once_list_is_back"), /\blet\s+limited\s*=\s*next\s*\.\s*is_some\s*\(\)\s*\|\|\s*delegate\s*\.\s*ivars\s*\(\)\s*\.\s*kept_address\s*\.\s*borrow\s*\(\)\s*\.\s*is_none\s*\(\)\s*;/,
+    "a Reload can't start before a busy page answers, so sending it early only replaces the repair and leaves the list on the wrong page: no limit during the repair (#15948)");
   assert.match(body("gate.rs", "stop_move_and_await_list"), /\bhold_stop_until_start\s*\([^]*\bif\s+moving\s*&&\s*!unstarted\s*\{\s*stop_load\s*\(/,
     "WebKit silently drops a stop sent before the move starts, so keep that Stop and the request until it does");
-  for (const [file, name] of [["gate.rs", "end_list_repair_after"], ["delegate.rs", "started"], ["delegate.rs", "terminated"]]) {
+  for (const [file, name] of [["gate.rs", "end_list_repair_after"], ["gate.rs", "note_sent"], ["delegate.rs", "started"], ["delegate.rs", "terminated"]]) {
     assert.match(body(file, name), /\bkept_address\s*\.\s*take\s*\(\)[^]*\bsend_kept_load\s*\(/,
       `${name} ends the repair, so it must send the request held for it`);
   }
