@@ -148,6 +148,7 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
             .own_navigations
             .borrow_mut()
             .sent(navigation);
+        delegate.ivars().history_move.take();
         let kept = delegate.ivars().kept_address.take().is_some();
         if delegate.track_stop(StoppedLoad::replaced) || kept {
             delegate.queue_navigation();

@@ -1790,6 +1790,8 @@ test("a WebKit history repair is refused before anything else decides, by its ow
     "a page that arrives by Back or Forward may find the list on another entry, so repair it before on_commit reports the page's address, and only for that navigation");
   assert.match(body("gate.rs", "take_history_move"), /\btake_if\s*\([^]*\bstd::ptr::eq\s*\(/,
     "recognise the page that arrived by its WKNavigation");
+  assert.match(body("gate.rs", "note_sent"), /if\s+let\s+Some\s*\(\s*navigation\s*\)\s*=\s*sent\s*\{[^]*\bhistory_move\s*\.\s*take\s*\(\s*\)\s*;/,
+    "a repair replaces the request Ardia just sent, so forget the history move once there is a newer one");
   assert.match(body("gate.rs", "repair_list"), /\btrue\s*=>\s*beside_kept_page\s*\(\s*web\s*,\s*0\s*\)\s*\.\s*filter\s*\([^,]*item_url\s*\(\s*item\s*\)\s*==\s*shown\b/,
     "ask for the arrived page's own entry: WebKit stops the page's load before it asks about a move to any other document");
 });

@@ -75,6 +75,7 @@ mod macos {
     static UNREACHED_WAITS: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     static HALF_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static BODY_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static MOVED_TO: Mutex<Option<String>> = Mutex::new(None);
 
     struct Server {
@@ -164,7 +165,7 @@ mod macos {
             stop if stop.starts_with("/stop-") => (
                 "200 OK",
                 "text/html",
-                "Cache-Control: no-store\r\n",
+                "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n",
                 format!("<title>{stop}</title><a id=next href=\"/stop-next\">next</a><a id=app href=\"ardia-no-such-app:x\">app</a>").into_bytes(),
             ),
             "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
@@ -239,6 +240,13 @@ mod macos {
             content.len()
         );
         let _ = stream.write_all(head.as_bytes());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while path == "/stop-late"
+            && BODY_WAITS.load(std::sync::atomic::Ordering::SeqCst)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let half = if path == "/stop-unreached-half" {
             content.len() / 2
         } else {
@@ -2391,6 +2399,81 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn a_request_sent_just_before_a_page_arrives_by_back_is_kept(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        type Act<'a> = &'a dyn Fn(&TabId);
+        let here = |name: &str| format!("{base}/stop-{name}");
+        let late = here("late");
+        let first = here("w");
+        let again = |tab: &TabId| page::go_back(tab);
+        let open = |tab: &TabId| page::load(tab, &first);
+        let cases: [(&str, &str, Act, &str); 2] = [
+            (
+                "arrive-back-again",
+                "Back pressed again just before a page arrives by Back",
+                &again,
+                "w [x] late b",
+            ),
+            (
+                "arrive-address",
+                "an address from history opened just before a page arrives by Back",
+                &open,
+                "w x late [w]",
+            ),
+        ];
+        for (name, what, act, list) in cases {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let tab = TabId::new(name);
+            BODY_WAITS.store(false, SeqCst);
+            let mut ready = page::open(spec(&tab, String::new(), &seen)).is_some();
+            if let Some(web) = page::web_of(&tab) {
+                unsafe {
+                    let preferences = web.configuration().preferences();
+                    let _: () = msg_send![&*preferences, _setUsesPageCache: false];
+                }
+            }
+            for url in [&here("w"), &here("x"), &late, &here("b")] {
+                ready &= settles_after(&tab, || page::load(&tab, url));
+            }
+            BODY_WAITS.store(true, SeqCst);
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove("/stop-late");
+            }
+            let before = page::document_count(&tab);
+            page::go_back(&tab);
+            ready &= wait(10, || requested(server, "/stop-late"));
+            pump(Duration::from_millis(500));
+            BODY_WAITS.store(false, SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            ready &= page::document_count(&tab) == before;
+            act(&tab);
+            let landed = wait(10, || !services::page_loading(&tab) && trail(&tab) == list);
+            pump(Duration::from_millis(300));
+            let documents = page::document_count(&tab) - before;
+            let at = services::page_url(&tab).unwrap_or_default();
+            let shown = evaluated_on(&tab, "post(\"result\", JSON.stringify(document.title))");
+            let title = list.split(['[', ']']).nth(1).unwrap_or_default();
+            let right = shown.as_deref() == Some(format!("\"/stop-{title}\"").as_str());
+            run.check(
+                &format!("{what} was sent before Ardia heard of the arrival"),
+                ready && documents == 2,
+            );
+            run.check(
+                &format!("{what} opens its page"),
+                landed && right && trail(&tab) == list,
+            );
+            eprintln!(
+                "ARRIVE {name}: ready {ready} landed {landed} documents {documents} at {at:?} shown {shown:?} list {:?}",
+                trail(&tab)
+            );
+            page::close(&tab);
+        }
+    }
+
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-theme-removals");
@@ -4242,6 +4325,7 @@ true"#,
         a_page_reached_by_a_history_move_is_the_one_the_list_is_on(&mut run, &base, &server);
         a_page_still_loading_when_history_is_repaired_keeps_loading(&mut run, &base, &server);
         a_page_arriving_by_back_is_left_whole_and_can_be_left_at_once(&mut run, &base, &server);
+        a_request_sent_just_before_a_page_arrives_by_back_is_kept(&mut run, &base, &server);
         theme_removals_resample_the_page(&mut run, &base);
         an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
