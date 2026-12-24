@@ -1,4 +1,6 @@
 import ArdiaDesign
+import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArdiaShell
@@ -22,7 +24,10 @@ final class OpeningCore: CoreServices {
   func displayUrl(_ url: String) -> DisplayUrl { base.displayUrl(url) }
   var tabsRevision: UInt64 { isOpening ? 0 : base.tabsRevision }
   func tabsSnapshot() -> CoreTabsSnapshot { isOpening ? .empty : base.tabsSnapshot() }
-  func apply(_ action: CoreTabAction, nowMs: Int64) throws(CoreError) -> CoreTabsSnapshot { try base.apply(action, nowMs: nowMs) }
+  func apply(_ action: CoreTabAction, nowMs: Int64) throws(CoreError) -> CoreTabsSnapshot {
+    guard !isOpening else { throw .storage(code: .busy) }
+    return try base.apply(action, nowMs: nowMs)
+  }
   func ingestOutbox() async throws(CoreError) -> UInt32 { 0 }
   func checkpoint() async throws(CoreError) { try await base.checkpoint() }
   func trimMemory() { base.trimMemory() }
@@ -36,6 +41,112 @@ struct HydrationHoldTests {
 
   func model(_ core: any CoreServices) -> AppModel {
     AppModel(core: core, toastClock: ManualClock())
+  }
+
+  @Test func `cold launch routes external and Handoff links once in order even after the backdrop times out`() throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let model = model(core)
+    let rules = AirTrafficStore(defaults: try freshDefaults())
+    rules.add(AirTrafficRule(condition: .site(host: "bank.example"), target: .incognito))
+    model.airTraffic = rules
+    let first = try #require(URL(string: "https://work.example/"))
+    model.receive(url: first)
+    model.handle(.resync)
+    model.stopAwaitingHydration()
+    let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+    activity.webpageURL = URL(string: "https://bank.example/login")
+    model.receive(userActivity: activity)
+    #expect(model.receive(url: first) == .failure(.duplicate))
+    #expect(model.toasts.current == nil)
+    #expect(model.tabs.tabs.isEmpty)
+    core.finishOpening()
+    model.handle(.resync)
+    model.handle(.resync)
+    #expect(model.tabs.tabs.map(\.url) == [restoredTab.url, first.absoluteString, "https://bank.example/login"])
+    #expect(model.selectedTab?.isPrivate == true)
+    #expect(model.isIncognito)
+    #expect(model.shell.surface == .browsing)
+  }
+
+  @Test func `a cold tab link selects from the restored snapshot`() throws {
+    let core = OpeningCore(tabs: [restoredTab])
+    let model = model(core)
+    model.receive(url: try #require(URL(string: "ardiarust://tab/restored")))
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.selectedTab?.id == restoredTab.id)
+    #expect(model.shell.surface == .browsing)
+  }
+
+  @Test func `the last of two archived tab links queued at launch is the one shown`() async throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let (finished, work) = AsyncStream.makeStream(of: Void.self)
+    let model = AppModel(
+      core: core, signer: SignedWith(key: "secret"), background: AwaitedBackgroundWork(finished: work), toastClock: ManualClock())
+    var selecting: [String: Bool] = [:]
+    model.fetchArchivedTab = { $0 }
+    model.restoreArchivedTab = { id, selects in
+      selecting[id] = selects
+      return true
+    }
+    for id in ["first", "second"] {
+      model.receive(url: try #require(URL(string: "ardiarust://tab/\(id)?sig=secret")))
+    }
+    core.finishOpening()
+    model.handle(.resync)
+    for await _ in finished.prefix(2) {}
+    #expect(selecting == ["first": false, "second": true])
+  }
+
+  @Test func `finishing onboarding before the core opens keeps the incoming link`() throws {
+    let core = OpeningCore()
+    let model = model(core)
+    model.send(.beginOnboarding)
+    model.receive(url: try #require(URL(string: "https://work.example/")))
+    model.send(.finishOnboarding)
+    #expect(model.toasts.current == nil)
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.selectedTab?.url == "https://work.example/")
+  }
+
+  @Test func `a link held during onboarding outranks an older link queued before it began`() throws {
+    let core = OpeningCore()
+    let model = model(core)
+    model.receive(url: try #require(URL(string: "https://older.example/")))
+    model.send(.beginOnboarding)
+    model.receive(url: try #require(URL(string: "https://newer.example/")))
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.tabs.tabs.isEmpty)
+    model.send(.finishOnboarding)
+    #expect(model.selectedTab?.url == "https://newer.example/")
+    #expect(!model.tabs.tabs.contains { $0.url == "https://older.example/" })
+  }
+
+  @Test func `a link held during onboarding outranks an older queued link when onboarding finishes before the core opens`() throws {
+    let core = OpeningCore()
+    let model = model(core)
+    model.receive(url: try #require(URL(string: "https://older.example/")))
+    model.send(.beginOnboarding)
+    model.receive(url: try #require(URL(string: "https://newer.example/")))
+    model.send(.finishOnboarding)
+    #expect(model.tabs.tabs.isEmpty)
+    core.finishOpening()
+    model.handle(.resync)
+    #expect(model.tabs.tabs.map(\.url) == ["https://newer.example/"])
+    #expect(model.selectedTab?.url == "https://newer.example/")
+  }
+
+  @Test func `a link arriving between core installation and resync stays last`() throws {
+    let core = OpeningCore()
+    let model = model(core)
+    model.receive(url: try #require(URL(string: "https://first.example/")))
+    core.finishOpening()
+    model.receive(url: try #require(URL(string: "https://last.example/")))
+    model.handle(.resync)
+    #expect(model.tabs.tabs.count == 2)
+    #expect(model.selectedTab?.url == "https://last.example/")
   }
 
   @Test func `a core that is still opening holds the start page until its resync restores the tab`() {
@@ -88,5 +199,26 @@ struct HydrationHoldTests {
     model.send(.finishOnboarding)
     model.send(.openSearch(SearchSession(anchor: .address, query: "", incognito: false)))
     #expect(!model.holdsStartForHydration)
+  }
+
+  enum LaunchStart: CaseIterable { case plain, link, restoredSheet }
+
+  @Test(arguments: LaunchStart.allCases) func `launch search waits for the scene, opens once over the restored page and yields to a destination`(start: LaunchStart) throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let model = model(core)
+    if start == .link { model.receive(url: try #require(URL(string: "https://work.example/"))) }
+    if start == .restoredSheet { model.restore(ShellRestoration(surface: .browsing, sheet: .archive, onboardingStep: nil)) }
+    core.finishOpening()
+    model.openSearchOnLaunch()
+    #expect(model.shell.search == nil)
+    model.scenePhaseChanged(.active)
+    #expect(model.shell.search == (start == .plain ? SearchSession(anchor: nil) : nil))
+    #expect(model.shell.surface == .browsing)
+    #expect(model.shell.sheet == (start == .restoredSheet ? .archive : nil))
+    model.receive(url: try #require(URL(string: "ardiarust://mac-tabs")))
+    #expect(model.shell.search == nil)
+    model.scenePhaseChanged(.background)
+    model.scenePhaseChanged(.active)
+    #expect(model.shell.search == nil)
   }
 }

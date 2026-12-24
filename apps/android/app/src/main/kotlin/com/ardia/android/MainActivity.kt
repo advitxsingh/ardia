@@ -20,6 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.ardia.android.browse.Browser
+import com.ardia.android.browse.PrivateScreen
 import com.ardia.android.browse.SearchOrigin
 import com.ardia.android.share.PhoneSpaces
 import com.ardia.android.system.IncomingLinks
@@ -68,14 +69,13 @@ class MainActivity : ComponentActivity() {
         preferHighRefreshRate()
         if (savedInstanceState == null) app.pendingIntent.value = intent
         NativePictureInPicture.created(this)
-        AppUpdates.noteLaunchIntent(this, intent)
+        if (AppUpdates.noteLaunchIntent(this, intent)) app.launchSearchDecided = true
         setContent {
             Box(Modifier.fillMaxSize()) {
                 AppRoot(app, ::chooseFor)
                 ElementZapLayer(app)
             }
         }
-        AppIcons.markTask(this)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val handled = browser?.back() ?: false
@@ -91,12 +91,18 @@ class MainActivity : ComponentActivity() {
     private fun attach(ready: Browser) {
         browser = ready
         ready.attachActivity(this)
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) ready.engine.hostStarted()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            ready.engine.hostStarted()
+            ready.becameActive()
+        }
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ready.engine.enterFront()
+        lifecycleScope.launch { PrivateScreen.shown(ready).collect { PrivateScreen.hideFromRecents(this@MainActivity, it) } }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { ready.externalLinks.collect(::openOutside) }
                 app.settled.first { it }
+                AppIcons.markTask(this@MainActivity)
+                if (app.opensSearchOnLaunch(ready)) ready.newTab()
                 app.pendingIntent.collect { next ->
                     if (next != null) {
                         app.pendingIntent.value = null
@@ -144,7 +150,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        AppUpdates.noteLaunchIntent(this, intent)
+        if (AppUpdates.noteLaunchIntent(this, intent)) app.launchSearchDecided = true
         app.pendingIntent.value = intent
     }
 
@@ -222,8 +228,7 @@ class MainActivity : ComponentActivity() {
             is LinkAction.Tray -> {
                 dismissCovers(ready)
                 ready.showStart()
-                ready.setIncognito(action.incognito)
-                ready.openSearch(SearchOrigin.Start, action.query)
+                if (ready.setIncognito(action.incognito)) ready.openSearch(SearchOrigin.Start, action.query)
             }
             LinkAction.Voice -> {
                 dismissCovers(ready)
@@ -278,6 +283,7 @@ class MainActivity : ComponentActivity() {
         away = false
         super.onStart()
         browser?.engine?.hostStarted()
+        browser?.becameActive()
     }
 
     override fun onResume() {

@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import re
@@ -12,9 +13,9 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
-CHROMIUM_HEADERS = ('ac_desktop_document_reducer.h', 'ac_desktop_engine_api.h',
-                    'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
-                    'ac_desktop_host_core.h',
+CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
+                    'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_tab_observer.h',
                     'ac_desktop_tab_calls.h', 'ac_desktop_tab_policy.h',
@@ -1458,6 +1459,381 @@ class TabRevealTests(unittest.TestCase):
             self.build_and_run(scratch, 'tab_reveal_test_sanitized', sanitize)
 
 
+HOLD_OPS = ('holdNavigationsUntilRulesetsOf', 'releaseNavigationHold', 'releaseNavigationHoldReady')
+
+
+class RulesetHoldTests(unittest.TestCase):
+    def build_and_run(self, scratch, name, extra):
+        compiler = os.environ.get('CXX', 'c++')
+        flags = ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wconversion']
+        if compiler_is_clang(compiler):
+            flags += ['-Wshorten-64-to-32', '-Wunsafe-buffer-usage']
+        binary = pathlib.Path(scratch, name)
+        built = subprocess.run([compiler, *flags, *extra, '-I', str(SOURCE), str(ROOT / 'tests/ruleset_hold_policy_test.cc'),
+                                '-o', str(binary)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertRegex(ran.stdout, r'^8 tests, \d+ checks, 0 failures$')
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_the_hold_state_machine_walks_every_reachable_sequence(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-ruleset-hold-') as scratch:
+            self.build_and_run(scratch, 'ruleset_hold_policy_test', ['-O1'])
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_the_hold_state_machine_passes_under_sanitizers(self):
+        compiler = os.environ.get('CXX', 'c++')
+        sanitize = ['-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-ruleset-hold-san-') as scratch:
+            probe = pathlib.Path(scratch, 'probe.cc')
+            probe.write_text('int main() { return 0; }\n')
+            linked = subprocess.run([compiler, *sanitize, str(probe), '-o', str(pathlib.Path(scratch, 'probe'))],
+                                    capture_output=True, text=True, timeout=120)
+            if linked.returncode != 0:
+                self.skipTest('the compiler has no address and undefined sanitizers')
+            self.build_and_run(scratch, 'ruleset_hold_policy_test_sanitized', sanitize)
+
+    def test_the_deadline_and_unheld_schemes_match_the_mac_hold(self):
+        mac = (REPO / 'engine/ardiacore/src/ardia/core/ac_navigation_hold.mm').read_text()
+        seconds = int(re.search(r'constexpr base::TimeDelta kDeadline = base::Seconds\((\d+)\);', mac).group(1))
+        policy = (DESKTOP / 'ac_desktop_ruleset_hold_policy.h').read_text()
+        self.assertIn(f'inline constexpr int64_t kDeadlineMs = {seconds * 1000};', policy)
+        held = mac[mac.index('bool IsHeld(const GURL& url) {'):]
+        held = held[:held.index('\n}\n')]
+        mac_schemes = {'kExtensionScheme': 'chrome-extension', 'kChromeUIScheme': 'chrome',
+                       'kChromeUIUntrustedScheme': 'chrome-untrusted', 'kChromeDevToolsScheme': 'devtools',
+                       'kAboutScheme': 'about'}
+        named = re.findall(r'SchemeIs\((?:[a-z]+::)?(k[A-Za-z]+)\)', held)
+        self.assertEqual(sorted(named), sorted(mac_schemes))
+        listed = re.search(r'kUnheldSchemes = \{([^}]*)\}', policy).group(1)
+        self.assertEqual(sorted(re.findall(r'"([a-z-]+)"', listed)), sorted(mac_schemes.values()))
+        linux = (LINUX / 'ac_linux_site_controls.cc').read_text()
+        self.assertIn('return ardia::desktop_ruleset_hold::HoldsScheme(scheme);', linux)
+
+    def test_both_hosts_ask_the_app_which_address_copy_link_address_copies(self):
+        patches = REPO / 'engine/patches'
+        steps = (patches / 'series').read_text().splitlines()
+        self.assertIn('chromium chromium-link-to-copy.patch linux,win', steps)
+        patch = (patches / 'chromium-link-to-copy.patch').read_text()
+        self.assertIn('-      WriteURLToClipboard(params_.unfiltered_link_url, id);', patch)
+        self.assertIn('? g_ardia_link_to_copy(source_web_contents_,', patch)
+        hook = (DESKTOP / 'ac_desktop_link_to_copy.cc').read_text()
+        self.assertIn('question.Set("question", "linkToCopy");', hook)
+        self.assertIn('return cleaned.is_valid() && cleaned.SchemeIsHTTPOrHTTPS() ? cleaned : link;', hook)
+        app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        start = app_host[app_host.index('bool StartLibrary('):]
+        start = start[:start.index('const int32_t status = CallIntoApp(start_fn')]
+        self.assertIn('ardia::desktop::InstallDesktopLinkToCopy(', start)
+        menus = (WIN / 'context_menu.cc').read_text()
+        self.assertIn('ardia::desktop::InstallDesktopLinkToCopy(base::BindRepeating(&AskQuestion));',
+                      menus[menus.index('void InstallHostedPageMenus() {'):])
+
+    def test_both_hosts_install_the_hold_once_through_the_shared_throttle_hook(self):
+        assigning = []
+        for tree in (REPO / 'engine/ardiacore-linux/src', SOURCE, REPO / 'scripts/windows/engine/src'):
+            for path in sorted(tree.rglob('*.cc')):
+                if re.search(r'\bg_ardia_linux_navigation_throttles\s*=', path.read_text()):
+                    assigning.append(path.name)
+        self.assertEqual(assigning, ['ac_desktop_ruleset_hold.cc'])
+        linux_hold = (LINUX / 'ac_linux_navigation_hold.cc').read_text()
+        self.assertIn('ardia::desktop::AddDesktopNavigationThrottleSource(&MaybeAddHoldThrottle);', linux_hold)
+        app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        start = app_host[app_host.index('bool StartLibrary('):]
+        start = start[:start.index('const int32_t status = CallIntoApp(start_fn')]
+        self.assertIn('ardia::desktop::InstallDesktopNavigationHold();', start)
+        win_host = (WIN / 'host.cc').read_text()
+        win_start = win_host[win_host.index('void Host::Start() {'):win_host.index('void Host::Stop() {')]
+        self.assertIn('ardia::desktop::InstallDesktopNavigationHold();', win_start)
+        glue = (DESKTOP / 'ac_desktop_ruleset_hold.cc').read_text()
+        self.assertIn('g_ardia_linux_navigation_throttles = &AddDesktopNavigationThrottles;', glue)
+        self.assertIn('Sources().RunAll(registry);', glue)
+        self.assertIn('if (!source || std::find(sources_.begin(), sources_.end(), source) !=',
+                      (DESKTOP / 'ac_desktop_ruleset_hold_policy.h').read_text())
+
+    def test_holds_end_on_their_deadline_and_with_their_profile(self):
+        glue = (DESKTOP / 'ac_desktop_ruleset_hold.cc').read_text()
+        guard = glue[glue.index('class HoldGuard : public ProfileObserver {'):]
+        guard = guard[:guard.index('\n};\n')]
+        self.assertIn('observation_.Observe(profile);', guard)
+        self.assertIn('Arm(policy::kDeadlineMs);', guard)
+        self.assertIn('deadline_.Start(FROM_HERE, base::Milliseconds(delay_ms),', guard)
+        passed = glue[glue.index('void HoldGuard::DeadlinePassed() {'):]
+        passed = passed[:passed.index('\n}\n')]
+        self.assertIn('Holds().RemainingMs(profile_, NowMs())', passed)
+        self.assertRegex(passed, r'if \(left && \*left > 0\) \{\s*Arm\(\*left\);\s*return;')
+        self.assertTrue(passed.rstrip().endswith('EndOverdueHolds();'))
+        begin = glue[glue.index('bool HoldDesktopNavigationsForRulesets('):]
+        self.assertRegex(begin, r'const int64_t began_ms = NowMs\(\);\s*return Holds\(\)\.Begin\(original, extension_id, began_ms,')
+        gone = guard[guard.index('void OnProfileWillBeDestroyed('):]
+        self.assertLess(gone.index('observation_.Reset();'), gone.index('EndHold(profile_, policy::Ending::kProfileGone'))
+        self.assertIn('deadline_.Stop();', gone)
+        self.assertRegex(glue, r'std::make_unique<HoldGuard>\(original\)\);')
+        self.assertIn('BindOnce(&HoldThrottle::ResumeHeld,', glue)
+        self.assertIn('base::WeakPtr<HoldThrottle>', glue)
+        self.assertNotIn('base::Unretained', glue)
+
+    def test_the_shared_profile_ops_answer_every_hold_op(self):
+        ops = (DESKTOP / 'ac_desktop_profile_ops.cc').read_text()
+        dispatch = ops[ops.index('void DispatchDesktopProfileOp('):]
+        handled = dispatch[dispatch.index('if (op == "holdNavigationsUntilRulesetsOf" ||'):]
+        handled = handled[:handled.index('  if (op == "fetchIcon") {')]
+        for op in HOLD_OPS:
+            self.assertIn(f'op == "{op}"', handled)
+        for call in ('HoldDesktopNavigationsForRulesets(target, extension_id);',
+                     'ReleaseDesktopNavigationHold(target, StringArg(args, "reason"));',
+                     'ReleaseDesktopNavigationHoldReady(target);'):
+            self.assertIn(call, handled)
+        unsupported = json.loads((REPO / 'engine/desktop-unsupported-ops.json').read_text())
+        for platform in ('linux', 'windows'):
+            for op in HOLD_OPS:
+                with self.subTest(platform=platform, op=op):
+                    self.assertNotIn(f'profile.{op}', unsupported[platform])
+
+
+WIN_QUIT_HARNESS = r'''#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "ardia/desktop/ac_desktop_quit_stall.h"
+
+#define FROM_HERE 0
+struct NullLog {
+  template <class T> NullLog& operator<<(const T&) { return *this; }
+};
+#define LOG(severity) NullLog()
+
+int64_t now_ms = 0;
+bool trying_to_quit = true;
+int exits_ignoring_unload = 0;
+int blocking_downloads = 0;
+bool dialog_waiting = false;
+uint64_t open_tabs = 3;
+uint64_t answered = 0;
+std::vector<bool> reads_asked;
+std::vector<std::string> emitted;
+
+namespace base {
+struct TimeDelta {
+  int64_t ms = 0;
+  int64_t InMilliseconds() const { return ms; }
+};
+constexpr TimeDelta Milliseconds(int64_t ms) { return {ms}; }
+struct TimeTicks {
+  int64_t ms = 0;
+  static TimeTicks Now() { return {now_ms}; }
+  TimeDelta operator-(const TimeTicks& other) const { return {ms - other.ms}; }
+};
+template <class T> struct NoDestructor {
+  static_assert(!std::is_trivially_destructible_v<T>,
+                "T is trivially destructible; please use a function-local static of type T directly instead");
+  T value{};
+  T& operator*() { return value; }
+};
+struct CallbackListSubscription {
+  CallbackListSubscription() = default;
+  CallbackListSubscription(CallbackListSubscription&&) = default;
+  CallbackListSubscription& operator=(CallbackListSubscription&&) = default;
+  ~CallbackListSubscription() {}
+};
+inline std::function<void()> BindRepeating(void (*fn)()) { return fn; }
+inline std::function<void(bool)> BindRepeating(void (*fn)(bool)) { return fn; }
+struct RepeatingTimer {
+  bool running = false;
+  int64_t every_ms = 0;
+  std::function<void()> task;
+  void Start(int, TimeDelta delay, std::function<void()> fired) {
+    running = true;
+    every_ms = delay.ms;
+    task = std::move(fired);
+  }
+  void Stop() { running = false; }
+  void Fire() { if (running) task(); }
+};
+struct DictValue {
+  std::string event;
+  void Set(std::string_view, std::string_view value) { event = std::string(value); }
+};
+}
+
+namespace browser_shutdown {
+bool IsTryingToQuit() { return trying_to_quit; }
+}
+std::function<void(bool)> closing_all_browsers;
+namespace chrome {
+void ExitIgnoreUnloadHandlers() { ++exits_ignoring_unload; }
+base::CallbackListSubscription AddClosingAllBrowsersCallback(std::function<void(bool)> fn) {
+  closing_all_browsers = std::move(fn);
+  return {};
+}
+}
+
+enum class KeepAliveOrigin { APP_CONTROLLER };
+enum class KeepAliveRestartOption { DISABLED };
+struct ScopedKeepAlive {
+  ScopedKeepAlive(KeepAliveOrigin, KeepAliveRestartOption) {}
+};
+std::unique_ptr<ScopedKeepAlive>& KeepAlive() {
+  static std::unique_ptr<ScopedKeepAlive> keep_alive;
+  return keep_alive;
+}
+void Emit(std::string_view, base::DictValue payload) { emitted.push_back(payload.event); }
+
+namespace ardia::desktop {
+struct CommittedQuitWatch {
+  CommittedQuitState Read(bool host_asks_about_downloads) const {
+    reads_asked.push_back(host_asks_about_downloads);
+    return {.dialog_waiting = dialog_waiting ||
+                              NativeDownloadsPromptMayWait(host_asks_about_downloads, blocking_downloads),
+            .open = open_tabs,
+            .answered = answered};
+  }
+};
+}
+
+namespace {
+WINDOWS_QUIT_WATCH
+}
+
+constexpr int kTicksToBound =
+    static_cast<int>(ardia::desktop::kCommittedQuitStallLimitMs / ardia::desktop::kCommittedQuitStallCheckMs);
+
+void Tick(int ticks) {
+  for (int tick = 0; tick < ticks; ++tick) {
+    now_ms += QuitStillGoingWatch().every_ms;
+    QuitStillGoingWatch().Fire();
+  }
+}
+
+int main() {
+  WatchQuitCancelled();
+  assert(QuitStillGoingWatch().running && QuitStillGoingWatch().every_ms == ardia::desktop::kCommittedQuitStallCheckMs);
+  Tick(kTicksToBound - 1);
+  assert(exits_ignoring_unload == 0);
+  Tick(1);
+  assert(exits_ignoring_unload == 1 && !QuitWatch());
+  Tick(kTicksToBound * 3);
+  assert(exits_ignoring_unload == 1);
+
+  blocking_downloads = 2;
+  WatchQuitCancelled();
+  Tick(60 * 60 * 4);
+  assert(exits_ignoring_unload == 1 && QuitWatch());
+  blocking_downloads = 0;
+  Tick(kTicksToBound - 1);
+  assert(exits_ignoring_unload == 1);
+  Tick(1);
+  assert(exits_ignoring_unload == 2);
+
+  WatchQuitCancelled();
+  for (int tab = 0; tab < 40; ++tab) {
+    Tick(2);
+    ++answered;
+  }
+  Tick(kTicksToBound);
+  assert(exits_ignoring_unload == 2);
+  Tick(1);
+  assert(exits_ignoring_unload == 3);
+
+  dialog_waiting = true;
+  WatchQuitCancelled();
+  Tick(kTicksToBound * 10);
+  assert(exits_ignoring_unload == 3);
+  trying_to_quit = false;
+  Tick(1);
+  assert(!QuitStillGoingWatch().running && !QuitWatch() && !QuitStall().counting());
+  assert(!emitted.empty() && emitted.back() == "quitCancelled" && KeepAlive());
+  assert(exits_ignoring_unload == 3);
+
+  for (bool asked : reads_asked) assert(!asked);
+  std::printf("windows quit watch passed\\n");
+  return 0;
+}
+'''
+
+
+class CommittedQuitStallTests(unittest.TestCase):
+    def build_and_run(self, scratch, name, extra):
+        compiler = os.environ.get('CXX', 'c++')
+        flags = ['-std=c++20', '-Wall', '-Wextra', '-Werror', '-Wconversion']
+        if compiler_is_clang(compiler):
+            flags += ['-Wshorten-64-to-32']
+        binary = pathlib.Path(scratch, name)
+        built = subprocess.run([compiler, *flags, *extra, '-I', str(SOURCE), str(ROOT / 'tests/quit_stall_test.cc'),
+                                '-o', str(binary)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120)
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertRegex(ran.stdout, r'^8 tests, \d+ checks, 0 failures$')
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_a_stalled_committed_quit_ends_at_the_bound_and_never_while_a_dialog_waits(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-quit-stall-') as scratch:
+            self.build_and_run(scratch, 'quit_stall_test', ['-O1'])
+
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_windows_waits_out_its_native_downloads_prompt_and_ends_a_stalled_quit(self):
+        win = (WIN / 'main.cc').read_text()
+        start = win.index('constexpr base::TimeDelta kQuitCheckEvery =')
+        end = win.index('\n}\n\nvoid QuitApp() {', start)
+        with tempfile.TemporaryDirectory(prefix='ardia-win-quit-stall-') as scratch:
+            unit = pathlib.Path(scratch, 'win_quit.cc')
+            unit.write_text(WIN_QUIT_HARNESS.replace('WINDOWS_QUIT_WATCH', win[start:end]))
+            binary = pathlib.Path(scratch, 'win_quit')
+            compiler = os.environ.get('CXX', 'c++')
+            built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE), str(unit),
+                                    '-o', str(binary)], capture_output=True, text=True, timeout=300)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertIn('windows quit watch passed', ran.stdout)
+
+    def test_both_hosts_bound_their_committed_quit_and_drop_it_when_the_quit_ends(self):
+        linux = (LINUX / 'ac_linux_app_host.cc').read_text()
+        win = (WIN / 'main.cc').read_text()
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        self.assertIn('TabModalDialogManager::FromWebContents', core)
+        self.assertIn('HasDialogOrPendingDialog()', core)
+        self.assertRegex(core, r'AppModalDialogQueue::GetInstance\(\)\s*->HasActiveDialog\(\)')
+        self.assertRegex(core, r'NativeDownloadsPromptMayWait\(\s*host_asks_about_downloads,\s*'
+                               r'DownloadCoreService::BlockingShutdownCountAllProfiles\(\)\)')
+        self.assertIn('void BeforeUnloadFired(bool proceed) override { ++*answered_; }', core)
+        self.assertIn('state.answered = answered_;', core)
+        commit = linux[linux.index('  void CommitQuit(bool restart) {'):]
+        commit = commit[:commit.index('\n  }\n')]
+        self.assertIn('WatchCommittedQuit(restart);', commit)
+        check = linux[linux.index('  void CheckCommittedQuit() {'):]
+        check = check[:check.index('\n  }\n')]
+        self.assertRegex(check, r'committed_quit_stall_\.Advance\(\s*elapsed_ms,\s*'
+                                r'committed_quit_watch_->Read\(ardia::LinuxQuitAsksAboutDownloads\(\)\)\)')
+        self.assertIn('chrome::ExitIgnoreUnloadHandlers();', check)
+        self.assertIn('chrome::RelaunchIgnoreUnloadHandlers();', check)
+        for name in ('  void StopLibrary() {', '  void FailStart(const std::string& reason) {',
+                     '  void OnClosingAllBrowsers(bool closing) {'):
+            body = linux[linux.index(name):]
+            self.assertIn('StopWatchingCommittedQuit();', body[:body.index('\n  }\n')], name)
+        watch = win[win.index('void WatchQuitCancelled() {'):]
+        self.assertIn('QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));', watch[:watch.index('\n}\n')])
+        self.assertIn('constexpr bool kWindowsAsksAboutDownloadsItself = false;', win)
+        still = win[win.index('void CheckQuitStillGoing() {'):]
+        still = still[:still.index('\n}\n')]
+        self.assertRegex(still, r'QuitStall\(\)\.Advance\(elapsed_ms,\s*QuitWatch\(\)->Read\(kWindowsAsksAboutDownloadsItself\)\)')
+        self.assertIn('chrome::ExitIgnoreUnloadHandlers();', still)
+        cancelled = win[win.index('void QuitWasCancelled() {'):]
+        self.assertIn('QuitStall().Stop();', cancelled[:cancelled.index('\n}\n')])
+        self.assertIn('QuitApp();', win[win.index('void QuitAppWithExitCode('):])
+        quit_app = win[win.index('void QuitApp() {'):]
+        quit_app = quit_app[:quit_app.index('\n}\n')]
+        self.assertLess(quit_app.index('WatchQuitCancelled();'), quit_app.index('chrome::CloseAllBrowsersAndQuit();'))
+
+
 class DesktopProfileOpsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_profile_info_set_flag_warm_spare_load_and_fetch_icon_policy(self):
@@ -1692,6 +2068,12 @@ namespace blink {
 bool IsSupportedImageMimeType(std::string_view mime) { return mime == "image/avif"; }
 }
 
+namespace crx_file::id_util {
+bool IdIsValid(std::string_view id) {
+  return id.size() == 32 && std::all_of(id.begin(), id.end(), [](char c) { return c >= 'a' && c <= 'p'; });
+}
+}
+
 namespace net {
 bool SniffMimeTypeFromLocalData(std::string_view body, std::string* out) {
   if (body.starts_with("\x89PNG")) {
@@ -1792,6 +2174,18 @@ void StartDesktopIconFetch(GURL target,
   d.Set("bytes", true);
   d.Set("data", "AQID");
   std::move(done).Run(std::move(d));
+}
+
+std::vector<std::tuple<std::string, Profile*, std::string>> g_navigation_hold_calls;
+bool HoldDesktopNavigationsForRulesets(Profile* profile, const std::string& extension_id) {
+  g_navigation_hold_calls.emplace_back("hold", profile, extension_id);
+  return true;
+}
+void ReleaseDesktopNavigationHold(Profile* profile, const std::string& reason) {
+  g_navigation_hold_calls.emplace_back("release", profile, reason);
+}
+void ReleaseDesktopNavigationHoldReady(Profile* profile) {
+  g_navigation_hold_calls.emplace_back("ready", profile, "");
 }
 
 constexpr uint64_t kMaxIconBytesArg = 1ULL << 40;
@@ -1942,6 +2336,63 @@ int main() {
     regular.shutdown_started = true;
     assert(*run(warm).FindString("error") == "profile not loaded");
     regular.shutdown_started = false;
+  }
+
+  {
+    const std::string blocker = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+    base::DictValue hold;
+    hold.Set("op", "holdNavigationsUntilRulesetsOf");
+    hold.Set("profile", "");
+    hold.Set("extensionId", blocker);
+    assert(run(hold).FindBool("ok") == true);
+    assert(g_navigation_hold_calls.size() == 1);
+    assert(g_navigation_hold_calls.back() == std::make_tuple(std::string("hold"), &regular, blocker));
+
+    base::DictValue bad_id;
+    bad_id.Set("op", "holdNavigationsUntilRulesetsOf");
+    bad_id.Set("profile", "");
+    bad_id.Set("extensionId", "not an extension");
+    assert(*run(bad_id).FindString("error") == "bad arguments");
+    base::DictValue no_id;
+    no_id.Set("op", "holdNavigationsUntilRulesetsOf");
+    no_id.Set("profile", "");
+    assert(*run(no_id).FindString("error") == "bad arguments");
+    base::DictValue escaping;
+    escaping.Set("op", "holdNavigationsUntilRulesetsOf");
+    escaping.Set("profile", "../x");
+    escaping.Set("extensionId", blocker);
+    assert(*run(escaping).FindString("error") == "bad arguments");
+    base::DictValue unloaded_hold;
+    unloaded_hold.Set("op", "holdNavigationsUntilRulesetsOf");
+    unloaded_hold.Set("profile", "Work");
+    unloaded_hold.Set("extensionId", blocker);
+    assert(*run(unloaded_hold).FindString("error") == "profile not loaded");
+    regular.shutdown_started = true;
+    assert(*run(hold).FindString("error") == "profile not loaded");
+    regular.shutdown_started = false;
+    assert(g_navigation_hold_calls.size() == 1);
+
+    base::DictValue give_up;
+    give_up.Set("op", "releaseNavigationHold");
+    give_up.Set("profile", "");
+    give_up.Set("reason", "the default profile's settings didn't apply");
+    assert(run(give_up).FindBool("ok") == true);
+    assert(g_navigation_hold_calls.back() ==
+           std::make_tuple(std::string("release"), &regular,
+                           std::string("the default profile's settings didn't apply")));
+
+    base::DictValue ready;
+    ready.Set("op", "releaseNavigationHoldReady");
+    ready.Set("profile", "");
+    assert(run(ready).FindBool("ok") == true);
+    assert(g_navigation_hold_calls.back() == std::make_tuple(std::string("ready"), &regular, std::string()));
+
+    base::DictValue ready_gone;
+    ready_gone.Set("op", "releaseNavigationHoldReady");
+    ready_gone.Set("profile", "Work");
+    assert(run(ready_gone).FindBool("ok") == true);
+    assert(std::get<1>(g_navigation_hold_calls.back()) == nullptr);
+    assert(g_navigation_hold_calls.size() == 4);
   }
 
   {
@@ -2913,6 +3364,80 @@ int main() {
             self.assertEqual(san_built.returncode, 0, san_built.stderr)
             san_ran = subprocess.run([str(san_binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(san_ran.returncode, 0, san_ran.stderr)
+
+
+@unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+class ExtensionWindowsTests(unittest.TestCase):
+    def build_and_run(self, scratch, name, extra):
+        compiler = os.environ.get('CXX', 'c++')
+        binary = pathlib.Path(scratch, name)
+        built = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', *extra, '-I', str(SOURCE),
+                                str(ROOT / 'tests' / 'extension_windows_test.cc'), '-o', str(binary)],
+                               capture_output=True, text=True, timeout=180)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60,
+                             env={**os.environ, 'UBSAN_OPTIONS': 'halt_on_error=1'})
+        self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        self.assertEqual(ran.stdout, 'ok\n')
+
+    def test_the_extension_windows_program_passes(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-extension-windows-') as scratch:
+            self.build_and_run(scratch, 'extension_windows_test', ['-O1'])
+
+    def test_the_extension_windows_program_passes_under_sanitizers(self):
+        compiler = os.environ.get('CXX', 'c++')
+        sanitize = ['-g', '-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-extension-windows-san-') as scratch:
+            probe = pathlib.Path(scratch, 'probe.cc')
+            probe.write_text('int main() { return 0; }\n')
+            linked = subprocess.run([compiler, *sanitize, str(probe), '-o', str(pathlib.Path(scratch, 'probe'))],
+                                    capture_output=True, text=True, timeout=120)
+            if linked.returncode != 0:
+                self.skipTest('the compiler has no address and undefined sanitizers')
+            self.build_and_run(scratch, 'extension_windows_test_sanitized', sanitize)
+
+
+def patch_function(text, signature):
+    start = text.index(signature)
+    end = text.index('\n+}\n', start)
+    return text[start:end]
+
+
+class ExtensionWindowsWiringTests(unittest.TestCase):
+    patch = (REPO / 'engine/patches/chromium-extension-app-windows.patch').read_text()
+    host = (LINUX / 'ac_linux_extension_windows.cc').read_text()
+    app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
+
+    def test_a_move_resolves_the_current_window_before_planning(self):
+        move = patch_function(self.patch, 'TabsMoveFunction::MoveArdiaTabs(')
+        self.assertIn('ardia_app_windows::SeenWindowId(this, *window_id)', move)
+        self.assertIn('policy::PlanMoves(\n+      placed, window_id, current,', move)
+        self.assertNotIn('IsAppWindowId(*window_id)', move)
+
+    def test_a_pending_tab_is_placed_after_the_pinned_tabs(self):
+        place = patch_function(self.patch, '+void PlaceNextTab(')
+        self.assertIn('policy::UnpinnedBefore(', place)
+        self.assertIn('TheRegistry().PinnedIn(*window)', place)
+        self.assertIn('args.FindInt("pinned")', self.host)
+        self.assertIn('found->second.state, active, pinned,', self.host)
+
+    def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
+        create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')
+        self.assertRegex(create, r'if \(!browser\) \{\n\+    browser = ardia_app_windows::OpenEmptyWindowAnchor\(')
+        anchor = patch_function(self.patch, '+BrowserWindowInterface* OpenEmptyWindowAnchor(')
+        self.assertIn('!window->tabs.empty()', anchor)
+        self.assertIn('host()->OpenEmptyPage(window->app_window', anchor)
+        self.assertIn('return delegate_->OpenEmptyPage(app_window, profile);', self.host)
+        page = self.app_host[self.app_host.index('BrowserWindowInterface* OpenEmptyPage('):]
+        page = page[:page.index('\n  }\n')]
+        self.assertIn('browser->GetTabStripModel()->empty()', page)
+        self.assertIn('return NewPage(parent, profile);', page)
+
+    def test_focus_on_a_native_window_is_its_own_state(self):
+        refresh = patch_function(self.patch, '+  void Refresh() {')
+        self.assertIn('FrontUnhostedBrowser(host_)', refresh)
+        self.assertIn('after.focused = policy::kFocusElsewhere;', refresh)
+        self.assertLess(refresh.index('policy::kFocusElsewhere'), refresh.index('blur_since_'))
 
 
 MEDIA_ROUTING_PROGRAM = r"""

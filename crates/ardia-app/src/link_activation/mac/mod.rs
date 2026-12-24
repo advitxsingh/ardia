@@ -10,11 +10,11 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSPoint;
 
-use super::*;
 use crate::coordinator::AppCoordinator;
 use crate::counted::main_queue::{later_on_main, soon_on_main};
 use crate::counted::token;
-use crate::main_thread::mac::{app, app_active, on_main_thread};
+use crate::link_activation::*;
+use crate::main_thread::mac::{app, app_active, app_in_front, on_main_thread};
 
 mod order;
 mod raise;
@@ -104,7 +104,7 @@ fn links_open_in_little_ardia() -> bool {
 fn little_links_possible() -> bool {
     coordinator().is_some_and(|c| {
         let state = c.store().snapshot();
-        super::little_links_possible(
+        crate::link_activation::little_links_possible(
             state.settings.open_links_in_little_ardia,
             &state.air_traffic,
         )
@@ -213,9 +213,12 @@ pub fn little_opened(coordinator: &AppCoordinator, window: &ardia_state::WindowI
 
 fn activate_summoned(window: &AnyObject) {
     let app = app();
-    if app.is_null() || app_active() {
+    if app.is_null() || app_in_front() {
         return;
     }
+    ardia_engine::macos::platform::bring_little_window_here(ardia_engine::NativeWindowHandle(
+        std::ptr::from_ref(window).cast_mut().cast(),
+    ));
     let now = Instant::now();
     with(|order| {
         order.shortcut_at = Some(now);
@@ -271,11 +274,27 @@ fn little_link_expected(order: &Order) -> bool {
     within(order.little_link_at, ARRIVAL_PAIRING_SECONDS)
 }
 
+pub(crate) fn little_ardia_expected() -> bool {
+    with(|order| within(order.shortcut_at, ARRIVAL_PAIRING_SECONDS) || little_link_expected(order))
+}
+
+pub(crate) fn activation_may_bring_a_link() -> bool {
+    little_links_possible()
+        && activated_without_windows()
+        && !stage_manager::on()
+        && !left_to_window_manager_now(&on_screen_windows())
+}
+
+pub(crate) fn little_ardia_just_opened() -> Option<Retained<AnyObject>> {
+    with(|order| order.opened.as_ref().and_then(Weak::load)).filter(|window| {
+        let visible: bool = unsafe { msg_send![&**window, isVisible] };
+        visible
+    })
+}
+
 fn will_become_active() {
     release(false, true);
-    let expected = with(|order| {
-        within(order.shortcut_at, ARRIVAL_PAIRING_SECONDS) || little_link_expected(order)
-    });
+    let expected = little_ardia_expected();
     let on_screen = listed_for_activation(expected, little_links_possible, on_screen_windows);
     let placements = on_screen.as_deref().map(placements).unwrap_or_default();
     let may_carry = with(|order| {

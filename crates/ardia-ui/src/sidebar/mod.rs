@@ -12,6 +12,7 @@ pub mod edge_peek;
 pub mod empty_field;
 pub mod folders;
 pub mod footer;
+mod footer_corner;
 pub mod group_list;
 pub mod header;
 pub mod header_room;
@@ -32,6 +33,7 @@ pub mod peek_backdrop;
 pub mod pinned_grid;
 pub mod pinned_split;
 pub mod resize;
+mod row_hit;
 pub mod row_look;
 pub mod scroll_edge;
 pub mod scroll_hold;
@@ -67,9 +69,9 @@ use ardia_state::ProfileId;
 use ardia_state::windows::WindowKind;
 use ardia_theme::layout::sidebar;
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, ParentElement, Pixels, Point, ScrollDelta, SharedString, Styled, Window,
-    div, prelude::*,
+    AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    MouseButton, ParentElement, Pixels, Point, ScrollDelta, SharedString, Styled, Window, div,
+    prelude::*,
 };
 
 use crate::msg::{MenuTarget, Msg};
@@ -193,6 +195,10 @@ pub fn dock_during(docked: bool, viewport: f32, rows: f32, folding: Option<f32>)
         return rest;
     }
     viewport - rows <= DOCKED_ROW_PAD
+}
+
+pub(crate) fn trim_page_snapshots(active_profiles: &std::collections::HashSet<ProfileId>) -> usize {
+    page_snapshots::trim_inactive(active_profiles)
 }
 
 pub fn visible_slots(position: f32, pages: usize) -> Vec<usize> {
@@ -645,16 +651,22 @@ fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
         .left(px(-border))
         .w(px(width))
         .h(px(ARC_FIELD_ROW))
-        .child(crate::content::load_fill::FieldLoadFill {
-            id: ElementId::Name(SharedString::from(format!("sidebar-field-load:{}", tab.id))),
-            loading: tab.live.loading,
-            progress: tab.live.progress,
+        .child(crate::window::browser_window::field_load::fill(
+            tab,
             width,
-            height: ARC_FIELD_ROW,
-            color: crate::content::toolbar::field_load_color_on(c, c.p.card),
-            radius: row_look::chrome_radius(),
-        })
+            ARC_FIELD_ROW,
+            crate::content::toolbar::field_load_color_on(c, c.p.card),
+            row_look::chrome_radius(),
+        ))
         .into_any_element()
+}
+
+pub fn field_control_radius() -> f32 {
+    ardia_theme::tokens::icon_button::nested_radius(
+        row_look::chrome_radius(),
+        FIELD_CONTROL_INSET,
+        FIELD_CONTROL_BOX,
+    )
 }
 
 fn field_control_button(
@@ -667,10 +679,7 @@ fn field_control_button(
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
         .selector(id)
-        .square(
-            FIELD_CONTROL_BOX,
-            row_look::concentric(row_look::chrome_radius(), FIELD_CONTROL_INSET),
-        )
+        .square(FIELD_CONTROL_BOX, field_control_radius())
         .toggled(active.then_some(p.toolbar_pressed))
         .tooltip(tip, p)
 }
@@ -735,9 +744,8 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
             div()
                 .ml(px(FIELD_CONTROL_INSET))
                 .relative()
-                .child(crate::window::hover_hold::site_button_probe(
+                .child(crate::window::hover_hold::sidebar_site_button_probe(
                     c.window.id.as_str().to_owned(),
-                    true,
                 ))
                 .child(field_control(
                     c,
@@ -819,9 +827,8 @@ fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
             div()
                 .flex_none()
                 .relative()
-                .child(crate::window::hover_hold::site_button_probe(
+                .child(crate::window::hover_hold::sidebar_site_button_probe(
                     c.window.id.as_str().to_owned(),
-                    true,
                 ))
                 .child(field_control(
                     c,
@@ -1998,6 +2005,7 @@ pub(crate) fn swipe_handler(
                 }
                 if (moving && shifted) || matches!(phase, Phase::Ended | Phase::Cancelled) {
                     redraw.run(window, cx);
+                    crate::window::root_wake::wake(window_id.as_str(), cx);
                 }
                 outcome.target
             }
@@ -2069,6 +2077,7 @@ pub(crate) fn stray_gestures(window_key: String, swipe: SwipeHandler) -> AnyElem
                         let now = crate::sidebar::motion_clock::now();
                         if phase.capture() && with_pager(&press_key, |pager| pager.release(now)) {
                             redraw.run(window, cx);
+                            crate::window::root_wake::wake(&press_key, cx);
                         }
                     });
                     let window_key = window_key.clone();
@@ -2119,6 +2128,7 @@ pub fn docked_sidebar(c: &Chrome, window: &Window, rect: Rect) -> AnyElement {
         .debug_selector(|| "sidebar".into())
         .place_at(rect)
         .on_drop(drag::sidebar_link_drop(c))
+        .on_drop(drag::sidebar_file_drop(c))
         .child(sidebar_body(c, window))
         .into_any_element()
 }
@@ -2133,7 +2143,7 @@ pub fn floating_sidebar(
     painted_backdrop: Option<crate::window::backdrop_fallback::PanelFallback>,
 ) -> AnyElement {
     drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
-    let radius = c.layout.sidebar_peek_radius();
+    let radius = c.layout.frame.radius;
     let emit = c.emit.clone();
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
@@ -2161,6 +2171,7 @@ pub fn floating_sidebar(
     .on_hover(move |hovered, window, cx| emit.send(Msg::PeekHover(*hovered), window, cx))
     .on_drop::<crate::bookmarks_bar::BarDrag>(crate::bookmarks_bar::drop_on_floating_sidebar(c))
     .on_drop(drag::sidebar_link_drop(c))
+    .on_drop(drag::sidebar_file_drop(c))
     .children(window_controls)
     .into_any_element()
 }

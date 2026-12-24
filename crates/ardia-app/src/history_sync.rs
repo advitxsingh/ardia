@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use ardia_engine::{EngineError, EngineResult, ServiceEvent, Services};
 use ardia_state::actions::Action;
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
+use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES, same_entry};
 use ardia_state::store::ReplaceLibraryOutcome;
 use ardia_state::{BrowserState, ProfileId};
 use serde::Deserialize;
@@ -231,7 +231,7 @@ pub(crate) async fn history_worker<T: Send + 'static>(
 ) -> EngineResult<T> {
     let (send, receive) = futures::channel::oneshot::channel();
     let wake = app.weak();
-    crate::counted::thread_under("ardia-history", crate::counted::token(), move || {
+    crate::counted::utility_under("ardia-history", crate::counted::token(), move || {
         let _ = send.send(work());
         if let Some(app) = wake.upgrade() {
             app.wake();
@@ -456,6 +456,13 @@ impl AppCoordinator {
         });
     }
 
+    pub(crate) fn invalidate_engine_history(&self) {
+        self.bridge
+            .lock()
+            .history_loaded
+            .retain(|_, state| matches!(state, HistoryLoadState::Carrying { .. }));
+    }
+
     pub(crate) fn load_engine_history(&self) {
         let state = self.store.snapshot();
         for profile in state.profile_order.iter() {
@@ -523,6 +530,11 @@ impl AppCoordinator {
         let owners = owners_of(&state, event_profile_folder(event));
         if owners.is_empty() {
             return;
+        }
+        for profile in &owners {
+            self.forget_pages_before(profile, |page| {
+                reload || urls.iter().any(|url| same_entry(page, url))
+            });
         }
         {
             let mut bridge = self.bridge.lock();

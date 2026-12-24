@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -6,14 +9,18 @@ use ardia_state::WindowId;
 use ardia_ui::{UiHost, UtilityWindowKind};
 use parking_lot::Mutex;
 
-use super::{AppCoordinator, ShellEffect};
+use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::shell::PlatformEffect;
 
 type SyncFolderReply = crate::counted::Counted<std::sync::mpsc::SyncSender<Option<String>>>;
 
 #[derive(Default)]
-pub(super) struct State {
+pub(crate) struct State {
     sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
+}
+
+pub(crate) fn press_uptime_seconds() -> Option<f64> {
+    None
 }
 
 impl AppCoordinator {
@@ -75,7 +82,7 @@ impl AppCoordinator {
         self.platform_focus_window()
     }
 
-    pub(super) fn load_app_icon(&self) {
+    pub(crate) fn load_app_icon(&self) {
         let me = self.weak();
         crate::app_icon_choice::load(self.config.data_dir.clone(), move |changed| {
             if changed && let Some(coordinator) = me.upgrade() {
@@ -87,11 +94,11 @@ impl AppCoordinator {
         });
     }
 
-    pub(super) fn apply_app_icon(&self) {
+    pub(crate) fn apply_app_icon(&self) {
         self.effect(ShellEffect::Platform(PlatformEffect::ApplyAppIcon));
     }
 
-    pub(super) fn open_meadow_view(
+    pub(crate) fn open_meadow_view(
         &self,
         _: bool,
         _: bool,
@@ -100,13 +107,13 @@ impl AppCoordinator {
     }
 }
 
-pub(super) fn forget_replaced_host(
+pub(crate) fn forget_replaced_host(
     _: *mut std::ffi::c_void,
     _: Option<(NativeWindow, NativeView)>,
 ) {
 }
 
-pub(super) fn report_record(
+pub(crate) fn report_record(
     _: &Arc<crate::report::ReportHub>,
     _: Arc<dyn UiHost>,
     _: &mut gpui::Window,
@@ -114,52 +121,43 @@ pub(super) fn report_record(
 ) {
 }
 
-pub(super) fn report_player(_: Option<&str>) -> Option<ardia_engine::NativeViewHandle> {
+pub(crate) fn report_player(_: Option<&str>) -> Option<ardia_engine::NativeViewHandle> {
     None
 }
 
-pub(super) fn pip_window_is_key() -> bool {
+pub(crate) fn pip_window_is_key() -> bool {
     false
 }
 
-pub(super) fn set_meadow_alpha(_: f64) {}
+pub(crate) fn set_meadow_alpha(_: f64) {}
 
-pub(super) fn close_meadow() {}
+pub(crate) fn close_meadow() {}
 
-pub(super) fn cover_screen(_: &gpui::Window) {}
+pub(crate) fn cover_screen(_: &gpui::Window) {}
 
-pub(super) fn app_active() -> bool {
+pub(crate) fn app_active() -> bool {
     true
 }
 
-cfg_select! {
-    any(target_os = "linux", windows) => {
-        pub(super) use crate::system_setup::background::{
-            apply as apply_onboarding_system, probed as onboarding_system,
-        };
-    }
-    _ => {
-        pub(super) fn onboarding_system() -> ardia_ui::OnboardingSystem {
-            ardia_ui::OnboardingSystem::default()
-        }
+pub(crate) use crate::system_setup::background::{
+    apply as apply_onboarding_system, probed as onboarding_system,
+};
 
-        pub(super) fn apply_onboarding_system(
-            _: ardia_ui::OnboardingSystemChoice,
-            _: bool,
-            _: Option<std::path::PathBuf>,
-        ) {
-        }
-    }
-}
-
-pub(super) fn safari_access() -> bool {
+pub(crate) fn safari_access() -> bool {
     false
 }
 
-pub(super) fn can_exit_page_full_screen(_: &AppCoordinator, _: &gpui::Window) -> bool {
+pub(crate) fn can_exit_page_full_screen(_: &AppCoordinator, _: &gpui::Window) -> bool {
     true
 }
 
-pub(super) fn will_exit_page_full_screen(_: &AppCoordinator) {}
+pub(crate) fn will_exit_page_full_screen(_: &AppCoordinator) {}
 
-pub(super) fn settings_pane_shown(_: Option<&'static str>) {}
+pub(crate) fn window_sight(
+    _: &AppCoordinator,
+    _: &gpui::Window,
+) -> ardia_ui::window::lost_screen::Sighting {
+    Default::default()
+}
+
+pub(crate) fn settings_pane_shown(_: Option<&'static str>) {}

@@ -1,9 +1,6 @@
-#[cfg(any(test, target_os = "macos"))]
-mod dispatch;
 pub mod strokes;
 
-#[cfg_attr(target_os = "macos", path = "mouse_gestures/mac.rs")]
-mod platform;
+use crate::platform::mouse_gestures as platform;
 
 #[cfg(test)]
 mod tests;
@@ -341,7 +338,7 @@ pub fn tracker<R>(run: impl FnOnce(&mut Tracker) -> R) -> R {
     TRACKER.with(run)
 }
 
-fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
+pub(crate) fn coordinator() -> &'static OnceLock<Weak<AppCoordinator>> {
     static COORDINATOR: OnceLock<Weak<AppCoordinator>> = OnceLock::new();
     &COORDINATOR
 }

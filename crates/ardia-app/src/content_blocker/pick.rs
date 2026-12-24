@@ -3,16 +3,15 @@ use std::cell::RefCell;
 use ardia_engine::NativeViewHandle;
 use serde_json::Value;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 mod inputs;
-#[cfg_attr(all(target_os = "macos", not(test)), path = "pick/macos.rs")]
-mod platform;
+use crate::platform::pick_observer as platform;
 
 #[derive(Default)]
-struct Confirmation {
+pub(crate) struct Confirmation {
     generation: u64,
     active: Option<u64>,
-    observer: platform::Observer,
+    pub(crate) observer: platform::Observer,
 }
 
 impl Confirmation {
@@ -32,7 +31,7 @@ impl Confirmation {
 }
 
 thread_local! {
-    static CONFIRMATION: RefCell<Confirmation> = RefCell::new(Confirmation::default());
+    pub(crate) static CONFIRMATION: RefCell<Confirmation> = RefCell::new(Confirmation::default());
 }
 
 pub fn arm(page: Option<NativeViewHandle>) -> u64 {

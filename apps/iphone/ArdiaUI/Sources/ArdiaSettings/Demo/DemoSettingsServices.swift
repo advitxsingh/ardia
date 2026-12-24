@@ -66,11 +66,12 @@ public final class DemoSettingsServices: SettingsServices {
     case .untrust(let host):
       trustedHosts.removeAll { $0 == host }
     case .revoke(let host, let kind):
-      if let kind, let index = sitePermissions.firstIndex(where: { $0.host == host }) {
+      let key = SiteStore.normalize(host)
+      if let kind, let index = sitePermissions.firstIndex(where: { SiteStore.normalize($0.host) == key }) {
         sitePermissions[index].kinds.removeAll { $0 == kind }
         if sitePermissions[index].kinds.isEmpty { sitePermissions.remove(at: index) }
       } else {
-        sitePermissions.removeAll { $0.host == host }
+        sitePermissions.removeAll { SiteStore.normalize($0.host) == key }
       }
     case .addList(let address):
       switch CustomFilterList.address(address) {
@@ -129,9 +130,10 @@ public final class DemoSettingsServices: SettingsServices {
     let mac = SyncDeviceRow(id: "mac", name: "MacBook Pro", kind: .laptop, lastSeen: String(localized: "Just Now"))
     let studio = SyncDeviceRow(id: "studio", name: "Mac Studio", kind: .desktop, lastSeen: String(localized: "3 hr. ago"))
     switch name {
-    case "connected", "passwords":
+    case "connected", "passwords", "passwordsLost", "passwordsLocked":
       services.sync = SyncSummary(isEnabled: true, statusText: String(localized: "Synced Just Now"), deviceName: "Luke’s iPhone", folderName: "Ardia Sync", devices: [mac, studio])
-      services.passwords = PasswordsState(enabled: name == "passwords", count: 214, neverSaved: 3)
+      services.passwords = PasswordsState(
+        enabled: name != "connected", count: 214, neverSaved: 3, lockUnavailable: name == "passwordsLocked", needsPairing: name == "passwordsLost")
       services.syncedEngine = nil
     case "folder":
       services.sync = SyncSummary(isEnabled: true, attention: .folder, deviceName: "iPhone", folderName: "Ardia Sync")

@@ -2,10 +2,11 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ardia_state::omnibox::local_file::is_local_file_url;
 use ardia_state::omnibox::url::{to_app_url, url_for_display};
 use ardia_state::{Action, BrowserState, TabId, WindowId};
 use ardia_theme::layout::panel;
-use ardia_theme::tokens::{radius, space};
+use ardia_theme::tokens::{opacity, radius, space};
 use gpui::{
     AnimationExt, AnyElement, App, ClickEvent, Hsla, IntoElement, ParentElement, ScrollDelta,
     ScrollEvent, SharedString, Styled, TouchPhase, Window, div, prelude::*,
@@ -18,11 +19,12 @@ use crate::msg::{Emit, Msg};
 use crate::pages::links::{OpenMode, open_mode_for, open_url};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, MenuRow, PillButton, PushButton, popover, separator, tooltip,
+    ButtonKind, MenuRow, PUSH_HEIGHT, PillButton, PushButton, popover, separator, tooltip,
 };
 use crate::primitives::favicon::{favicon_of, render_favicon};
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::tokens::capsule;
+use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title};
+use crate::primitives::tokens::{SheetSize, capsule, line_height, spacing};
 use crate::scale::px;
 use crate::window::agent_mark::agent_mark;
 use crate::window::chrome::Chrome;
@@ -66,6 +68,7 @@ pub const AGENT_EDGE: f32 = 2.0;
 pub struct ControlCaller {
     pub name: String,
     pub app: Option<String>,
+    pub title: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,11 +86,13 @@ pub fn control_line(caller: Option<&ControlCaller>) -> (String, String, String) 
             String::new(),
             " is controlling Ardia".to_owned(),
         ),
-        Some(caller) => (
-            String::new(),
-            caller.name.clone(),
-            " is controlling Ardia".to_owned(),
-        ),
+        Some(caller) => {
+            let suffix = match caller.title.as_deref() {
+                Some(title) if !title.is_empty() => format!(" is controlling Ardia — {title}"),
+                _ => " is controlling Ardia".to_owned(),
+            };
+            (String::new(), caller.name.clone(), suffix)
+        }
     }
 }
 
@@ -243,14 +248,13 @@ pub const LOADING_GLOW_HEIGHT: f32 = 48.0;
 pub const LOADING_GLOW_EDGE_SHARE: f32 = 0.4;
 
 pub fn loading_glow_room(layout: &ChromeLayout, toolbar_collapsed: bool) -> bool {
-    let field_in_toolbar = layout.toolbar > 0.0 && !toolbar_collapsed;
+    let field_in_toolbar = layout.toolbar_row > 0.0 && !toolbar_collapsed;
     let field_in_sidebar = layout.sidebar_field && layout.sidebar.is_some();
     !field_in_toolbar && !field_in_sidebar
 }
 pub const NOTICE_HEIGHT: f32 = 28.0;
 pub const TAB_SWIPE_DISTANCE: f32 = 16.0;
 pub use crate::primitives::tokens::HAIRLINE;
-const UNRESPONSIVE_WIDTH: f32 = 320.0;
 const HANDOFF_WIDTH: f32 = 320.0;
 const HANDOFF_PILL_WIDTH: f32 = 300.0;
 const SAD_TAB_TEXT_WIDTH: f32 = 340.0;
@@ -267,16 +271,13 @@ pub fn window_colors(dark: bool) -> WindowColors {
     use crate::primitives::theme_bridge::hsla;
     let p = ardia_theme::tokens::roles(dark);
     WindowColors {
-        status_fill: hsla(p.popover_fill.with_alpha(if dark { 0.96 } else { 0.97 })),
-        status_border: hsla(p.tooltip_text.with_alpha(0.12)),
-        status_text: hsla(
-            p.tooltip_text
-                .with_alpha(if dark { 217.0 } else { 199.0 } / 255.0),
-        ),
+        status_fill: hsla(p.popover_fill.with_alpha(opacity::status_fill(dark))),
+        status_border: hsla(p.tooltip_text.with_alpha(opacity::STATUS_EDGE)),
+        status_text: hsla(p.tooltip_text.with_alpha(opacity::status_text(dark))),
         frozen_wash: hsla(p.on_primary.with_alpha(if dark {
-            ardia_theme::tokens::opacity::MARKER
+            opacity::MARKER
         } else {
-            ardia_theme::tokens::opacity::DIMMED
+            opacity::DIMMED
         })),
     }
 }
@@ -400,30 +401,8 @@ pub fn fit_left(want: f32, room: f32, width: f32) -> f32 {
     want.min(room - width - space::M).max(space::M)
 }
 
-pub const MAX_DROPPED_TABS: usize = 50;
-
 pub fn file_url(path: &std::path::Path) -> Option<String> {
-    let text = path.to_str()?;
-    if !text.starts_with('/') || text.starts_with("//") {
-        return None;
-    }
-    let mut out = String::from("file://");
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    Some(out)
-}
-
-pub fn dropped_urls(paths: &[std::path::PathBuf]) -> Vec<String> {
-    paths
-        .iter()
-        .filter_map(|path| file_url(path))
-        .take(MAX_DROPPED_TABS)
-        .collect()
+    ardia_state::omnibox::local_file::local_file_url_of_path(path.to_str()?)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -532,15 +511,15 @@ fn read_link_file(path: &std::path::Path) -> Option<String> {
 pub fn dropped_file_entries(paths: &[std::path::PathBuf]) -> Vec<DroppedEntry> {
     paths
         .iter()
-        .take(MAX_DROPPED_TABS)
+        .take(crate::sidebar::drag::MAX_DROPPED_TABS)
         .filter_map(|path| {
+            let url = file_url(path)?;
             if is_link_file(path) {
                 return read_link_file(path).map(DroppedEntry::Url);
             }
-            path.exists()
-                .then(|| file_url(path))
-                .flatten()
-                .map(DroppedEntry::File)
+            std::fs::metadata(path)
+                .is_ok_and(|meta| meta.is_file())
+                .then_some(DroppedEntry::File(url))
         })
         .collect()
 }
@@ -553,7 +532,7 @@ pub fn dropped_entries(items: &gpui::ExternalItems, any_text: bool) -> Vec<Dropp
         .urls()
         .iter()
         .filter_map(|url| web_url(url))
-        .take(MAX_DROPPED_TABS)
+        .take(crate::sidebar::drag::MAX_DROPPED_TABS)
         .map(DroppedEntry::Url)
         .collect();
     if !links.is_empty() {
@@ -591,69 +570,49 @@ pub fn dropped_inputs(entries: &[DroppedEntry]) -> Vec<String> {
         .collect()
 }
 
-fn is_local_file_url(url: &str) -> bool {
-    url.get(..8)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:///"))
-        && url[8..].chars().next().is_some_and(|c| c != '/')
-}
-
 pub fn is_crx_input(input: &str) -> bool {
     is_local_file_url(input) && input.to_ascii_lowercase().ends_with(".crx")
 }
 
-fn drop_files_on_new_tab(
-    paths: &[std::path::PathBuf],
-    tab: &TabId,
-    emit: &Emit,
-    window: &mut gpui::Window,
-    cx: &mut gpui::App,
-) {
-    let paths = paths.to_vec();
-    let tab = tab.clone();
-    let emit = emit.clone();
-    window
-        .spawn(cx, async move |cx| {
-            let inputs = cx
-                .background_executor()
-                .spawn(async move { dropped_inputs(&dropped_file_entries(&paths)) })
-                .await;
-            cx.update(|window, cx| {
-                emit.send(
-                    Msg::PaneOverlay(PaneOverlayMsg::DropOnNewTab { tab, inputs }),
-                    window,
-                    cx,
-                )
-            })
-        })
-        .detach();
-}
-
-pub fn new_tab_drop_area(body: AnyElement, tab: &TabId, emit: &Emit) -> AnyElement {
-    let files_emit = emit.clone();
-    let files_tab = tab.clone();
-    let items_emit = emit.clone();
-    let items_tab = tab.clone();
-    div()
-        .size_full()
-        .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
-            drop_files_on_new_tab(paths.paths(), &files_tab, &files_emit, window, cx)
-        })
-        .on_drop(move |items: &gpui::ExternalItems, window, cx| {
-            if !items.paths().is_empty() {
-                return drop_files_on_new_tab(items.paths(), &items_tab, &items_emit, window, cx);
-            }
-            let inputs = dropped_inputs(&dropped_entries(items, true));
-            items_emit.send(
-                Msg::PaneOverlay(PaneOverlayMsg::DropOnNewTab {
-                    tab: items_tab.clone(),
-                    inputs,
-                }),
-                window,
-                cx,
-            )
-        })
+pub fn new_tab_drop_area(body: AnyElement, c: &Chrome, tab: &TabId) -> AnyElement {
+    takes_new_tab_drops(div().size_full(), c, tab)
         .child(body)
         .into_any_element()
+}
+
+pub fn takes_new_tab_drops<E: InteractiveElement>(element: E, c: &Chrome, tab: &TabId) -> E {
+    let installs = crate::sidebar::drag::installs_dropped_extensions(c);
+    takes_tab_drops(
+        element,
+        c,
+        crate::window::file_drop::FileDrop::new_tab_page(tab, installs),
+    )
+}
+
+pub fn takes_tab_drops<E: InteractiveElement>(
+    element: E,
+    c: &Chrome,
+    to: crate::window::file_drop::FileDrop,
+) -> E {
+    let items_to = to.clone();
+    let items_emit = c.emit.clone();
+    element
+        .on_drop(crate::window::file_drop::window_drop(to, c.emit))
+        .on_drop(move |items: &gpui::ExternalItems, window, cx| {
+            if !items.paths().is_empty() {
+                return crate::window::file_drop::open_dropped_files(
+                    items.paths(),
+                    items_to.clone(),
+                    &items_emit,
+                    window,
+                    cx,
+                );
+            }
+            let inputs = dropped_inputs(&dropped_entries(items, true));
+            if let Some(msg) = items_to.landing_message(inputs) {
+                items_emit.send(msg, window, cx);
+            }
+        })
 }
 
 pub fn neighbour_tab(order: &[TabId], active: Option<&TabId>, delta: i32) -> Option<TabId> {
@@ -1045,7 +1004,7 @@ impl PaneOverlays {
             PaneOverlayMsg::DropOnNewTab { tab, inputs } => {
                 let listed = state
                     .tab(tab.as_str())
-                    .filter(|listed| listed.url.is_empty())?;
+                    .filter(|listed| listed.shows_new_tab())?;
                 let mut urls = inputs.into_iter().filter(|input| !is_crx_input(input));
                 let first = urls.next()?;
                 host.send(HostCommand::Navigate(window.clone(), tab.clone(), first));
@@ -1646,62 +1605,90 @@ fn agent_cursor(c: &Chrome, page: Rect, point: (i32, i32)) -> AnyElement {
 
 fn unresponsive_dialog(c: &Chrome, page: Rect, tab: &TabId) -> AnyElement {
     let p = c.p;
+    let answer = |exit| {
+        Msg::PaneOverlay(PaneOverlayMsg::Unresponsive {
+            tab: tab.clone(),
+            exit,
+        })
+    };
+    let message = line_height::title() + spacing(space::S) + 2. * line_height::PROSE_SMALL;
+    let available = page.h - PUSH_HEIGHT - message - space::XXS;
+    let inline = page.h < PUSH_HEIGHT + 3. * space::XS + space::XXS + line_height::title();
+    let (width, pad, gap, height) = if inline {
+        let room = (page.h - space::XXS).max(0.);
+        let pad = ((room - PUSH_HEIGHT) / 2.).clamp(space::XXS, space::XS);
+        (
+            SheetSize::S,
+            pad,
+            0.,
+            (room - 2. * pad).clamp(0., PUSH_HEIGHT),
+        )
+    } else {
+        let pad = (available / 3.).clamp(space::XS, spacing(space::XXL));
+        (SheetSize::Xs, pad, pad.min(spacing(space::XL)), PUSH_HEIGHT)
+    };
+    let title = "Page Unresponsive";
+    let label = inline.then(|| {
+        div()
+            .debug_selector(|| "unresponsive-inline-title".into())
+            .min_w_0()
+            .pl(px(space::M))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .line_height(px(line_height::body()))
+            .child(crate::i18n::text(title))
+            .into_any_element()
+    });
+    let dialog = Dialog::new(SharedString::from(format!("unresponsive:{tab}")), width, p)
+        .selector("unresponsive-surface")
+        .max_width(page.w.max(0.0))
+        .max_height(gpui::relative(1.).into())
+        .pad(pad)
+        .backdrop_closes(false)
+        .on_dismiss(c.emit.dismiss(answer(false)))
+        .on_submit(c.emit.dismiss(answer(false)))
+        .children((!inline).then(|| {
+            div()
+                .id("unresponsive-message")
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(dialog_title(
+                    title,
+                    Some("You can wait for it to become responsive or exit the page.".into()),
+                    None,
+                    p,
+                ))
+        }))
+        .child(
+            dialog_actions(
+                label,
+                None,
+                [
+                    PushButton::new("unresponsive-exit", "Exit Page", p)
+                        .height(height)
+                        .selector("unresponsive-exit")
+                        .on_click(c.emit.click(answer(true)))
+                        .into_any_element(),
+                    PushButton::new("unresponsive-wait", "Wait", p)
+                        .height(height)
+                        .selector("unresponsive-wait")
+                        .kind(ButtonKind::Primary)
+                        .on_click(c.emit.click(answer(false)))
+                        .into_any_element(),
+                ],
+                p,
+            )
+            .flex_none()
+            .mt(px(gap)),
+        );
     div()
         .id("unresponsive")
         .debug_selector(|| "page-unresponsive".into())
         .place_at(page)
+        .overflow_hidden()
         .occlude()
-        .bg(p.scrim)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            p.sheet_panel("unresponsive-surface", radius::sheet())
-                .w(px(UNRESPONSIVE_WIDTH))
-                .p(px(space::XL))
-                .flex()
-                .flex_col()
-                .child(
-                    crate::primitives::tokens::typography::TextRole::Title
-                        .apply(div())
-                        .text_color(p.text)
-                        .child(crate::i18n::t("Page Unresponsive")),
-                )
-                .child(
-                    div()
-                        .mt(px(space::S))
-                        .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .text_color(p.text_secondary)
-                        .child(crate::i18n::t(
-                            "You can wait for it to become responsive or exit the page.",
-                        )),
-                )
-                .child(
-                    div()
-                        .mt(px(space::XL))
-                        .flex()
-                        .justify_end()
-                        .gap(px(space::M))
-                        .child(
-                            PushButton::new("unresponsive-exit", "Exit Page", p).on_click(
-                                c.emit.click(Msg::PaneOverlay(PaneOverlayMsg::Unresponsive {
-                                    tab: tab.clone(),
-                                    exit: true,
-                                })),
-                            ),
-                        )
-                        .child(
-                            PushButton::new("unresponsive-wait", "Wait", p)
-                                .kind(ButtonKind::Primary)
-                                .on_click(c.emit.click(Msg::PaneOverlay(
-                                    PaneOverlayMsg::Unresponsive {
-                                        tab: tab.clone(),
-                                        exit: false,
-                                    },
-                                ))),
-                        ),
-                ),
-        )
+        .child(dialog)
         .into_any_element()
 }
 
@@ -2002,6 +1989,120 @@ mod tests {
     use super::*;
     use ardia_state::model::EffectiveLayout;
 
+    #[gpui::test]
+    fn unresponsive_actions_stay_inside_short_vertical_panes(cx: &mut gpui::TestAppContext) {
+        use crate::mock::HostCall;
+        use crate::tests::support::{Browser, SteppedClock, setting};
+        use ardia_state::model::Orientation;
+
+        let _clock = SteppedClock::start();
+        for (count, scale, minimum) in [
+            (3, 1.0, false),
+            (2, 1.25, false),
+            (3, 1.5, false),
+            (2, 1.0, true),
+            (2, 1.25, true),
+            (2, 1.5, true),
+        ] {
+            let browser = Browser::open(cx);
+            setting(&browser, cx, "interfaceScale", scale);
+            let mut tabs = vec![browser.active()];
+            for i in 1..count {
+                tabs.push(browser.new_tab(cx, &format!("https://pane-{i}.example/")));
+            }
+            let tab = tabs.last().unwrap().clone();
+            browser.split_tabs(cx, tabs, Orientation::Vertical);
+            browser.activate_tab(cx, &tab);
+            if minimum {
+                let split = browser.state().split_of(tab.as_str()).unwrap().id.clone();
+                crate::tests::support::send_and_park(
+                    &browser,
+                    cx,
+                    Msg::SplitDrag {
+                        split,
+                        handle: 0,
+                        fraction: 1.0,
+                    },
+                );
+            }
+            browser.visual(cx).simulate_resize(gpui::size(
+                gpui::px(900.),
+                gpui::px(crate::window::MIN_HEIGHT),
+            ));
+            browser.settle_split_motion(cx);
+            browser.host.set_page_overlay(
+                tab.clone(),
+                PageOverlay {
+                    unresponsive: true,
+                    ..Default::default()
+                },
+            );
+            browser.redraw(cx);
+            let page = browser.drawn(cx, "page-unresponsive");
+            assert!(page.size.height < gpui::px(220.));
+            if minimum {
+                assert!(page.size.height <= gpui::px(49.), "{page:?} at {scale}");
+                let title = browser.drawn(cx, "unresponsive-inline-title");
+                assert_eq!(title.intersect(&page), title, "{page:?} at {scale}");
+                assert!(title.right() <= browser.drawn(cx, "unresponsive-exit").left());
+            }
+            for selector in [
+                "unresponsive-exit",
+                "unresponsive-wait",
+                "unresponsive-surface",
+            ] {
+                let bounds = browser.drawn(cx, selector);
+                assert_eq!(
+                    bounds.intersect(&page),
+                    bounds,
+                    "{selector} in {page:?} at {scale}"
+                );
+            }
+            for (selector, exit) in [("unresponsive-wait", false), ("unresponsive-exit", true)] {
+                browser.click(cx, selector);
+                assert!(browser.host.take_calls().into_iter().any(|call|
+                    matches!(call, HostCall::ResolveUnresponsive(owner, answer) if owner == tab && answer == exit)
+                ));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn unresponsive_keys_wait_and_only_exit_click_exits(cx: &mut gpui::TestAppContext) {
+        use crate::mock::HostCall;
+        let browser = crate::tests::support::Browser::open(cx);
+        let tab = browser.active();
+        browser.host.set_page_overlay(
+            tab.clone(),
+            PageOverlay {
+                unresponsive: true,
+                ..Default::default()
+            },
+        );
+        browser.redraw(cx);
+        let page = browser.drawn(cx, "page-unresponsive");
+        let surface = browser.drawn(cx, "unresponsive-surface");
+        assert!(surface.left() >= page.left() && surface.right() <= page.right());
+        assert!(surface.top() >= page.top() && surface.bottom() <= page.bottom());
+        browser.keys(cx, "enter");
+        browser.keys(cx, "escape");
+        browser.click(cx, "unresponsive-wait");
+        browser.click(cx, "unresponsive-exit");
+        let answers = browser
+            .host
+            .take_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                HostCall::ResolveUnresponsive(owner, exit) => {
+                    assert_eq!(owner, tab);
+                    Some(exit)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(answers, [false, false, false, true]);
+    }
+
     fn step(url: &str, title: &str, current: bool) -> NavigationStep {
         NavigationStep {
             url: url.to_owned(),
@@ -2273,9 +2374,30 @@ mod tests {
             caller: Some(ControlCaller {
                 name: "Agent".into(),
                 app: None,
+                title: Some("Settings QA".into()),
             }),
             hidden: false,
         };
+        assert_eq!(
+            control_line(on.caller.as_ref()),
+            (
+                String::new(),
+                "Agent".to_owned(),
+                " is controlling Ardia — Settings QA".to_owned()
+            )
+        );
+        assert_eq!(
+            control_line(Some(&ControlCaller {
+                name: "Agent".into(),
+                app: None,
+                title: None,
+            })),
+            (
+                String::new(),
+                "Agent".to_owned(),
+                " is controlling Ardia".to_owned()
+            )
+        );
         pill.sync(&on, false, start);
         assert!(pill.live);
         assert_eq!(pill.shown.as_ref().map(|s| s.connected), Some(true));
@@ -2560,19 +2682,36 @@ mod tests {
     }
 
     #[test]
-    fn dropped_files_become_file_urls() {
-        let paths = vec![
-            std::path::PathBuf::from("/Users/me/My File#1.html"),
-            std::path::PathBuf::from("relative.txt"),
-        ];
+    fn a_shortcut_at_a_path_the_url_guard_refuses_is_never_read() {
+        let dir = scratch_dir("refused-shortcut");
+        let shortcut = dir.join("Shortcut.url");
+        std::fs::write(
+            &shortcut,
+            b"[InternetShortcut]\r\nURL=https://shortcut.test/\r\n",
+        )
+        .unwrap();
         assert_eq!(
-            dropped_urls(&paths),
-            vec!["file:///Users/me/My%20File%231.html".to_owned()]
+            dropped_file_entries(std::slice::from_ref(&shortcut)),
+            vec![DroppedEntry::Url("https://shortcut.test/".into())],
+            "a local shortcut still opens its address"
         );
-        let many: Vec<_> = (0..60)
-            .map(|i| std::path::PathBuf::from(format!("/f{i}")))
-            .collect();
-        assert_eq!(dropped_urls(&many).len(), MAX_DROPPED_TABS);
+        let doubled_slash = format!("/{}", shortcut.display());
+        let refused = [
+            r"\\server\share\Shortcut.url",
+            r"\\?\UNC\server\share\Shortcut.url",
+            "Shortcut.url",
+        ]
+        .into_iter()
+        .chain(cfg!(unix).then_some(doubled_slash.as_str()))
+        .map(std::path::PathBuf::from);
+        for path in refused {
+            assert_eq!(
+                dropped_file_entries(std::slice::from_ref(&path)),
+                Vec::new(),
+                "{path:?} is read only after it passes the local path check"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2654,7 +2793,7 @@ mod tests {
             titled_by_desktop: false,
             page_full_screen: false,
             has_sidebar: true,
-            field_hidden: true,
+            address: crate::window::layout::AddressChrome::Bare,
             window_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
             window_edge_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
         })
@@ -2668,6 +2807,11 @@ mod tests {
         let arc_minimal = minimal_layout_of(EffectiveLayout::ArcSidebar);
         assert!(arc_minimal.sidebar.is_some() && !arc_minimal.sidebar_field);
         assert!(loading_glow_room(&arc_minimal, false));
+        for kind in [EffectiveLayout::ArcSidebar, EffectiveLayout::TopStrip] {
+            let mut under_bars = minimal_layout_of(kind);
+            under_bars.toolbar += crate::bookmarks_bar::fit::HEIGHT;
+            assert!(loading_glow_room(&under_bars, false), "{kind:?}");
+        }
         let arc_hidden = layout_of(EffectiveLayout::ArcSidebar, 0.0, 0.0);
         assert!(loading_glow_room(&arc_hidden, false));
         let toolbar = layout_of(EffectiveLayout::Sidebar, 1.0, 0.0);

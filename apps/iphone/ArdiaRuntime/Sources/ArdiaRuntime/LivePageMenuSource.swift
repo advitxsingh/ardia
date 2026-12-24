@@ -19,7 +19,7 @@ public final class LivePageMenuSource: PageMenuSource {
   @ObservationIgnored let nightShade: NightShadeController
   @ObservationIgnored private let translation: TranslationPreferences
   @ObservationIgnored private let canAddToHomeScreen: Bool
-  @ObservationIgnored private let copyLink: (URL, Bool) -> Void
+  @ObservationIgnored private let copyLink: (CleanLink, Bool) -> Void
   private var pinsOnTheirWay: Set<String> = []
   private var readingList = ReadingListMembership()
   @ObservationIgnored private var readingListTask: Task<Void, Never>?
@@ -27,7 +27,7 @@ public final class LivePageMenuSource: PageMenuSource {
   public init(
     model: AppModel, runtime: CoreRuntime, sync: SyncCoordinator, currentSpace: @escaping () -> String?, web: WebSession = .shared,
     sites: SiteStore, nightShade: NightShadeController, translation: TranslationPreferences, canAddToHomeScreen: Bool = false,
-    copyLink: @escaping (URL, Bool) -> Void = { LinkPasteboard.copy($0, isPrivate: $1) }
+    copyLink: @escaping (CleanLink, Bool) -> Void = { LinkPasteboard.copy($0, isPrivate: $1) }
   ) {
     self.model = model
     self.runtime = runtime
@@ -156,14 +156,23 @@ public final class LivePageMenuSource: PageMenuSource {
       model.send(.openSearch(SearchSession(anchor: .address, query: model.selectedTab?.url ?? "", incognito: model.selectedTab?.isPrivate ?? false)))
     case .copyLink:
       guard let tab = model.selectedTab, let url = URL(string: tab.url) else { return }
-      copyLink(url, tab.isPrivate)
+      copyLink(runtime.cleanLink(url), tab.isPrivate)
+    case .copyLinkAsMarkdown:
+      guard let (tab, info, address, _) = model.pageMenuContext, let url = URL(string: address) else { return }
+      let title = address == tab.url ? info?.title ?? tab.title : ""
+      copyLink(runtime.cleanMarkdownLink(url, title: title), tab.isPrivate)
     case .send(let deviceID):
       guard let tab = model.selectedTab, !tab.isPrivate else { return }
       let profile = currentSpace() ?? sync.view?.profiles.first(where: \.isDefault)?.syncId ?? ""
       let sync = sync
-      Task {
+      Task { [weak model] in
         let sent = await sync.send(url: tab.url, title: tab.title, to: deviceID, profile: profile)
-        if !sent { model.toasts.show(Toast(key: "send-failed", title: "Ardia couldn’t send this page.", tone: .warning, outcome: .error)) }
+        guard let model else { return }
+        if sent {
+          model.toasts.show(Toast(key: "sent", title: String(localized: "Sent"), systemImage: "paperplane", outcome: .success))
+        } else {
+          model.toasts.show(Toast(key: "send-failed", title: "Ardia couldn’t send this page.", tone: .warning, outcome: .error))
+        }
       }
     case .setBlockers(let on):
       guard let page = model.pageMenuContext, !page.tab.isPrivate, !page.display.host.isEmpty, let client = runtime.client else { return }

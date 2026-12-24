@@ -16,13 +16,16 @@ mod control_pill_hide;
 pub mod dock_motion;
 pub mod dock_rails;
 pub mod extension_new_tab_keys;
+pub mod file_drop;
 pub mod forget;
 pub mod fresh_tab;
 pub mod frozen_page;
 pub mod full_screen_restore;
 pub mod hover_hold;
+pub(crate) mod keyboard_claim;
 pub mod layout;
 pub mod leaving_key;
+pub mod lost_screen;
 pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
@@ -38,8 +41,10 @@ pub mod place_at;
 pub mod preview_hooks;
 pub mod profile_pager;
 pub mod retiring_page;
+pub(crate) mod root_wake;
 pub mod saved_frame;
 pub mod sidebar_peek;
+pub mod sidebar_press_away;
 pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
@@ -222,6 +227,7 @@ pub const fn floating_kind_on(platform: ardia_state::shortcuts::Platform) -> gpu
     crate::platform::floating_kind_for(platform)
 }
 
+const X11_COMPOSITOR: &str = "X11";
 pub const WAYLAND_COMPOSITOR: &str = "Wayland";
 
 pub fn little_ardia_kind(child_popup: bool, cx: &App) -> gpui::WindowKind {
@@ -257,8 +263,7 @@ pub const fn offers_keep_on_top_button_on(
     wayland: bool,
 ) -> bool {
     match platform {
-        ardia_state::shortcuts::Platform::Mac => false,
-        ardia_state::shortcuts::Platform::Windows => true,
+        ardia_state::shortcuts::Platform::Mac | ardia_state::shortcuts::Platform::Windows => true,
         ardia_state::shortcuts::Platform::Linux => !wayland,
     }
 }
@@ -369,10 +374,7 @@ mod tests {
             !offers_keep_on_top_button_on(Linux, true),
             "Wayland has no protocol to keep a window above other apps"
         );
-        assert!(
-            !offers_keep_on_top_button_on(Mac, false),
-            "the Mac keeps Keep Window on Top in its Window menu"
-        );
+        assert!(offers_keep_on_top_button_on(Mac, false));
     }
 
     #[test]

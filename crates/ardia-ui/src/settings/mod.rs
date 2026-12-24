@@ -1,3 +1,4 @@
+pub mod add_extension;
 pub mod automations;
 mod confirmations;
 pub mod containers;
@@ -53,18 +54,20 @@ use crate::msg::{Emit, Msg};
 use crate::primitives::icons::Icon;
 use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, radius, space, type_size};
 use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
+use crate::window::caption_buttons;
 
 pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
 pub const PANE_ROW_HEIGHT: f32 = 32.;
 pub const PANE_TILE: f32 = 20.0;
 pub const PANE_SYMBOL: f32 = 11.0;
-pub const PREVIEW_DELAY_MS: u64 = 140;
+pub use ardia_theme::motion::SETTINGS_PREVIEW_DELAY_MS as PREVIEW_DELAY_MS;
 const PROFILE_COMMAND: &str = "settings:profile:";
 pub const SETTINGS_PEOPLE_WINDOW: &str = "settings";
 const KEYS_COMMAND: &str = "settings:revealKeys:";
@@ -147,7 +150,9 @@ pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Short
     ))
 }
 
-pub use delete_profile::{delete_profile_question, delete_profile_question_on};
+pub use delete_profile::{
+    DeletedData, DeletedReply, delete_profile_question, delete_profile_question_on,
+};
 pub use destination::{SettingsDestination, request};
 
 pub fn request_pane(pane: Pane, cx: &mut App) {
@@ -203,6 +208,7 @@ pub struct SettingsWindowView {
     pub(crate) system: rows::System,
     pub(crate) login: Option<crate::host::LoginItemState>,
     pub(crate) popup: Entity<fitted_menu::Popup>,
+    pane_scroller: Entity<slots::PaneScroller>,
     pub(crate) menu: Option<SharedString>,
     pub(crate) profile: Option<ardia_state::ProfileId>,
     pub(crate) selected_result: usize,
@@ -346,6 +352,7 @@ impl SettingsWindowView {
                 crate::scale::sync(&this.state, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.host.window_activation_changed();
                 this.report_pane(window.is_window_active());
                 this.window_active = crate::window::looks_active(window);
                 if window.is_window_active() && this.pane == Pane::Automations {
@@ -359,7 +366,7 @@ impl SettingsWindowView {
                     this.stop_recording(cx);
                     this.close_menus_left_open(window, cx);
                 } else {
-                    this.refresh_system();
+                    this.refresh_system(cx);
                 }
                 this.sync(Topics::ALL, window, cx)
             }),
@@ -389,6 +396,7 @@ impl SettingsWindowView {
         let host_link = HostLink::new(
             host.host_signal(),
             HostTopics::SYNC
+                | HostTopics::APP_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::PEOPLE
                 | HostTopics::UPDATES
@@ -428,6 +436,7 @@ impl SettingsWindowView {
             system: rows::System::default(),
             login: None,
             popup: cx.new(|_| fitted_menu::Popup::default()),
+            pane_scroller: slots::PaneScroller::new(cx),
             menu: None,
             profile: requested.as_ref().and_then(|d| d.profile.clone()),
             selected_result: 0,
@@ -468,7 +477,7 @@ impl SettingsWindowView {
             flash: None,
             flash_at: None,
             flash_task: None,
-            scroll: gpui::ScrollHandle::new(),
+            scroll: gpui::ScrollHandle::with_nested_items(),
             restoring_scroll: None,
             backdrop: BackdropDriver::default(),
             window_active: crate::window::looks_active(window),
@@ -486,7 +495,7 @@ impl SettingsWindowView {
             motion_clock::now(),
         );
         view.backdrop.apply(window, motion_clock::now());
-        view.refresh_system();
+        view.refresh_system(cx);
         sync_sheets::start(&mut view, cx);
         window.focus(&view.focus, cx);
         if let Some(destination) = requested {
@@ -926,6 +935,10 @@ impl SettingsWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics == HostTopics::APP_ICONS {
+            cx.notify();
+            return;
+        }
         let blocker = self.host.content_blocker();
         let blocker_changed = blocker != self.last_blocker;
         self.last_blocker = blocker;
@@ -948,7 +961,7 @@ impl SettingsWindowView {
         if sync_sheets::refresh(self, cx) && sync_sheets::close_menu(self, window, cx) {
             window.focus(&self.focus, cx);
         }
-        self.refresh_system();
+        self.refresh_system(cx);
         cx.notify();
     }
 
@@ -1008,7 +1021,7 @@ impl SettingsWindowView {
         );
     }
 
-    pub(crate) fn refresh_system(&mut self) {
+    pub(crate) fn refresh_system(&mut self, cx: &App) {
         self.login = self.host.open_at_login();
         let official = self.host.official_plugins();
         self.system = rows::System {
@@ -1038,9 +1051,10 @@ impl SettingsWindowView {
             official_ai: official
                 .as_deref()
                 .is_some_and(|plugins| extras::official_offered(plugins, "ai")),
-            input: rows::InputCapabilities {
+            desktop: rows::DesktopCapabilities {
                 global_shortcut: self.host.offers_global_shortcut(),
                 haptics: crate::primitives::haptics::available(),
+                keep_on_top: crate::window::offers_keep_on_top_button(cx),
             },
             top_tabs: Some(self.shows_top_tabs()),
         };
@@ -1755,6 +1769,7 @@ impl SettingsWindowView {
             return;
         }
         self.recording = None;
+        window.focus(&self.focus, cx);
         self.key_searching = true;
         let own = window.window_handle().window_id();
         let view = cx.weak_entity();
@@ -1856,12 +1871,12 @@ impl SettingsWindowView {
             }
             "settings:makeDefaultBrowser" => {
                 self.host.make_default_browser();
-                self.refresh_system();
+                self.refresh_system(cx);
                 cx.notify();
             }
             "settings:openAtLogin:true" | "settings:openAtLogin:false" => {
                 self.host.set_open_at_login(id.ends_with(":true"));
-                self.refresh_system();
+                self.refresh_system(cx);
                 cx.notify();
             }
             "settings:resetShortcuts" => self.confirm_shortcut_reset(window, cx),
@@ -2233,7 +2248,9 @@ impl SettingsWindowView {
     }
 
     pub(crate) fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
+        if automations::cancel_rule_drag(window, cx) {
+            cx.notify();
+        } else if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
             sync_sheets::close(self, window, cx);
         } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
@@ -2616,7 +2633,8 @@ impl SettingsWindowView {
                 }),
             })
             .child(
-                div()
+                TextRole::TitleEmphasis
+                    .apply(div())
                     .debug_selector(|| "settings-title".into())
                     .absolute()
                     .left(px(TITLEBAR * 2.))
@@ -2625,8 +2643,6 @@ impl SettingsWindowView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(type_size::title()))
-                    .font_weight(gpui::FontWeight::MEDIUM)
                     .truncate()
                     .child(self.title()),
             )
@@ -2684,7 +2700,7 @@ impl SettingsWindowView {
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
-        let blocks = panes::content(self);
+        extras::pairing_probe::ensure_pairing_probe(self, cx);
         div()
             .id("settings-window")
             .children(self.backdrop.fallback(window))
@@ -2735,7 +2751,7 @@ impl SettingsWindowView {
                     .flex_col()
                     .bg(p.canvas())
                     .relative()
-                    .child(self.pane_content(blocks))
+                    .child(self.rebuilt_pane(cx))
                     .child(self.toolbar()),
             )
             .when_some(self.clean_up_sheet, |this, (unit, invalid)| {
@@ -2750,13 +2766,13 @@ impl SettingsWindowView {
                 this.child(panes::rename_sheet(self))
             })
             .children(containers::sheet(self))
-            .children(crate::window::caption_buttons::caption_buttons(
+            .children(caption_buttons::caption_buttons(
                 ardia_theme::layout::lights::SETTINGS_CENTER,
                 &p,
-                crate::window::caption_buttons::platform(),
-                window.is_maximized(),
-                crate::window::caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
-                crate::window::caption_buttons::removes_the_window(),
+                caption_buttons::platform(),
+                caption_buttons::maximized_for_buttons(caption_buttons::platform(), window),
+                caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
+                caption_buttons::removes_the_window(),
             ))
             .children(subpages::sheet(self, cx))
             .children(sync_sheets::sheet(self, cx))

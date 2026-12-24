@@ -9,9 +9,11 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::{NSArray, NSString};
 
-use super::*;
 use crate::coordinator::AppCoordinator;
+use crate::link_activation::HOLD_LIMIT_SECONDS;
 use crate::little_handoff::recent::RecentApps;
+use crate::pip_activation::*;
+use crate::platform::link_activation;
 
 const COMMAND_FLAG: usize = 1 << 20;
 
@@ -260,27 +262,62 @@ fn became_active() {
     let Some(generation) = generation else {
         return;
     };
-    main_async(move || {
-        let coordinator = with(|watch| {
-            if watch.pending_focus != Some(generation) {
-                return None;
-            }
-            watch.pending_focus = None;
-            watch.coordinator.as_ref().and_then(ArcWeak::upgrade)
-        });
-        let Some(coordinator) = coordinator else {
-            return;
-        };
-        let Some(app) = (unsafe { app().as_ref() }) else {
-            return;
-        };
-        let (scene, pip_key) = scene(app, with(|w| w.background), command_down, is_pip);
-        if let Some(ordered) = browser_candidates(app, scene, gives_focus_back, || {
-            coordinator.webkit_focus_held_full_screen(pip_key)
-        }) {
-            focus_browser_past_pip(&ordered, &coordinator);
+    let came = came_forward();
+    main_async(move || settle_focus(generation, came));
+}
+
+fn came_forward() -> CameForward {
+    let pip_here = unsafe { app().as_ref() }
+        .is_some_and(|app| scene(app, false, || false, is_pip).0.pip_on_this_space);
+    if !pip_here {
+        return CameForward::ForArdia;
+    }
+    let just_left = with(|w| w.leaving.watching_command(uptime()));
+    CameForward::new(
+        link_activation::little_ardia_expected(),
+        !just_left && link_activation::activation_may_bring_a_link(),
+        just_left,
+    )
+}
+
+fn settle_focus(generation: u64, came: CameForward) {
+    let coordinator = with(|watch| {
+        if watch.pending_focus != Some(generation) {
+            return None;
         }
+        watch.pending_focus = None;
+        watch.coordinator.as_ref().and_then(ArcWeak::upgrade)
     });
+    let Some(coordinator) = coordinator else {
+        return;
+    };
+    let Some(app) = (unsafe { app().as_ref() }) else {
+        return;
+    };
+    let (scene, pip_key) = scene(app, with(|w| w.background), command_down, is_pip);
+    let little = link_activation::little_ardia_just_opened();
+    match came.next(little.is_some(), scene.pip_took_the_key()) {
+        NextFocus::Browser => {}
+        NextFocus::Leave => return,
+        NextFocus::LittleArdia => {
+            if let Some(little) = little {
+                let nothing: *const AnyObject = std::ptr::null();
+                let _: () = unsafe { msg_send![&*little, makeKeyAndOrderFront: nothing] };
+            }
+            return;
+        }
+        NextFocus::WaitForLittleArdia => {
+            with(|watch| watch.pending_focus = Some(generation));
+            return main_after(HOLD_LIMIT_SECONDS, move || {
+                settle_focus(generation, CameForward::WaitedForLittleArdia);
+            });
+        }
+    }
+    if let Some(ordered) = browser_candidates(app, scene, gives_focus_back, || {
+        coordinator.webkit_focus_held_full_screen(pip_key)
+    }) {
+        focus_browser_past_pip(&ordered, &coordinator);
+    }
 }
 
 fn browser_candidates(
@@ -318,7 +355,7 @@ fn gives_focus_back(scene: Scene) -> bool {
     }
     if app
         .as_ref()
-        .is_some_and(|app| crate::little_handoff::activate_other_app(app))
+        .is_some_and(|app| crate::platform::little_handoff::activate(app))
     {
         with(|w| w.leaving.gave_focus_back_at = Some(now));
         note_hand_back(false, consent.as_ref());
@@ -381,6 +418,37 @@ fn browser_kind(coordinator: &AppCoordinator, window: &ardia_state::WindowId) ->
         .snapshot()
         .window(window.as_str())
         .is_some_and(|w| w.kind.shows_sidebar())
+}
+
+impl AppCoordinator {
+    pub(crate) fn hold_auto_pip_for_window_exit(&self) {
+        if let Some(engine) = self.engine() {
+            let now = self.clock_now();
+            self.bridge
+                .lock()
+                .media
+                .full_screen_pip_hold
+                .hold_for(now, crate::media::AUTO_PIP_FULL_SCREEN_TAIL);
+            self.apply_auto_pip_for(&self.store.snapshot(), &engine);
+        }
+    }
+
+    fn webkit_focus_held_full_screen(&self, pip_key_window: Option<usize>) -> bool {
+        let state = self.store().snapshot();
+        let Some(window_id) = crate::menu_bridge::focused_window(&state) else {
+            return false;
+        };
+        let Some(window) = state.window(window_id.as_str()) else {
+            return false;
+        };
+        let owner = self
+            .engine_window(&window.id)
+            .and_then(|engine_window| self.hosted_native_window(engine_window))
+            .map(|native| native.handle());
+        crate::reconcile::shown_tabs(&state, window)
+            .iter()
+            .any(|tab| crate::webkit::page::focus_fullscreen_window(tab, owner, pip_key_window))
+    }
 }
 
 #[cfg(test)]

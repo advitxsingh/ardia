@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use crate::{
-    SettingKey, SettingValue, Store, StoreError, StoreEvent, StoreResult, TabsData, bookmarks,
-    check_id, downloads, history, legacy, outbox, rows, settings,
+    Delta, SettingKey, SettingValue, Store, StoreError, StoreEvent, StoreResult, TabsData,
+    bookmarks, check_id, downloads, history, legacy, outbox, rows, settings,
 };
 
 const MOST_LISTED_CHANGES: usize = 1000;
@@ -254,6 +254,24 @@ impl Store {
         Ok(removed)
     }
 
+    pub fn for_each_shown_page(&self, mut show: impl FnMut(&str, Option<&str>)) -> StoreResult<()> {
+        self.flush()?;
+        self.db.read(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT url, favicon_url FROM tabs \
+                 UNION ALL SELECT DISTINCT url, NULL FROM visits \
+                 UNION ALL SELECT url, NULL FROM bookmarks WHERE url IS NOT NULL \
+                 UNION ALL SELECT url, NULL FROM reading_list",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let icon: Option<String> = row.get(1)?;
+                show(&row.get::<_, String>(0)?, icon.as_deref());
+            }
+            Ok(())
+        })
+    }
+
     pub fn replace_bookmarks(
         &self,
         space_id: Option<String>,
@@ -397,7 +415,7 @@ impl Store {
                     rows::open_tabs(conn)?,
                     rows::archived_count(conn)?,
                     rows::received_receipts(conn)?,
-                    settings::Settings::load(conn)?,
+                    settings::load(conn)?,
                 ))
             })?;
             let revision = {
@@ -411,11 +429,13 @@ impl Store {
                 let mut fresh = TabsData::launch(open, archived);
                 fresh.received_keys.extend(received);
                 fresh.privates = privates;
-                fresh.set_spaces(spaces);
                 if selected_private.is_some() {
                     fresh.selected_id = selected_private;
                 }
+                let mut delta = Delta::default();
+                fresh.set_spaces(spaces, now, &mut delta);
                 *data = fresh;
+                self.persist(&delta)?;
                 self.revision
                     .fetch_add(1, Ordering::AcqRel)
                     .saturating_add(1)

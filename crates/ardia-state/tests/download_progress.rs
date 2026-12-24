@@ -549,7 +549,7 @@ fn a_row_whose_extra_repeats_a_field_writes_that_field_once() {
     assert!(!written.contains("raw error"));
     assert!(written.contains("https://extra.example/kept"), "{written}");
     let old_writer = serde_json::to_string(&ardia_state::persistence::versioned(
-        json!({ "downloads": list.saved() }),
+        json!({ "downloads": list.saved(), "engineListed": list.engine_listed() }),
         "version",
         documents::DOWNLOADS_VERSION,
     ))
@@ -586,7 +586,12 @@ type Edit = Box<dyn Fn(&mut Download)>;
 #[test]
 fn only_a_progress_tick_skips_saving_download_history() {
     use ardia_state::downloads::{DownloadFailureReason, DownloadState};
-    let state = live_state();
+    let mut opened = live_state();
+    std::sync::Arc::make_mut(&mut opened.downloads).upsert(Download {
+        tab: Some(5),
+        ..live(MB, MB)
+    });
+    let state = opened;
     let shown = || Download::clone(state.downloads.get("live").unwrap());
     let mut progress = shown();
     progress.received += MB;
@@ -623,6 +628,7 @@ fn only_a_progress_tick_skips_saving_download_history() {
             Box::new(|d| d.off_the_record = Some(false)),
         ),
         ("staging", Box::new(|d| d.staging = Some("stage".into()))),
+        ("tab", Box::new(|d| d.tab = Some(7))),
         (
             "extra",
             Box::new(|d| {
@@ -1128,7 +1134,7 @@ mod differential {
                 list.upsert(row);
             }
             let expected = serde_json::to_vec(&ardia_state::persistence::versioned(
-                json!({ "downloads": list.saved() }),
+                json!({ "downloads": list.saved(), "engineListed": list.engine_listed() }),
                 "version",
                 documents::DOWNLOADS_VERSION,
             ))

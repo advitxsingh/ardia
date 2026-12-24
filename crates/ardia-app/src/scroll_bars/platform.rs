@@ -1,9 +1,9 @@
 use std::sync::atomic::Ordering;
 
-use super::THIN;
+use crate::scroll_bars::THIN;
 
-pub(super) fn can_apply() -> bool {
-    true
+pub(crate) fn can_apply() -> bool {
+    false
 }
 
 pub fn set(on: bool) -> bool {

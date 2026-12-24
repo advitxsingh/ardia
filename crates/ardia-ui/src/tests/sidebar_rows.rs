@@ -785,6 +785,28 @@ fn dock_cell_drag_reorders_and_ticks_haptics(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_row_unread_count_sits_as_far_from_the_end_as_from_the_top(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    let _clock = SteppedClock::start();
+    let tab = b.new_tab(cx, "https://mail.example/");
+    b.set(cx, &[("showUnreadCounts", json!(true))]);
+    b.update_page(
+        cx,
+        &tab,
+        PageUpdate {
+            unread_count: Some(1),
+            engine_tab_id: Some(Some("engine-1".into())),
+            ..Default::default()
+        },
+    );
+    b.redraw(cx);
+    super::tab_speaker::step(&b, cx, crate::sidebar::tab_badge_motion::BADGE_MS);
+    let row = b.box_of(cx, "tab-row", &tab);
+    let badge = b.visual(cx).debug_bounds("row-unread").expect("badge");
+    assert_eq!(row.right() - badge.right(), badge.top() - row.top());
+}
+
+#[gpui::test]
 fn strip_tiles_and_corner_radius_follow_settings(cx: &mut TestAppContext) {
     let b = H::open(cx);
     let tile = b.new_tab(cx, "https://mail.example/");
@@ -826,8 +848,16 @@ fn strip_tiles_and_corner_radius_follow_settings(cx: &mut TestAppContext) {
     b.set1(cx, "tabCornerRadius", 4);
     assert_eq!(strip_layout::tab_radius(), 4.0);
     assert_eq!(strip_layout::pinned_face_radius(), 2.0);
-    for side in [strip_layout::CLOSE_BOX, strip_layout::SPEAKER_BOX] {
-        assert_eq!(strip_layout::strip_control_radius(side), 0.0);
+    for (outer, close, speaker) in [(4, 2.0, 2.0), (0, 0.0, 0.0), (20, 10.0, 8.0)] {
+        b.set1(cx, "tabCornerRadius", outer);
+        assert_eq!(
+            strip_layout::strip_control_radius(strip_layout::CLOSE_BOX),
+            close
+        );
+        assert_eq!(
+            strip_layout::strip_control_radius(strip_layout::SPEAKER_BOX),
+            speaker
+        );
     }
     b.set1(cx, "tabCornerRadius", Value::Null);
     assert_eq!(strip_layout::tab_radius(), 10.0);
@@ -839,6 +869,52 @@ fn the_strip_hover_card_shows_the_host_unless_the_full_url_is_chosen() {
     let host = hover_card::card_address(url, false);
     assert!(!host.contains("/a/b") && host.contains("other.test"));
     assert!(hover_card::card_address(url, true).contains("/a/b"));
+}
+
+#[gpui::test]
+fn the_strip_hover_card_cuts_its_hole_in_the_native_page_below_the_strip(cx: &mut TestAppContext) {
+    let b = H(Browser::open_with(cx, |host| host.enable_page_slots()));
+    let first = b.active();
+    let other = b.new_tab(cx, "https://other.test/");
+    b.activate(cx, &first);
+    b.keys(cx, "shift-cmd-s");
+    let chip = b.box_of(cx, "strip-tab", &other);
+    let mut v = b.visual(cx);
+    hover_wait(&mut v, chip.center(), 1., 1500);
+    let card = v.debug_bounds("strip-hover-card").expect("card");
+    let scale = v.update(|window, _| window.scale_factor()) as f64;
+    drop(v);
+    let (_, page) = b
+        .host
+        .measured_page_slots()
+        .into_iter()
+        .find(|(tab, _)| *tab == first)
+        .expect("the active page has a native slot");
+    let device = |value: Pixels| f64::from(value) * scale;
+    let (card_left, card_right) = (device(card.left()), device(card.right()));
+    let card_bottom = device(card.bottom());
+    assert!(
+        device(card.top()) < page.y + 1.0 && card_bottom > page.y + 10.0,
+        "the card reaches down over the page: {card:?} {page:?}"
+    );
+    let holes = b.host.measured_page_holes_for(&first);
+    let cut = |x: f64, y: f64| {
+        holes.iter().any(|hole| {
+            let f = hole.frame;
+            x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height
+        })
+    };
+    let middle = (card_left + card_right) / 2.0;
+    for y in [
+        page.y + 1.0,
+        (page.y + card_bottom) / 2.0,
+        card_bottom - 4.0,
+    ] {
+        assert!(
+            cut(middle, y),
+            "the page under the strip card at y {y} is cut away so the card shows over it: {holes:?}"
+        );
+    }
 }
 
 #[gpui::test]

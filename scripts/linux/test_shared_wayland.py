@@ -13,10 +13,12 @@ from unittest import mock
 sys.dont_write_bytecode = True
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / 'lib'))
 import elf_fixture
 import package
 import publish_engine
 import runtime_files
+import scratch_git  # noqa: F401
 
 WAYLAND = runtime_files.SHARED_WAYLAND
 ABI = runtime_files.SHARED_WAYLAND_ABI
@@ -199,6 +201,41 @@ class SharedWaylandContractTests(unittest.TestCase):
                 mock.patch.object(publish_engine, 'require_binutils'):
             with self.assertRaisesRegex(ValueError, 'which is missing'):
                 publish_engine.publish(out, self.root, self.root / 'dest2', 'owner/name', False, 'x64')
+
+    def test_publishing_overlaps_symbols_archive_with_strip(self):
+        import threading
+
+        out = engine(self.root / 'out-overlap', chrome(), shared_wayland())
+        (out / 'args.gn').write_text('is_debug = false\ntarget_cpu = "x64"\n')
+        symbols_started = threading.Event()
+        strip_entered = threading.Event()
+        overlapped = []
+
+        def stage(out_dir, source, stage_dir, cpu):
+            publish_engine.stage_from_out(out_dir, source, stage_dir, cpu)
+            return {'chromium_version': '1.2.3.4', 'args_gn_sha256': '0' * 64, 'built_at': '2026-01-01T00:00:00Z'}
+
+        def fake_write_archive(stage_dir, destination, root):
+            if 'symbols' in destination.name:
+                symbols_started.set()
+                strip_entered.wait(timeout=5)
+            destination.write_bytes(b'xz')
+
+        def fake_strip(engine_dir, tools):
+            overlapped.append(symbols_started.wait(timeout=5))
+            strip_entered.set()
+
+        with mock.patch.object(publish_engine, 'engine_identity', return_value=('a' * 40, None)), \
+                mock.patch.object(publish_engine, 'require_binutils'), \
+                mock.patch.object(publish_engine, 'chromium_version', return_value='1.2.3.4'), \
+                mock.patch.object(publish_engine, 'stage_locked', side_effect=stage), \
+                mock.patch.object(publish_engine, 'keep_symbols'), \
+                mock.patch.object(publish_engine, 'build_id', return_value='deadbeef'), \
+                mock.patch.object(publish_engine, 'write_archive', side_effect=fake_write_archive), \
+                mock.patch.object(publish_engine, 'strip', side_effect=fake_strip), \
+                mock.patch('sys.stdout', new_callable=lambda: __import__('io').StringIO()):
+            publish_engine.publish(out, self.root, self.root / 'dest-overlap', 'owner/name', False, 'x64')
+        self.assertEqual(overlapped, [True])
 
     def test_nearest_engine_is_not_rehashed_when_checking_for_an_exact_match(self):
         key = 'a' * 40

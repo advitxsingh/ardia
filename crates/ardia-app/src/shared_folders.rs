@@ -21,8 +21,7 @@ mod groups;
 #[cfg_attr(unix, path = "shared_folders/unix.rs")]
 #[cfg_attr(windows, path = "shared_folders/windows.rs")]
 mod platform;
-#[cfg_attr(target_os = "macos", path = "shared_folders/macos.rs")]
-mod sharing;
+use crate::platform::folder_sharing as sharing;
 mod storage;
 
 pub use actions::*;
@@ -220,10 +219,17 @@ fn level(
                 }
                 continue;
             }
-            if !name.ends_with(PLACEHOLDER) || kind != Kind::File {
+            let Some(real) = (kind == Kind::File)
+                .then(|| {
+                    name.strip_prefix('.')
+                        .and_then(|rest| rest.strip_suffix(PLACEHOLDER))
+                })
+                .flatten()
+                .filter(|real| !real.is_empty())
+                .map(str::to_owned)
+            else {
                 continue;
-            }
-            let real = name[1..name.len() - PLACEHOLDER.len()].to_owned();
+            };
             ubiquity.start_download(&dir.path.join(&real));
             if real == sf::MANIFEST {
                 manifest_pending = true;

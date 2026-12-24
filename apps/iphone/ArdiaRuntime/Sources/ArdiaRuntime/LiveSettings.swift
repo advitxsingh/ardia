@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import ArdiaSettings
 import ArdiaShell
 import Foundation
@@ -67,7 +68,8 @@ public final class LiveSettings: SettingsServices {
   }
 
   public func start() async {
-    guard await runtime.openedClient() != nil else { return }
+    guard let client = await runtime.openedClient() else { return }
+    SettingsBridge.carryTalkToMe(client.settings, defaults: .standard)
     reload()
     await customLists.load()
     hooks.refreshBlocking()
@@ -109,6 +111,7 @@ public final class LiveSettings: SettingsServices {
     case .searchEngine, .searchSuggestions: runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: hooks.refreshBlocking()
     case .nightShade: hooks.nightShadeChanged()
+    case .talkToMe, .talkToMeVoice, .talkToMeSpeed: SettingsBridge.updateOldTalkToMe(key, to: self.value(key), defaults: .standard)
     case .pageSummaries: UserDefaults.standard.set(bool(.pageSummaries), forKey: SettingsKey.pageSummaries.rawValue)
     default: break
     }
@@ -182,7 +185,8 @@ public final class LiveSettings: SettingsServices {
   public var passwords: PasswordsState {
     PasswordsState(
       supported: true, enabled: vault.enabled, count: vault.count, offerToSave: vault.offerToSave, neverSaved: hooks.neverSavedCount(),
-      needsPasscode: vault.needsPasscode, lockUnavailable: false, saveFailed: vault.saveFailed, leftOnPhone: false)
+      needsPasscode: vault.needsPasscode || vault.keyProblem == .passcodeRequired, lockUnavailable: vault.keyProblem == .unavailable,
+      saveFailed: vault.saveFailed, leftOnPhone: false, needsPairing: vault.keyProblem == .keyLost)
   }
 
   private var selectedLists: [String] {
@@ -213,9 +217,22 @@ public final class LiveSettings: SettingsServices {
     return .ready
   }
 
+  func prepareRuleInputs() async -> [CoreFilterList] {
+    guard await runtime.openedClient() != nil else { return [] }
+    if keys.isEmpty { reload() }
+    await customLists.load()
+    return ruleInputs
+  }
+
   var ruleInputs: [CoreFilterList] {
     let selected = Set(selectedLists)
-    var inputs = bundledLists.filter(selected.contains).map { CoreFilterList(id: $0, source: .bundled) }
+    var inputs = BuiltInBlockRules.inputs(
+      bundled: bundledLists,
+      selected: selected,
+      adsEnabled: bool(.blockingAds),
+      trackersEnabled: bool(.blockingTrackers),
+      cookieBannersEnabled: bool(.blockingCookieBanners)
+    )
     for entry in customLists.entries where selected.contains(entry.id) {
       if let text = customLists.ruleTexts[entry.id] { inputs.append(CoreFilterList(id: entry.id, source: .filters(text: text))) }
     }
@@ -427,6 +444,7 @@ public final class LiveSettings: SettingsServices {
     if !types.isEmpty {
       await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: since ?? .distantPast)
     }
+    if choice.cache { ok = await FaviconLoader.shared.forget() && ok }
     return ok
   }
 }

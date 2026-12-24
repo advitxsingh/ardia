@@ -85,7 +85,7 @@ object AppUpdates {
     fun installedVersionOf(context: Context): AndroidRelease? {
         val id = context.resources.getIdentifier(RELEASE_VERSION_RESOURCE, "string", context.packageName)
         val releaseVersion = if (id == 0) null else runCatching { context.getString(id) }.getOrNull()
-        return ReleaseCheck.installedReleaseVersion(releaseVersion, BuildConfig.DEBUG)
+        return ReleaseCheck.installedReleaseVersion(releaseVersion, BuildConfig.DEBUG, BuildConfig.ARDIA_SELF_UPDATE_ENABLED)
     }
 
     fun start(app: Context, owner: CoroutineScope, open: () -> Unit) {
@@ -105,9 +105,9 @@ object AppUpdates {
         }
     }
 
-    fun noteLaunchIntent(activity: Activity, intent: Intent?) {
-        if (installedVersionOf(activity) == null) return
-        AppUpdateHandoff.noteInstallRequest(activity.applicationContext, intent)
+    fun noteLaunchIntent(activity: Activity, intent: Intent?): Boolean {
+        if (installedVersionOf(activity) == null) return false
+        return AppUpdateHandoff.noteInstallRequest(activity.applicationContext, intent)
     }
 
     fun cameToFront(activity: Activity) {

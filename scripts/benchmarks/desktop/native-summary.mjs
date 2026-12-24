@@ -1,6 +1,7 @@
 import { checkedClose } from "./vitals/invariants.mjs";
 import { frameRows } from "./frames-phase.mjs";
 import { median } from "./median.mjs";
+import { coldProfileRows } from "./cold-profiles.mjs";
 import { PREMAIN_ROW_NAMES } from "./premain.mjs";
 
 
@@ -15,6 +16,8 @@ export const QUICK_ROW_NAMES = {
   tabSwitch: "quick: tab switch → shown (median per run)",
   idleWakeups: "quick: idle wakeups/s, 1 tab (browser process)",
   swipeTurnP99: "quick: profile swipe → main-thread turn p99",
+  swipeUnopened: "quick: first swipe to an unopened profile → its page shown",
+  swipeOpened: "quick: swipe to an opened profile → its page shown (median per run)",
   newWindow: "quick: new window → on screen (median per run)",
 };
 
@@ -47,6 +50,7 @@ export function summary(res) {
     add("back to a profile → its page shown", P.map((r) => r.back), "ms");
     add("back to a profile: runs where it had to load again", [P.filter((r) => r.reloaded).length], "");
   }
+  coldProfileRows(res.coldprofiles, add);
   const S = res.session;
   const closed = (r) => checkedClose(r)?.valid === false ? null : r.memory.closed;
   const invalid = S.filter((r) => r.memory.closed && !closed(r));
@@ -105,6 +109,8 @@ export function summary(res) {
     add(QUICK_ROW_NAMES.tabSwitch, Q.map((r) => median(r.tabSwitch)), "ms");
     add(QUICK_ROW_NAMES.idleWakeups, Q.map((r) => r.idle.tabs1?.kinds?.browser?.wakeups), "/s", 1);
     add(QUICK_ROW_NAMES.swipeTurnP99, Q.map((r) => r.swipe?.p99), "ms", 1);
+    add(QUICK_ROW_NAMES.swipeUnopened, Q.map((r) => r.swipe?.unopened), "ms");
+    add(QUICK_ROW_NAMES.swipeOpened, Q.map((r) => median(r.swipe?.opened ?? [])), "ms");
     add("quick: profile swipe → p99 over all measured turns", Q.map((r) => r.swipe?.turnP99), "ms", 1);
     add("quick: display refresh rate", Q.map((r) => r.swipe?.displayHz), "Hz");
     add("quick: profile swipe → slowest main-thread turn", Q.map((r) => r.swipe?.max), "ms", 1);

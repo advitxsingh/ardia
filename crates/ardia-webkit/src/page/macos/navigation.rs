@@ -168,9 +168,19 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
-    if delegate.ivars().tab.borrow().is_none()
-        && let Some(url) = main_frame_url(action)
-        && !url.to_ascii_lowercase().starts_with("about:")
+    if refuse_stopped_load(delegate, action) {
+        if let Some(url) = main_frame_url(action) {
+            sent_by_browser(delegate, &url);
+        }
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        if still_loading(web) {
+            stop_load(delegate, web);
+        }
+        return;
+    }
+    let bound = delegate.ivars().tab.borrow().is_some();
+    if let Some(url) = main_frame_url(action)
+        && parks_until_adopted(&url, bound)
     {
         delegate
             .ivars()
@@ -198,7 +208,6 @@ pub(super) fn decide_navigation(
             tab,
             generation: delegate.ivars().generation.get(),
         });
-    let gated = crate::site_gate::gated_host(&url).is_some();
     let current = unsafe { web.backForwardList().currentItem() }
         .and_then(|item| unsafe { item.URL() }.absoluteString())
         .map(|s| s.to_string());
@@ -208,25 +217,88 @@ pub(super) fn decide_navigation(
         block.call((policy, NonNull::from(&*kept)))
     });
     let profile = delegate.ivars().profile.borrow().clone();
-    let gate_url = url.clone();
-    let gate_profile = profile.clone();
     if crate::site_gate::gate_origin(&profile, &url, current.as_deref()).is_some() {
         delegate.ivars().site_data_navigation.take();
     }
-    let decided: Box<dyn FnOnce()> = Box::new(move || {
-        let proceed: crate::site_gate::Proceed = Box::new(move || {
-            answer.give(WKNavigationActionPolicy::Allow);
+    let allow_now = !waits_for_rules(&url) || sent_by_browser(delegate, &url);
+    let settle = settle_page_decision(
+        PageDecision {
+            web: Weak::from_retained(&web.retain()),
+            preferences: preferences.retain(),
+            profile,
+            url,
+            current,
+            owner,
+        },
+        answer,
+    );
+    if allow_now {
+        settle(FirstLoadOutcome::Loaded);
+    } else {
+        queue_page_decision(delegate, settle);
+    }
+}
+
+struct PageDecision {
+    web: Weak<WKWebView>,
+    preferences: Retained<WKWebpagePreferences>,
+    profile: String,
+    url: String,
+    current: Option<String>,
+    owner: Option<crate::site_gate::Owner>,
+}
+
+fn settle_page_decision(
+    decision: PageDecision,
+    answer: crate::answer::Answer<WKNavigationActionPolicy>,
+) -> PageHold {
+    Box::new(move |outcome| {
+        note_page_decision(outcome);
+        let web = decision.web.load();
+        let (FirstLoadOutcome::Loaded, Some(web)) = (outcome, web) else {
+            return answer.give(WKNavigationActionPolicy::Cancel);
+        };
+        let PageDecision {
+            preferences,
+            profile,
+            url,
+            current,
+            owner,
+            ..
+        } = decision;
+        let gated = crate::site_gate::gated_host(&url).is_some();
+        let gate_url = url.clone();
+        let gate_profile = profile.clone();
+        let decided: Box<dyn FnOnce()> = Box::new(move || {
+            let proceed: crate::site_gate::Proceed = Box::new(move || {
+                answer.give(WKNavigationActionPolicy::Allow);
+            });
+            if !gated {
+                return proceed();
+            }
+            if let Err(proceed) =
+                crate::site_gate::hold(&gate_profile, &gate_url, current.as_deref(), owner, proceed)
+            {
+                proceed();
+            }
         });
-        if !gated {
-            return proceed();
+        crate::site_settings::apply(&web, &preferences, &profile, &url, decided);
+    })
+}
+
+fn note_page_decision(outcome: FirstLoadOutcome) {
+    match outcome {
+        FirstLoadOutcome::Closed => {
+            ardia_telemetry::counts::count("webkit_page_navigations_dropped_after_close");
         }
-        if let Err(proceed) =
-            crate::site_gate::hold(&gate_profile, &gate_url, current.as_deref(), owner, proceed)
-        {
-            proceed();
+        FirstLoadOutcome::Superseded => {
+            ardia_telemetry::counts::count("webkit_page_navigations_superseded_while_waiting");
         }
-    });
-    crate::site_settings::apply(web, preferences, &profile, &url, decided);
+        FirstLoadOutcome::Restored
+        | FirstLoadOutcome::RestoreFellBack
+        | FirstLoadOutcome::HistoryCleared
+        | FirstLoadOutcome::Loaded => {}
+    }
 }
 
 const PERMISSION_GRANT: isize = 1;
@@ -328,14 +400,43 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
-pub fn current_url(web: &WKWebView) -> String {
-    unsafe {
-        web.URL()
-            .or_else(|| web.backForwardList().currentItem().map(|item| item.URL()))
-            .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default()
+fn load_dropped(web: &WKWebView) -> bool {
+    unsafe { web.navigationDelegate() }
+        .and_then(|delegate| delegate.downcast::<PageDelegate>().ok())
+        .is_some_and(|delegate| delegate.ivars().stopped_load.get().dropped())
+}
+
+pub fn still_loading(web: &WKWebView) -> bool {
+    !load_dropped(web) && unsafe { web.isLoading() }
+}
+
+fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    unsafe { web.backForwardList().currentItem().map(|item| item.URL()) }
+}
+
+fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if !load_dropped(web) {
+        return listed_address(web);
     }
+    if !responds(web, sel!(_committedURL)) {
+        return None;
+    }
+    unsafe { msg_send![web, _committedURL] }
+}
+
+pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if load_dropped(web) {
+        return committed_address(web).or_else(|| listed_address(web));
+    }
+    unsafe { web.URL() }
+}
+
+pub fn current_url(web: &WKWebView) -> String {
+    shown_address(web)
+        .or_else(|| listed_address(web))
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 fn theme_hex(web: &WKWebView) -> Option<String> {
@@ -353,13 +454,10 @@ fn theme_hex(web: &WKWebView) -> Option<String> {
 }
 
 pub(super) fn committed_url(web: &WKWebView) -> String {
-    unsafe {
-        web.backForwardList()
-            .currentItem()
-            .and_then(|item| item.URL().absoluteString())
-            .map(|url| url.to_string())
-            .unwrap_or_default()
-    }
+    committed_address(web)
+        .and_then(|url| url.absoluteString())
+        .map(|url| url.to_string())
+        .unwrap_or_default()
 }
 
 pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
@@ -370,7 +468,7 @@ pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
             title: web.title().map(|t| t.to_string()).unwrap_or_default(),
             can_go_back: web.canGoBack(),
             can_go_forward: web.canGoForward(),
-            loading: web.isLoading(),
+            loading: still_loading(web),
             theme_color: theme_hex(web),
         }
     }

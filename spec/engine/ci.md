@@ -8,10 +8,10 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 |---|---|---|
 | Linux x64 | `blacksmith-32vcpu-ubuntu-2404` | Blacksmith sticky disk `engine-tree-linux-x64-<generation>` at `/home/runner/cb` |
 | Windows x64 (cross-built) | `blacksmith-32vcpu-ubuntu-2404` | sticky disk `engine-tree-win-x64-<generation>` |
-| macOS arm64 | `blacksmith-12vcpu-macos-27` | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
-| Windows arm64 | `blacksmith-12vcpu-macos-27` (an arm64 host builds V8's arm64 snapshot natively) | Actions artifacts `engine-win-arm64-<generation>-<xcode build>-<sdk>-*` |
+| macOS arm64 | `blacksmith-12vcpu-macos-27` (`pr-mac`, seed), `blacksmith-6vcpu-macos-27` (`main-mac`) | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
+| Windows arm64 | `blacksmith-6vcpu-macos-27` (`main-mac`, `blacksmith-12vcpu-macos-27` for seed; an arm64 host builds V8's arm64 snapshot natively) | Actions artifacts `engine-win-arm64-<generation>-<xcode build>-<sdk>-*` |
 | Linux arm64 (cross-built, main only) | `blacksmith-32vcpu-ubuntu-2404` (Chromium's Debian arm64 sysroot, which `.gclient`'s `target_cpu` fetches; V8's `clang_x64_v8_arm64` snapshot toolchain) | sticky disk `engine-tree-linux-arm64-<generation>` |
-| macOS x64 (cross-built, main only) | `blacksmith-12vcpu-macos-27` (V8's `clang_arm64_v8_x64` snapshot toolchain) | Actions artifacts `engine-mac-x64-<generation>-<xcode build>-<sdk>-*` |
+| macOS x64 (cross-built, main only) | `blacksmith-6vcpu-macos-27` (`main-mac`, `blacksmith-12vcpu-macos-27` for seed; V8's `clang_arm64_v8_x64` snapshot toolchain) | Actions artifacts `engine-mac-x64-<generation>-<xcode build>-<sdk>-*` |
 
 Pull requests build only Linux x64, Windows x64 and macOS arm64 (`plan.py`'s `PR_PLATFORMS`); Windows arm64, Linux
 arm64 and macOS x64 build and publish on main.
@@ -134,10 +134,12 @@ release isn't its table row. The full design, including the weekly clean-rebuild
 gh auth login                                        # once; accept the invitation to ardia-browser/engines
 scripts/engine/fetch-ci-engine.sh --pr 1234          # this machine's platform, into ~/.cache/ardia/ci-engines
 scripts/engine/fetch-ci-engine.sh --pr 1234 --install   # macOS, with the PR checked out: the next app build uses it
+scripts/engine/fetch-ci-engine.sh --run 50472769997  # a branch dispatch's engine-dev-<platform> artifact (3 days)
 ```
 
 No token goes anywhere but GitHub. `--install` calls `packages/ardiacore/scripts/fetch-engine.sh --adopt`, which
-records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this checkout's macOS engine key.
+records the engine as `match=exact` with `version=ci-pr-<n>-<run>` (`ci-run-<run>-<attempt>` for `--run`) under this
+checkout's macOS engine key.
 
 ## Maintainers
 

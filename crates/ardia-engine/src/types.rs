@@ -7,10 +7,10 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(any(target_os = "macos", test))]
-mod retained;
+mod container_id;
+mod tab_offer;
+pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
+pub use tab_offer::TabOffer;
 
 macro_rules! engine_id {
     ($name:ident, $prefix:literal) => {
@@ -111,10 +111,14 @@ pub struct NativeView {
 
 impl NativeView {
     pub fn borrowed(handle: NativeViewHandle) -> Self {
-        Self {
-            handle,
-            ownership: None,
-        }
+        unsafe { Self::from_parts(handle, None) }
+    }
+
+    pub(crate) unsafe fn from_parts(
+        handle: NativeViewHandle,
+        ownership: Option<ObjectOwnership>,
+    ) -> Self {
+        Self { handle, ownership }
     }
 
     pub fn handle(&self) -> NativeViewHandle {
@@ -166,10 +170,14 @@ pub struct NativeWindow {
 
 impl NativeWindow {
     pub fn borrowed(handle: NativeWindowHandle) -> Self {
-        Self {
-            handle,
-            ownership: None,
-        }
+        unsafe { Self::from_parts(handle, None) }
+    }
+
+    pub(crate) unsafe fn from_parts(
+        handle: NativeWindowHandle,
+        ownership: Option<ObjectOwnership>,
+    ) -> Self {
+        Self { handle, ownership }
     }
 
     pub fn handle(&self) -> NativeWindowHandle {
@@ -598,6 +606,7 @@ pub struct TabInfo {
     pub preferred_size: Size,
     pub media_capture_source_id: Option<String>,
     pub has_dev_tools: bool,
+    pub fullscreen: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -610,21 +619,13 @@ pub struct OpenTab {
     pub container: Option<String>,
 }
 
-pub const MAX_CONTAINER_ID_BYTES: usize = 128;
-
-pub fn valid_container_id(container: &str) -> bool {
-    !container.is_empty()
-        && container.len() <= MAX_CONTAINER_ID_BYTES
-        && !container.chars().any(char::is_control)
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NavigationEntry {
     pub url: String,
     pub title: String,
-    #[serde(deserialize_with = "lenient_bool")]
-    pub committed: bool,
+    #[serde(rename = "committed", deserialize_with = "lenient_bool")]
+    pub last_committed: bool,
     #[serde(deserialize_with = "lenient_bool")]
     pub current: bool,
 }
@@ -871,21 +872,6 @@ pub struct PipState {
     pub extra: Map<String, Value>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TabOffer {
-    pub id: String,
-    pub url: String,
-    pub foreground: bool,
-    pub profile: String,
-    pub profile_id: Option<EngineProfileId>,
-    pub opener: Option<EngineTabId>,
-    pub window: Option<EngineWindowId>,
-    pub wants_window: bool,
-    pub popup: Option<Rect>,
-    pub from_click: bool,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct DevToolsLayout {
@@ -962,6 +948,7 @@ pub struct DownloadItem {
     pub off_the_record: bool,
     pub start_time: f64,
     pub sha256: Option<String>,
+    pub tab: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

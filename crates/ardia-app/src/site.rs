@@ -128,6 +128,93 @@ pub fn external_app_ask(request: &Value) -> Option<ExternalAppAsk> {
     })
 }
 
+pub const EXTERNAL_APP_ICON_POINTS: f32 = 32.0;
+
+pub(crate) struct SitePageSources {
+    entries: Vec<PromptEntry>,
+    popups: Vec<ardia_engine::BlockedPopup>,
+    device: Option<DeviceAsk>,
+    engine_offer: Option<crate::webkit::tabs::EngineOffer>,
+}
+
+impl SitePageSources {
+    pub(crate) fn read(bridge: &crate::coordinator::Bridge, tab: &TabId) -> SitePageSources {
+        let device = bridge.tabs.by_left(tab).and_then(|page| {
+            bridge.prompts.held().rev().find_map(|event| match event {
+                EngineEvent::DeviceChooser {
+                    tab: Some(owner),
+                    chooser,
+                } if owner == page && chooser.open => Some(device_ask(chooser)),
+                _ => None,
+            })
+        });
+        SitePageSources {
+            entries: bridge.prompts.entries(tab).to_vec(),
+            popups: bridge.prompts.blocked_popups(tab),
+            device,
+            engine_offer: bridge.webkit.offers.get(tab).cloned(),
+        }
+    }
+
+    pub(crate) fn page(
+        self,
+        mut app_icon: impl FnMut(&str) -> Option<Arc<gpui::Image>>,
+    ) -> SitePage {
+        let mut page = SitePage::default();
+        for entry in self.entries {
+            match entry {
+                PromptEntry::Permission {
+                    request_id,
+                    origin,
+                    permissions,
+                    ..
+                } if page.permission.is_none() => {
+                    page.permission = Some(PermissionAsk {
+                        id: request_id,
+                        origin,
+                        permissions,
+                    })
+                }
+                PromptEntry::ExternalApp { request, .. } => {
+                    page.external_app = external_app_ask_with_icon(&request, |path| app_icon(path))
+                }
+                PromptEntry::Password { prompt, .. } => page.password = Some(password_ask(&prompt)),
+                PromptEntry::Autofill { prompt, .. } => page.autofill = Some(autofill_ask(&prompt)),
+                PromptEntry::Permission { .. } => {}
+            }
+        }
+        page.device = self.device;
+        page.engine_offer = self
+            .engine_offer
+            .map(|offer| ardia_ui::site::model::EngineOfferAsk {
+                site: offer.site,
+                host: offer.host,
+                can_remember: offer.can_remember,
+            });
+        page.popups = self
+            .popups
+            .into_iter()
+            .map(|popup| BlockedPopupItem {
+                id: popup.id,
+                url: popup.url,
+                origin: popup.origin,
+            })
+            .collect();
+        page
+    }
+}
+
+fn external_app_ask_with_icon(
+    request: &Value,
+    app_icon: impl FnOnce(&str) -> Option<Arc<gpui::Image>>,
+) -> Option<ExternalAppAsk> {
+    let mut ask = external_app_ask(request)?;
+    if ask.icon.is_none() {
+        ask.icon = optional_text(request, "appPath").and_then(|path| app_icon(&path));
+    }
+    Some(ask)
+}
+
 pub fn autofill_ask(prompt: &ardia_engine::AutofillPrompt) -> AutofillAsk {
     let line = |value: &Value| match value {
         Value::String(text) => Some(text.clone()),
@@ -273,63 +360,20 @@ pub fn parse_selection(json: &str) -> Option<PageSelection> {
 
 impl AppCoordinator {
     pub(crate) fn site_page_for(&self, tab: &TabId) -> Option<SitePage> {
-        let (entries, popups, device) = {
-            let bridge = self.bridge.lock();
-            let device = bridge.tabs.by_left(tab).and_then(|page| {
-                bridge.prompts.held().rev().find_map(|event| match event {
-                    EngineEvent::DeviceChooser {
-                        tab: Some(owner),
-                        chooser,
-                    } if owner == page && chooser.open => Some(device_ask(chooser)),
-                    _ => None,
-                })
-            });
-            (
-                bridge.prompts.entries(tab).to_vec(),
-                bridge.prompts.blocked_popups(tab),
-                device,
-            )
-        };
-        let mut page = SitePage::default();
-        for entry in entries {
-            match entry {
-                PromptEntry::Permission {
-                    request_id,
-                    origin,
-                    permissions,
-                    ..
-                } if page.permission.is_none() => {
-                    page.permission = Some(PermissionAsk {
-                        id: request_id,
-                        origin,
-                        permissions,
-                    })
-                }
-                PromptEntry::ExternalApp { request, .. } => {
-                    page.external_app = external_app_ask(&request)
-                }
-                PromptEntry::Password { prompt, .. } => page.password = Some(password_ask(&prompt)),
-                PromptEntry::Autofill { prompt, .. } => page.autofill = Some(autofill_ask(&prompt)),
-                PromptEntry::Permission { .. } => {}
-            }
-        }
-        page.device = device;
-        page.engine_offer =
-            self.engine_offer_of(tab)
-                .map(|offer| ardia_ui::site::model::EngineOfferAsk {
-                    site: offer.site,
-                    host: offer.host,
-                    can_remember: offer.can_remember,
-                });
-        page.popups = popups
-            .into_iter()
-            .map(|popup| BlockedPopupItem {
-                id: popup.id,
-                url: popup.url,
-                origin: popup.origin,
-            })
-            .collect();
-        Some(page)
+        self.site_page_drawn_by(tab, crate::native_ui::file_icon_png)
+    }
+
+    pub(crate) fn site_page_drawn_by(
+        &self,
+        tab: &TabId,
+        draw_app_icon: crate::library_actions::DrawFileIcon,
+    ) -> Option<SitePage> {
+        let sources = SitePageSources::read(&self.bridge.lock(), tab);
+        Some(
+            sources.page(|path| {
+                self.file_icon_drawn_by(path, EXTERNAL_APP_ICON_POINTS, draw_app_icon)
+            }),
+        )
     }
 
     fn panel_origin(&self, tab: &TabId) -> Option<String> {
@@ -1570,70 +1614,6 @@ mod tests {
         )));
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn webkit_external_app_answer_after_native_commit_before_queued_cleanup_neither_grants_nor_launches()
-     {
-        let world = crate::tab_lifecycle::tests::World::new(1);
-        let tab = world.hidden[0].clone();
-        let grant = (
-            "webkit-race-profile".to_owned(),
-            "https://page-a.example".to_owned(),
-            "zoommtg".to_owned(),
-        );
-        let id = "wk-external-site-commit-race";
-        crate::webkit::page::seed_external_ask_for_test(
-            id,
-            "zoommtg://zoom.us/join",
-            grant.clone(),
-            Some(tab.clone()),
-            0x5005,
-        );
-        let request = json!({
-            "id": id,
-            "app": "Zoom",
-            "title": "Open Zoom?",
-            "remember": "Always allow https://page-a.example to open Zoom",
-        });
-        assert!(world.app.bridge.lock().prompts.external_app(&tab, &request));
-        world.app.publish_prompts(&tab);
-        assert!(
-            world
-                .app
-                .site_page_for(&tab)
-                .and_then(|page| page.external_app)
-                .is_some()
-        );
-        crate::webkit::page::forget_external_asks(&tab);
-        world.app.site_answer_for(
-            tab.clone(),
-            SiteAnswer::ExternalApp {
-                id: id.into(),
-                open: true,
-                remember: true,
-            },
-        );
-        assert!(!crate::webkit::page::has_external_grant_for_test(&grant));
-        assert!(!crate::webkit::page::has_pending_external_for_test(id));
-        assert!(
-            world
-                .app
-                .site_page_for(&tab)
-                .and_then(|page| page.external_app)
-                .is_none()
-        );
-        world
-            .app
-            .drop_app_link_asks_of_left_document(Some(&tab), None);
-        assert!(
-            world
-                .app
-                .site_page_for(&tab)
-                .and_then(|page| page.external_app)
-                .is_none()
-        );
-    }
-
     #[test]
     fn site_settings_for_a_page_the_tab_left_are_kept_off_its_new_page() {
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
@@ -1766,6 +1746,53 @@ mod tests {
     }
 
     #[test]
+    fn an_external_app_prompt_takes_its_icon_from_the_app_path_only_when_none_was_sent() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let drawn = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1]));
+        let look = |path: &str| {
+            asked.borrow_mut().push(path.to_owned());
+            Some(Arc::clone(&drawn))
+        };
+        let from_path = external_app_ask_with_icon(
+            &json!({"id": "wk-external-1", "app": "Zoom", "appPath": "/Applications/zoom.us.app"}),
+            look,
+        )
+        .expect("an app");
+        assert!(
+            from_path
+                .icon
+                .is_some_and(|icon| Arc::ptr_eq(&icon, &drawn))
+        );
+        assert_eq!(
+            *asked.borrow(),
+            vec!["/Applications/zoom.us.app".to_owned()]
+        );
+        let sent = external_app_ask_with_icon(
+            &json!({"id": "x", "app": "Zoom", "appPath": "/Applications/zoom.us.app", "icon": "data:image/png;base64,iVBORw0KGgo="}),
+            |_| panic!("a sent icon is never looked up again"),
+        )
+        .expect("an app");
+        assert!(sent.icon.is_some_and(|icon| !Arc::ptr_eq(&icon, &drawn)));
+        let pathless = external_app_ask_with_icon(&json!({"id": "x", "app": "Zoom"}), |_| {
+            panic!("no app path means no lookup")
+        })
+        .expect("an app");
+        assert!(pathless.icon.is_none());
+        let failed = external_app_ask_with_icon(
+            &json!({"id": "x", "app": "Zoom", "appPath": "/Missing.app"}),
+            |_| None,
+        )
+        .expect("an app");
+        assert!(failed.icon.is_none(), "a failed lookup keeps the app glyph");
+        assert!(
+            external_app_ask_with_icon(&json!({"id": "x", "appPath": "/A.app"}), |_| {
+                panic!("an ask without an app is never drawn")
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
     fn engine_prompts_map_to_site_page_asks() {
         let chooser: DeviceChooser = serde_json::from_value(json!({
             "id": 3, "open": true, "title": "Pick a device", "canRefresh": true,
@@ -1782,6 +1809,7 @@ mod tests {
         )
         .expect("an app");
         assert_eq!(external.remember.as_deref(), Some("Always"));
+        assert!(external.icon.is_none());
         let password = password_ask(&ardia_engine::PasswordPrompt {
             state: "update".into(),
             origin: "https://a".into(),

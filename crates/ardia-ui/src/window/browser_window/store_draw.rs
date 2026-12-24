@@ -73,7 +73,7 @@ impl BrowserWindowView {
                 bar.new_tab.is_some() || bar.placement != CommandBarPlacementState::Centred
             })
             || self.ui.rename.is_some()
-            || self.menu_or_prompt_holds_keys()
+            || self.menu_or_prompt_holds_keys(cx)
             || self.overlay_state.occludes_page
             || self.report_sheet.is_some()
             || self.switch_hold.is_some()
@@ -106,12 +106,8 @@ impl BrowserWindowView {
         {
             return false;
         }
-        let mut window = (**new).clone();
-        window.chrome.command_bar = old.chrome.command_bar.clone();
-        let mut probe = next.clone();
-        probe.windows = Arc::clone(&before.windows);
-        window == **old
-            && before.same_apart_from_library(&probe)
+        new.eq_ignoring_command_bar(old)
+            && before.same_apart_from_library_and_windows(next)
             && Arc::ptr_eq(&before.history, &next.history)
             && Arc::ptr_eq(&before.downloads, &next.downloads)
             && Arc::ptr_eq(&before.typed_redirects, &next.typed_redirects)

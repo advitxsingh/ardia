@@ -1,11 +1,59 @@
 use ardia_state::WindowId;
 use ardia_ui::Confirmation;
 use futures::channel::oneshot;
+use futures::future::{Either, select};
 
 use crate::coordinator::AppCoordinator;
+use crate::path_picker::{PathRequest, Picked};
 
 impl AppCoordinator {
-    pub(super) fn prompt_attached(
+    pub(crate) fn choose_path(&self, request: PathRequest) -> oneshot::Receiver<Picked> {
+        if self.config.background || self.is_shutting_down() {
+            log::info!(
+                "a hidden or closing instance doesn't show the {} picker",
+                request.picker()
+            );
+            let (answer, reply) = oneshot::channel();
+            let _ = answer.send(Ok(None));
+            return reply;
+        }
+        let (id, reply) = self.bridge.lock().path_pickers.ask();
+        self.effect(crate::coordinator::ShellEffect::ChoosePath { id, request });
+        reply
+    }
+
+    pub(crate) fn ask_for_files_to_open(
+        &self,
+        window: Option<WindowId>,
+        private: bool,
+    ) -> Result<(), String> {
+        if self.config.background || self.is_shutting_down() {
+            return Err("a hidden or closing instance doesn't show the file picker".into());
+        }
+        self.effect(crate::coordinator::ShellEffect::ChooseFilesToOpen { window, private });
+        Ok(())
+    }
+
+    pub(crate) fn show_text_prompt(
+        &self,
+        window: &WindowId,
+        prompt: ardia_ui::TextPrompt,
+        shown_in: &mut gpui::Window,
+        cx: &mut gpui::App,
+    ) -> oneshot::Receiver<Option<String>> {
+        let (answer, reply) = oneshot::channel();
+        if self.a_person_can_see_questions() {
+            return ardia_ui::prompt_text(shown_in, cx, &prompt);
+        }
+        log::info!(
+            "a hidden instance doesn't show {:?} in {window:?}",
+            prompt.title
+        );
+        let _ = answer.send(None);
+        reply
+    }
+
+    pub(crate) fn prompt_attached(
         &self,
         window: &mut gpui::Window,
         cx: &mut gpui::App,
@@ -14,7 +62,7 @@ impl AppCoordinator {
         ardia_ui::prompt_confirmation(window, cx, &question)
     }
 
-    pub(super) fn prompt_in_window(
+    pub(crate) fn prompt_in_window(
         &self,
         window: &WindowId,
         question: Confirmation,
@@ -31,18 +79,22 @@ impl AppCoordinator {
         });
     }
 
-    pub(super) fn prompt_in_window_seen(
+    pub(crate) fn prompt_in_window_seen(
         &self,
         window: &WindowId,
         question: Confirmation,
-        answer: oneshot::Sender<Option<bool>>,
+        mut answer: oneshot::Sender<Option<bool>>,
     ) {
         let Some(shown) = self.window_prompt(window, question, "Cancel") else {
             let _ = answer.send(None);
             return;
         };
         self.spawn_under(crate::counted::token(), async move {
-            let _ = answer.send(shown.await.ok());
+            let given = match select(shown, answer.cancellation()).await {
+                Either::Left((given, _)) => given,
+                Either::Right(_) => return,
+            };
+            let _ = answer.send(given.ok());
         });
     }
 

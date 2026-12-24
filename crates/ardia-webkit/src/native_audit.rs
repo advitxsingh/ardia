@@ -111,6 +111,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"WKNavigationResponse", "response", () -> MaybeGot);
     inst!(a, c"NSObject", "performSelectorOnMainThread:withObject:waitUntilDone:", (Sel, Maybe, Bool) -> ());
     inst!(a, ?c"WKWebView", "_isPlayingAudio", () -> Bool);
+    inst!(a, ?c"WKWebView", "_committedURL", () -> MaybeGot);
     inst!(a, ?c"WKWebView", "_doAfterNextPresentationUpdate:", (Block) -> ());
     inst!(a, c"WKWebView", "viewDidHide", () -> ());
     inst!(a, c"WKWebView", "viewDidUnhide", () -> ());
@@ -123,6 +124,8 @@ fn message_sends(a: &mut Audit) {
     class!(a, c"NSObject", "respondsToSelector:", (Sel) -> Bool);
     inst!(a, c"NSObject", "respondsToSelector:", (Sel) -> Bool);
     inst!(a, ?c"WKNavigationAction", "_isUserInitiated", () -> Bool);
+    inst!(a, ?c"WKNavigationAction", "mainFrameNavigation", () -> MaybeGot);
+    inst!(a, ?c"WKNavigationAction", "_mainFrameNavigation", () -> MaybeGot);
     inst!(a, c"NSString", "stringByStandardizingPath", () -> *mut NSString);
     class!(a, c"NSBundle", "bundleWithPath:", (&NSString) -> MaybeGot);
     inst!(a, c"NSBundle", "infoDictionary", () -> MaybeGot);
@@ -246,12 +249,6 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSWorkspace", "URLForApplicationToOpenURL:", (&NSURL) -> *mut NSURL);
     class!(a, c"NSFileManager", "defaultManager", () -> Got);
     inst!(a, c"NSFileManager", "displayNameAtPath:", (&NSString) -> *mut NSString);
-    inst!(a, c"NSWorkspace", "iconForFile:", (&NSString) -> Got);
-    inst!(a, c"NSImage", "setSize:", (NSSize) -> ());
-    inst!(a, c"NSImage", "TIFFRepresentation", () -> MaybeGot);
-    class!(a, c"NSBitmapImageRep", "imageRepWithData:", (Object) -> MaybeGot);
-    class!(a, c"NSDictionary", "dictionary", () -> Got);
-    inst!(a, c"NSBitmapImageRep", "representationUsingType:properties:", (usize, Object) -> MaybeGot);
     inst!(a, c"NSData", "bytes", () -> *const c_void);
     inst!(a, c"NSData", "length", () -> usize);
     inst!(a, c"NSWorkspace", "openURL:", (Object) -> Bool);

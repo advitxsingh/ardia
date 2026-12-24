@@ -1,11 +1,14 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use ardia_mobile_store::bookmarks::{Bookmark, BookmarkKind};
 use ardia_mobile_store::downloads::{
     DownloadCursor, DownloadRecord, DownloadState, DownloadsChange,
 };
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitCursor, VisitInput, day_start};
-use ardia_mobile_store::{OpenRequest, Store, StoreEvent, TabAction, TabOrigin, TabSpaces};
+use ardia_mobile_store::{
+    AutoArchiveInterval, OpenRequest, Store, StoreEvent, TabAction, TabOrigin, TabPatch, TabSpaces,
+};
 use parking_lot::Mutex;
 
 const DAY: i64 = 86_400_000;
@@ -31,13 +34,16 @@ fn open_in(store: &Store, url: &str, space: Option<&str>, now: i64) -> String {
         .id
 }
 
-fn two_spaces(store: &Store, current: &str) {
+fn two_spaces(store: &Store, current: &str, now: i64) {
     store
-        .set_spaces(TabSpaces {
-            current: Some(current.to_owned()),
-            default_id: Some("home".to_owned()),
-            known: vec!["home".to_owned(), "work".to_owned()],
-        })
+        .set_spaces(
+            TabSpaces {
+                current: Some(current.to_owned()),
+                default_id: Some("home".to_owned()),
+                known: vec!["home".to_owned(), "work".to_owned()],
+            },
+            now,
+        )
         .unwrap();
 }
 
@@ -77,7 +83,7 @@ fn download(id: &str, started_ms: i64) -> DownloadRecord {
 fn several_tabs_move_to_a_space_in_one_revision_and_keep_their_order() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = watched_store(dir.path());
-    two_spaces(&store, "home");
+    two_spaces(&store, "home", 0);
     let a = open_in(&store, "https://a.example/", Some("home"), 1);
     let b = open_in(&store, "https://b.example/", Some("home"), 2);
     let c = open_in(&store, "https://c.example/", Some("home"), 3);
@@ -188,8 +194,15 @@ fn closed_tabs_list_newest_first_and_reopen_last_or_any() {
     assert_eq!(closed, [c.clone(), b.clone(), a.clone()]);
     assert_eq!(store.recently_closed(1).len(), 1);
 
+    assert!(store.fetch_archived(&b).unwrap());
     store
-        .apply(TabAction::RestoreArchived { id: b }, 13)
+        .apply(
+            TabAction::RestoreArchived {
+                id: b,
+                selecting: true,
+            },
+            13,
+        )
         .unwrap();
     let closed: Vec<String> = store
         .recently_closed(10)
@@ -228,7 +241,7 @@ fn close_all_is_one_undo_step() {
 fn the_archive_pages_by_space_and_the_default_space_keeps_unassigned_tabs() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = watched_store(dir.path());
-    two_spaces(&store, "home");
+    two_spaces(&store, "home", 0);
     let mut ids = Vec::new();
     for (i, (url, space)) in [
         ("https://home.example/", Some("home")),
@@ -505,4 +518,118 @@ fn legacy_removals_are_scoped_and_roll_back_with_their_receipt() {
         store.delete_history_urls(vec![page.into()], None).unwrap(),
         1
     );
+}
+
+#[test]
+fn only_rows_the_phone_still_shows_list_an_icon() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    let with_icon = |url: &str, is_private: bool| {
+        let request = OpenRequest {
+            is_private,
+            ..OpenRequest::new(url, TabOrigin::Typed)
+        };
+        let id = store
+            .apply(TabAction::Open { request }, 1)
+            .unwrap()
+            .opened
+            .unwrap()
+            .id;
+        let patch = TabPatch {
+            favicon_url: Some(format!("{url}icon.png")),
+            ..TabPatch::default()
+        };
+        let update = TabAction::Update {
+            id: id.clone(),
+            patch,
+        };
+        store.apply(update, 1).unwrap();
+        id
+    };
+    with_icon("https://open.example:8443/", false);
+    with_icon("https://private.example/", true);
+    let closed = with_icon("https://closed.example/", false);
+    store.apply(TabAction::Close { id: closed }, 2).unwrap();
+    let bookmark = Bookmark {
+        id: "kept".to_owned(),
+        parent_id: None,
+        space_id: None,
+        kind: BookmarkKind::Bookmark,
+        title: String::new(),
+        url: Some("http://bookmarked.example?from=here".to_owned()),
+        position: 0.0,
+        updated_ms: 1,
+    };
+    store.replace_bookmarks(None, vec![bookmark]).unwrap();
+    store
+        .add_to_reading_list("https://reading.example/later", "", 1)
+        .unwrap();
+    for page in ["https://visited.example/a", "https://visited.example/b"] {
+        store.record_visit(&visit(page, 1)).unwrap();
+    }
+    let gone = store
+        .record_visit(&visit("https://gone.example/secret", 1))
+        .unwrap()
+        .unwrap();
+    let shown = || {
+        let mut shown = Vec::new();
+        store
+            .for_each_shown_page(|url, icon| shown.push((url.to_owned(), icon.is_some())))
+            .unwrap();
+        shown.sort();
+        shown
+    };
+    let gone_row = ("https://gone.example/secret".to_owned(), false);
+    assert!(shown().contains(&gone_row));
+
+    store.delete_visits(vec![gone.id]).unwrap();
+    let rows = [
+        ("http://bookmarked.example?from=here", false),
+        ("https://closed.example/", true),
+        ("https://open.example:8443/", true),
+        ("https://reading.example/later", false),
+        ("https://visited.example/a", false),
+        ("https://visited.example/b", false),
+    ];
+    assert_eq!(shown(), rows.map(|(url, icon)| (url.to_owned(), icon)));
+}
+
+#[test]
+fn a_tab_read_after_switching_spaces_stays_open_and_current_after_a_relaunch() {
+    for incognito in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = watched_store(dir.path());
+        two_spaces(&store, "home", 0);
+        let work = open_in(&store, "https://work.example/", Some("work"), 9 * HOUR);
+        open_in(&store, "https://home.example/", Some("home"), 10 * HOUR);
+        if incognito {
+            let request = OpenRequest {
+                is_private: true,
+                ..OpenRequest::new("https://incognito.example/", TabOrigin::Typed)
+            };
+            store
+                .apply(TabAction::Open { request }, 10 * HOUR + HOUR / 2)
+                .unwrap();
+        }
+        two_spaces(&store, "work", 11 * HOUR);
+        if incognito {
+            store.apply(TabAction::CloseAllPrivate, 11 * HOUR).unwrap();
+        }
+        assert_eq!(store.snapshot().selected_id, Some(work.clone()));
+        drop(store);
+
+        let (relaunched, _) = watched_store(dir.path());
+        let selected = relaunched.snapshot().selected_id;
+        let archive = TabAction::RunAutoArchive {
+            interval: AutoArchiveInterval::OneHour,
+            in_use: Vec::new(),
+        };
+        relaunched.apply(archive, 11 * HOUR + HOUR / 12).unwrap();
+        let still_open = relaunched.snapshot().open.iter().any(|tab| tab.id == work);
+        assert_eq!(
+            (selected, still_open),
+            (Some(work), true),
+            "incognito: {incognito}"
+        );
+    }
 }

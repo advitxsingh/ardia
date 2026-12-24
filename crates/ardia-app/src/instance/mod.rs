@@ -9,7 +9,7 @@ use ardia_platform::OsKind;
 use crate::cli::LaunchConfig;
 
 #[cfg(unix)]
-mod unix;
+pub(crate) mod unix;
 #[cfg(windows)]
 mod windows;
 
@@ -18,9 +18,12 @@ use unix as platform;
 #[cfg(windows)]
 use windows as platform;
 
+pub(crate) use platform::finish_queued;
 pub use platform::{claim_queued, discard_queued, enqueue, take_queued};
 #[cfg(unix)]
 pub use unix::SYSTEM_ALIASES;
+#[cfg(unix)]
+pub(crate) use unix::window as forward_window;
 #[cfg(all(test, windows))]
 pub(crate) use windows::forward_pipe_links;
 
@@ -66,20 +69,36 @@ pub fn queueable(urls: &[String]) -> Vec<&String> {
         .collect()
 }
 
+#[derive(Debug)]
+pub(crate) struct QueuedRecord {
+    pub file: PathBuf,
+    pub urls: Vec<String>,
+}
+
 pub fn deliver_queued(
     data_dir: &Path,
     first: Option<&str>,
     coordinator: &crate::coordinator::AppCoordinator,
 ) -> usize {
-    let Some(queue) = launch_queue(data_dir) else {
-        return 0;
-    };
+    launch_queue(data_dir).map_or(0, |queue| deliver_queued_in(&queue, first, coordinator))
+}
+
+pub(crate) fn deliver_queued_in(
+    queue: &Path,
+    first: Option<&str>,
+    coordinator: &crate::coordinator::AppCoordinator,
+) -> usize {
+    let records = &coordinator.queued_records;
+    let _one_delivery = records.one_delivery();
     let mut count = 0;
     let quitting = || coordinator.is_shutting_down();
-    platform::take_queued_each(&queue, first, quitting, |urls| {
-        if !urls.is_empty() {
-            count += urls.len();
-            coordinator.queue_urls(urls);
+    let is_opening = |file: &Path| records.is_opening(file);
+    platform::take_queued_each(queue, first, quitting, is_opening, |record| {
+        if record.urls.is_empty() {
+            finish_queued(&record.file);
+        } else {
+            count += record.urls.len();
+            coordinator.queue_record(record);
         }
     });
     if count > 0 {
@@ -176,7 +195,7 @@ pub fn hand_off_with(
         if OsKind::current().is_mac()
             && let Some(window) = crate::launch_open::launch_window_switch(&config.switches)
         {
-            return platform::window(config, window, wait, queue, &who).unwrap_or_else(|message| {
+            return forward_window(config, window, wait, queue, &who).unwrap_or_else(|message| {
                 eprintln!("{message}");
                 1
             });

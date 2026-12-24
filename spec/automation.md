@@ -62,7 +62,15 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   refused (a `{"id": null, "error": {"code": "refused", …}}` line, then close) when you choose Don't Allow, after 60 s,
   when nobody can see the question (no window on screen, or a background instance), or when control goes off; it's
   dropped without a word if the program leaves. After Don't Allow or a timeout the same program is refused without
-  asking for 30 s, and its other pending asks end with it. A grant checks every other waiting ask it lets in the same
+  asking for 30 s, and its other pending asks end with it; after a timeout each refusal says how many seconds are left.
+  A question that goes away unanswered refuses the program at once and never counts as a yes, and Ardia doesn't show it
+  again. If its window closed, the same 30 s apply. If another question took its place, the program may ask again right
+  away, but only once in a row; the next time the 30 s apply. The same waits apply
+  to a program that can only be allowed once. On Linux, where a window draws one question at a time, a program's question isn't shown over
+  one that is already open; the program hears that Ardia is asking something else, and the
+  rule for a question that lost its place applies. After two Don't Allow answers within a minute for programs
+  run by the same tool, such as `python3`, Ardia waits 30 s before it asks about that tool again and says so; an Allow
+  Once starts the count over. A grant checks every other waiting ask it lets in the same
   way as the one answered. At most 8 connections wait and 8 identity look-ups run at once (counted until each look-up returns,
   across stop and start); one that takes over 10 s is refused. When the JS bridge changes (a reload), its open asks
   end and Ardia takes their sheets away natively.
@@ -78,7 +86,12 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   `/proc/<pid>/exe` itself, so it hashes the inode the process runs rather than whatever the path names now, and keeps
   the hash only when that file is a regular, linked file of at most 512 MiB that didn't change while it was read, its
   path still names that same file afterwards and the process is still the one that connected. So a file changed or
-  swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A deleted,
+  swapped on disk can't borrow an approval, and Allow for 30 Minutes and Always Allow work as on macOS. A plugin
+  update moves the official command to a new version folder (`ProgramsV3/<plugin>/<version>/…`), so its path changes;
+  an approval saved for the old folder still lets it in when the file hashes the same, the plugin and the path inside
+  the version folder match, and the plugin's `current` link names the folder it now runs from
+  (`control_peer::carries_over`; macOS keys an unsigned program by cdhash and path the same way, so the rule applies
+  there too). The grant stays under the saved key, so removing that approval still ends it. A deleted,
   replaced or in-memory executable, one the user can't read, the app's own install, and a program that acts for
   others (a shell, `env`, `busybox` or `toybox`; an interpreter such as `python3`, `python3.13t`, `node`, `perl`,
   `osascript` or `dotnet` whatever its version or ABI suffix; a code host such as `gdb`, `lldb`, `valgrind`,
@@ -212,6 +225,11 @@ bookmark searches) and their fixed page title.
   tookMs}`: names a known bot challenge on the tab (reCAPTCHA, hCaptcha, Cloudflare Turnstile or interstitial,
   GeeTest, Arkose) without touching it, so the agent can hand that tab over with `tabs.handoff`
   (`spec/control-socket.md` › Seeing a bot challenge).
+- `tabs.clone` `{"tab"?, "background"?, "preserveState"?, "session"?, "untilDisconnect"?}` → `{tabId, windowId, url,
+  title, background, sourceTabId, preserved, session, untilDisconnect, tab}`: forks the person's tab into a background
+  copy the agent owns (same profile, container and cookies, history, session storage and scroll) without moving focus;
+  `tabs.closeClone` `{"tab", "session"?}` closes only that copy and refuses every other tab (`spec/control-socket.md` ›
+  Forking a tab into a background clone).
 
 ### Tabs and groups
 
@@ -293,7 +311,7 @@ profile goes where the store puts moved tabs.
 | `tab.pin` / `tab.unpin` | `tabs`, `as`? (`tile`/`row`) | `pinTabs`; unpinning a tab of a pinned group takes it out (`placeTabs`), as Unpin does. A split's panes pin together, as rows: `as: "tile"` on one is `bad_request` |
 | `tab.activate` | `tab` | `activate` |
 | `tab.mute` / `tab.unmute` | `tabs` | `setMuted`; unmute also unmutes the site, as the menu does |
-| `tab.sleep` | `tabs` | Pinned tabs unload (`closeTabs`, as their ✕); others are discarded by Chrome. A tab is left alone (`shown`) when it, a pinned copy sharing its page, or a pane of its split is shown in any window. `outcomes`: `asleep`, `already`, `shown`, `refused`, `unsupported`, `asking` (a pinned tab whose page asks before it leaves; it unloads once the page lets go). Each tab's discard has 10 s: past that the op fails (`failed`, "outcome unknown"; `changed` lists the tabs it did put to sleep) and the batch stops there, so a stuck engine call never holds up other clients' batches. The tab stays busy (`refused`) until the engine answers, it closes, control goes off or 60 s pass, and the next `apply` on the same connection reports that answer once under `late` |
+| `tab.sleep` | `tabs` | Pinned tabs unload (`closeTabs`, as their ✕); others are discarded by Chrome. A tab is left alone (`shown`) when it, a pinned copy sharing its page, or a pane of its split is shown in any window. An unpinned tab in use (typed input, sound, capture, a live connection and the like) stays awake and answers `refused` while the reply is still `ok`, so read `outcomes` before calling a tab asleep. `outcomes`: `asleep`, `already`, `shown`, `refused`, `unsupported`, `asking` (a pinned tab whose page asks before it leaves; it unloads once the page lets go). Each tab's discard has 10 s: past that the op fails (`failed`, "outcome unknown"; `changed` lists the tabs it did put to sleep) and the batch stops there, so a stuck engine call never holds up other clients' batches. The tab stays busy (`refused`) until the engine answers, it closes, control goes off or 60 s pass, and the next `apply` on the same connection reports that answer once under `late` |
 | `tab.wake` | `tabs` | Loads a sleeping tab in the background (`updateTab` with its woken page, or a reload for a discarded one). `outcomes`: `awake` (reloaded, view still attached), `loading` (its page was asked to load), `no_view` (its view is known gone), `reload_unverified` (reloaded, attachment can't be checked on this platform), `already`, `failed`. A reload has 10 s, as `tab.sleep`'s discard does |
 | `tab.close` | `tabs` | `closeTabs`: as ✕, so pinned tabs unload; never closes a window (a window left empty gets a New Tab). When a page in the close has a beforeunload handler the whole close waits for its answer, as ✕ does: the op still answers ok, with `outcomes` per tab (`asking` for every tab in that close, else `closed`, or `asleep` for a pinned tab that unloaded); it finishes once the page lets go and stays open if the page keeps it (a removed tab then fires `tab.closed`; a pinned tab that unloads stays listed and fires none, so read its `asleep` field from `workspace`). Without such a page the result has no `outcomes`, as before |
 | `tab.rename` / `tab.icon` | `tab`, `title` / `icon` (null resets) | `updateTab` `customTitle` / `customIcon`, as Rename… and Change Icon… |

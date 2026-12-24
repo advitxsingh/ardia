@@ -1,4 +1,14 @@
-use super::*;
+use crate::updater::SwitchEvent as E;
+use crate::updater::platform::driver;
+use crate::updater::staging::INSTALLING;
+use crate::updater::tests::{CleanState, NIGHTLY, STABLE, phase, reset, stage};
+use crate::updater::*;
+use ardia_ui::host::SwitchPhase as P;
+
+#[test]
+fn the_updaters_tests_cant_reach_this_macs_own_preferences() {
+    assert!(crate::updater::platform::defaults().is_none());
+}
 
 #[test]
 fn quiet_driver_streams_progress_and_installs_ready_reply_without_sparkle_modal() {

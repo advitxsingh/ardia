@@ -69,10 +69,8 @@ struct DuoBrowsing: View {
       arrive()
     }
     .onChange(of: model.tabs, initial: true) { _, tabs in session.sync(with: tabs) }
-    .onChange(of: model.selectedTab?.id) { previous, _ in
-      if let previous { session.existingTab(previous)?.finishElementZap() }
-    }
     .onChange(of: model.selectedTab?.id, initial: true) { _, _ in
+      session.attach(model)
       if let selected = model.selectedTab, selected.hasPage { _ = session.show(selected, owner: liveOwner) }
     }
     .onChange(of: shownTab?.id) { _, id in
@@ -82,16 +80,14 @@ struct DuoBrowsing: View {
       if searching { show(false) }
     }
     .onChange(of: layout.fold == nil) { _, _ in show(false) }
+    .onChange(of: model.pageReveals) { _, _ in show(false) }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { session.sceneDidEnterBackground() }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
       session.didReceiveMemoryWarning()
     }
-    .onDisappear {
-      shownPage?.finishElementZap()
-      session.parkLive(owner: liveOwner)
-    }
+    .onDisappear { session.parkLive(owner: liveOwner) }
   }
 
   private var incognito: Bool { model.selectedTab?.isPrivate ?? model.isIncognito }
@@ -154,15 +150,20 @@ struct DuoBrowsing: View {
     guard entry == .deck else { return }
     if layout.fold == nil { show(true) }
     if DuoSidebarState.handsDeckBack(surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: true))
+      model.send(.closeDeck(selectedHasPage: true), by: .app)
     }
   }
 
   private func show(_ shown: Bool) {
     if DuoSidebarState.leavesDeck(hiding: !shown, surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: false))
+      model.send(.closeDeck(selectedHasPage: false), by: model.shell.search == nil ? .person : .app)
     }
-    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) { sidebar.show(shown) }
+    guard sidebar.isShown != shown else { return }
+    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) {
+      sidebar.show(shown)
+    } completion: {
+      sidebar.finishHiding()
+    }
   }
 
   @ViewBuilder
@@ -271,13 +272,7 @@ struct DuoPageCard: View {
       }
     }
     .animation(.easeOut(duration: 0.22), value: page.saveOffer)
-    .overlay(alignment: .bottom) {
-      if let offer = page.loginOffer {
-        PasswordFillPill(offer: offer, fill: { tab.fill($0) }, dismiss: { tab.dismissLoginOffer() })
-          .padding(.bottom, bottomInset + 10)
-          .transition(.opacity)
-      }
-    }
+    .modifier(LoginOfferPill(tab: tab, bottomPadding: bottomInset + 10))
     .modifier(PageRequestPresenter(page: page))
   }
 }

@@ -26,23 +26,24 @@ bool Printable(std::string_view text) {
   });
 }
 
+bool SchemeGoesToShell(std::string_view url, LinkScope scope) {
+  const size_t colon = url.find(':');
+  if (colon == std::string_view::npos || colon == 0) return false;
+  std::string scheme(url.substr(0, colon));
+  std::ranges::transform(scheme, scheme.begin(), Lower);
+  if (std::ranges::find(kShellSchemes, std::string_view(scheme)) == std::end(kShellSchemes)) return false;
+  if (scope == LinkScope::kWebOnly && (scheme == "file" || url.size() <= colon + 3)) return false;
+  return url.substr(colon + 1).starts_with("//");
+}
+
 }
 
 bool SwitchKeepsChromiumOpening(std::string_view name) {
   return std::ranges::find(kChromiumSwitches, name) != std::end(kChromiumSwitches);
 }
 
-bool SchemeGoesToShell(std::string_view url) {
-  const size_t colon = url.find(':');
-  if (colon == std::string_view::npos || colon == 0) return false;
-  std::string scheme(url.substr(0, colon));
-  std::ranges::transform(scheme, scheme.begin(), Lower);
-  if (std::ranges::find(kShellSchemes, std::string_view(scheme)) == std::end(kShellSchemes)) return false;
-  return url.substr(colon + 1).starts_with("//");
-}
-
-bool ShellTakesUrl(std::string_view url) {
-  return !url.empty() && url.size() <= kUrlBytes && Printable(url) && SchemeGoesToShell(url);
+bool ShellTakesUrl(std::string_view url, LinkScope scope) {
+  return !url.empty() && url.size() <= kUrlBytes && Printable(url) && SchemeGoesToShell(url, scope);
 }
 
 bool ShellTakesLaunch(const Launch& launch) {
@@ -52,9 +53,21 @@ bool ShellTakesLaunch(const Launch& launch) {
   return std::ranges::all_of(launch.urls, [](const std::string& url) { return ShellTakesUrl(url); });
 }
 
-bool ShellOpensWindowFor(const Launch& launch) {
-  if (launch.background || launch.process_startup || !launch.has_window || !launch.urls.empty()) return false;
-  return std::ranges::none_of(launch.switches, SwitchKeepsChromiumOpening);
+std::optional<WindowAsk> ShellWindowFor(const Launch& launch) {
+  if (launch.background || launch.process_startup || !launch.has_window) return std::nullopt;
+  WindowAsk ask;
+  bool switched = false;
+  for (const std::string& name : launch.switches) {
+    if (!SwitchKeepsChromiumOpening(name)) continue;
+    if (name != "incognito" && name != "new-window") return std::nullopt;
+    switched = true;
+    ask.private_window |= name == "incognito";
+  }
+  if (!switched && !launch.urls.empty()) return std::nullopt;
+  if (launch.urls.size() > kLaunchUrls) return std::nullopt;
+  if (!std::ranges::all_of(launch.urls, [](const std::string& url) { return ShellTakesUrl(url); })) return std::nullopt;
+  ask.urls = launch.urls;
+  return ask;
 }
 
 bool ChromiumOpensWebApp(bool background, std::string_view app_id, bool has_app_url) {

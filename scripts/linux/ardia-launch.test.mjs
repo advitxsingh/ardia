@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,7 +22,7 @@ function launch(t, args, { command = "data", env = {}, folder = null, installed 
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = join(root, "lib/ardia");
   mkdirSync(runtime, { recursive: true });
-  writeFileSync(join(runtime, "ardia-launch"), readFileSync(LAUNCHER, "utf8").replaceAll("/proc/sys/", `${root}/proc/sys/`).replaceAll("/.flatpak-info", `${root}/.flatpak-info`));
+  writeFileSync(join(runtime, "ardia-launch"), readFileSync(LAUNCHER, "utf8").replaceAll("/proc/sys/", `${root}/proc/sys/`).replaceAll("/.flatpak-info", `${root}/.flatpak-info`).replaceAll("/proc/self/", `${root}/proc/self/`));
   if (!namespaces) {
     mkdirSync(join(root, "proc/sys/user"), { recursive: true });
     writeFileSync(join(root, "proc/sys/user/max_user_namespaces"), "0\n");
@@ -88,12 +89,35 @@ test("--skill reaches the command on its own or after shared options", HANDS_OVE
   }
 });
 
-test("--version and --help after a command-only shared option reach the command, but stay with the browser on their own or after --data-dir", HANDS_OVER, (t) => {
-  for (const args of [["--port", "9222", "-h"], ["--json", "--version"], ["--ws=ws://127.0.0.1:1/x", "--help"], ["--data-dir", "ROOT/d", "--timeout", "5", "--help"]]) {
+test("--version, --help and -h reach the command on their own or after any shared option, as on macOS", HANDS_OVER, (t) => {
+  const calls = [
+    ["--version"],
+    ["--help"],
+    ["-h"],
+    ["--port", "9222", "-h"],
+    ["--json", "--version"],
+    ["--ws=ws://127.0.0.1:1/x", "--help"],
+    ["--data-dir", "ROOT/d", "--timeout", "5", "--help"],
+    ["--data-dir", "ROOT/d", "--version"],
+    ["--data-dir=ROOT/d", "-h"],
+  ];
+  for (const args of calls) {
     assert.deepEqual(launch(t, args), args.map((arg) => `command ${arg}`), args.join(" "));
+    assert.deepEqual(launch(t, args, { command: null, setup: pluginCommand() }), args.map((arg) => `plugin ${arg}`), `plugin ${args.join(" ")}`);
   }
-  for (const args of [["--version"], ["--help"], ["-h"], ["--data-dir", "ROOT/d", "--version"], ["--data-dir=ROOT/d", "-h"]]) {
+});
+
+test("--version and --help after a browser switch, a URL or -- stay with the browser", (t) => {
+  for (const args of [["--incognito", "--version"], ["https://example.com", "--help"], ["--", "-h"], ["--new-window", "-h"]]) {
     assert.deepEqual(launch(t, args), args.map((arg) => `browser ${arg}`), args.join(" "));
+  }
+});
+
+test("without a runnable command, --version, --help and -h stay with the browser", (t) => {
+  for (const options of [{ command: null }, { installed: "folder" }, { installed: "unexecutable" }]) {
+    for (const flag of ["--version", "--help", "-h"]) {
+      assert.deepEqual(launch(t, [flag], options), [`browser ${flag}`], `${flag} ${JSON.stringify(options)}`);
+    }
   }
 });
 
@@ -112,7 +136,6 @@ test("shared options without a command word after them still open the browser", 
     ["--json", "--", "tabs"],
     ["--", "tabs"],
     ["--", "--skill"],
-    ["--version"],
   ];
   for (const args of launches) {
     assert.deepEqual(launch(t, args), args.map((arg) => `browser ${arg}`), args.join(" "));
@@ -188,13 +211,13 @@ test("an older command installed the old way still answers before the plugin's c
 });
 
 test("with only the plugin's ardia, bare launches, URLs, files and browser switches still open the browser", (t) => {
-  for (const args of [[], ["https://example.com"], ["example.com"], ["page"], ["--incognito"], ["--new-window"], ["--new-window", "https://example.com"], ["--incognito", "tabs"], ["--version"]]) {
+  for (const args of [[], ["https://example.com"], ["example.com"], ["page"], ["--incognito"], ["--new-window"], ["--new-window", "https://example.com"], ["--incognito", "tabs"]]) {
     assert.deepEqual(launch(t, args, { command: null, setup: pluginCommand() }), args.length ? args.map((arg) => `browser ${arg}`) : ["browser"], args.join(" "));
   }
 });
 
 test("hosts, URLs, switches and files still open in the browser", (t) => {
-  for (const argument of ["example.com", "https://example.com", "localhost:3000", "--new-window", "--version", "page"]) {
+  for (const argument of ["example.com", "https://example.com", "localhost:3000", "--new-window", "page"]) {
     assert.deepEqual(launch(t, [argument]), [`browser ${argument}`], argument);
   }
   assert.deepEqual(launch(t, []), ["browser"]);
@@ -275,6 +298,35 @@ test("in a Flatpak zypak exposes the Widevine CDM folder of the Chromium profile
   assert.equal(widevine([], { appLibrary: false }), "widevine ROOT/home/.config/ardia/WidevineCdm");
   assert.equal(widevine(["--", "--data-dir=ROOT/positional"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
   assert.equal(widevine([], { env: { ZYPAK_EXPOSE_WIDEVINE_PATH: "ROOT/own/WidevineCdm" } }), "widevine ROOT/own/WidevineCdm");
+});
+
+test("a sandbox refusal lets only AppImage web links reach a running browser in hand-off-only mode", (t) => {
+  const blocked = {
+    appLibrary: true,
+    namespaces: false,
+    env: { APPIMAGE: "ROOT/Ardia.AppImage", APPDIR: "ROOT" },
+    setup(root) {
+      const data = join(root, "data/ardia-gpui");
+      mkdirSync(data, { recursive: true });
+      const server = createServer().listen(join(data, "ArdiaControl.sock"));
+      t.after(() => server.close());
+      executable(join(root, "lib/ardia/ardia"), 'printf "browser %s\n" "$@"\n: --ardia-hand-off-only');
+    },
+  };
+  const links = ["HTTPS://example.org/?a=1&b=2", "hTtP://example.org/Two", "https://example.org/"];
+  const expected = ["browser --ardia-hand-off-only", ...links.map((url) => "browser " + url)];
+  assert.deepEqual(launch(t, links, blocked), expected);
+  assert.deepEqual(launch(t, ["--", ...links], blocked), expected);
+  for (const args of [[], ["--"], ["file:///tmp/doc"], ["FiLe:///tmp/doc"], ["--incognito", ...links], [...links, "--new-window"], ["--", "--no-sandbox"]]) {
+    assert.deepEqual(launch(t, args, { ...blocked, status: 1 }), [""]);
+  }
+  const oldEngine = (root) => {
+    blocked.setup(root);
+    executable(join(root, "lib/ardia/ardia"), "echo old-engine");
+  };
+  for (const change of [{ setup: null }, { env: {} }, { appLibrary: false }, { setup: oldEngine }]) {
+    assert.deepEqual(launch(t, links, { ...blocked, ...change, status: 1 }), [""]);
+  }
 });
 
 test("outside a Flatpak cobalt is never used, and without a sandbox the launch is refused", (t) => {
@@ -518,4 +570,27 @@ test("a WAYLAND_SOCKET that isn't a plain fd number, an X11 session, or no share
   }
   assert.deepEqual(launch(t, [], { ...app, env: { WAYLAND_SOCKET: "3", XDG_SESSION_TYPE: "x11" } }), ["browser --ozone-platform=x11"]);
   assert.deepEqual(launch(t, [], { appLibrary: true, env: { WAYLAND_SOCKET: "3" } }), ["browser --ozone-platform=x11"]);
+});
+
+test("pages crash without their memory in a core dump, and the app is told what its own process had", (t) => {
+  const started = (was, { env = {}, args = [], appLibrary = true } = {}) =>
+    launch(t, args, {
+      env,
+      appLibrary,
+      setup: (root) => {
+        mkdirSync(join(root, "proc/self"), { recursive: true });
+        if (was !== null) writeFileSync(join(root, "proc/self/coredump_filter"), `${was}\n`);
+        executable(join(root, "lib/ardia/ardia"), `echo "$(cat ${root}/proc/self/coredump_filter 2>/dev/null), told \${ARDIA_MAIN_CORE_DUMP_FILTER-nothing}"`);
+      },
+    })[0];
+  assert.equal(started("00000033"), "0x10, told 00000033");
+  assert.equal(started("00000023"), "0x0, told 00000023");
+  assert.equal(started("00000000"), "0x0, told 00000000");
+  assert.equal(started("0000007f"), "0000007f, told nothing");
+  assert.equal(started("00000033", { env: { ARDIA_CORE_DUMPS: "full" } }), "00000033, told nothing");
+  assert.equal(started("00000033", { env: { ARDIA_CORE_DUMPS: "full", ARDIA_MAIN_CORE_DUMP_FILTER: "00000033" } }), "00000033, told nothing");
+  assert.equal(started("00000033", { args: ["--headless"] }), "00000033, told nothing");
+  assert.equal(started("00000033", { appLibrary: false }), "00000033, told nothing");
+  assert.equal(started("not a number"), "not a number, told nothing");
+  assert.equal(started(null), ", told nothing");
 });

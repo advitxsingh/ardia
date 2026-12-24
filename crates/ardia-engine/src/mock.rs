@@ -5,7 +5,9 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 mod capture_fixtures;
-mod navigation;
+mod extension_tabs;
+pub mod navigation;
+mod page_chrome;
 mod services;
 
 use crate::BrowserEngine;
@@ -57,6 +59,8 @@ pub enum MockCall {
     WakeIfSleeping(EngineTabId),
     AdoptOffer(EngineWindowId, String),
     RefuseOffer(String),
+    AppWindowClosed(u64),
+    PagesPeekingOtherSites(Vec<EngineTabId>),
     LinkKeys {
         peek: String,
         split: String,
@@ -156,6 +160,7 @@ struct MockState {
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
     defer_component_loads: bool,
     component_loads: Vec<HeldComponentLoad>,
+    navigations: navigation::MockNavigations,
     offers: HashMap<String, (TabOffer, EngineProfileId)>,
 }
 
@@ -263,10 +268,11 @@ impl MockState {
             tab.history.push(NavigationEntry {
                 url: url.to_owned(),
                 title: title_for(url),
-                committed: true,
+                last_committed: true,
                 current: true,
             });
         }
+        self.note_request(profile, url);
         self.tabs.insert(id, tab);
         if let Some(entry) = self.windows.get_mut(&window) {
             entry.tabs.push(id);
@@ -322,6 +328,7 @@ impl MockState {
         };
         for (n, item) in tab.history.iter_mut().enumerate() {
             item.current = n == tab.index;
+            item.last_committed = item.current;
         }
         tab.info.loading = true;
         out.push(EngineEvent::LoadingChanged {
@@ -421,6 +428,7 @@ pub struct MockBrowserEngine {
     evaluator: RwLock<Option<Evaluator>>,
     gate: crate::mock_gate::ReplyGate,
     reported_backend: RwLock<EngineBackend>,
+    presents_extension_windows: std::sync::atomic::AtomicBool,
 }
 
 impl Default for MockBrowserEngine {
@@ -455,6 +463,7 @@ impl MockBrowserEngine {
             evaluator: RwLock::new(None),
             gate: crate::mock_gate::ReplyGate::default(),
             reported_backend: RwLock::new(EngineBackend::Mock),
+            presents_extension_windows: std::sync::atomic::AtomicBool::new(false),
         };
         engine.install_builtin_services();
         engine
@@ -571,6 +580,10 @@ impl MockBrowserEngine {
 
     pub fn take_calls(&self) -> Vec<MockCall> {
         std::mem::take(&mut self.state.lock().calls)
+    }
+
+    pub fn is_tracing(&self) -> bool {
+        self.state.lock().tracing
     }
 
     pub fn page_script(&self) -> Option<String> {
@@ -834,19 +847,6 @@ impl MockBrowserEngine {
         Ok(())
     }
 
-    pub fn set_page_look(
-        &self,
-        tab: EngineTabId,
-        favicon_url: Option<&str>,
-        theme_color: Option<&str>,
-    ) -> EngineResult<()> {
-        let mut state = self.state.lock();
-        let entry = state.tab(tab)?;
-        entry.info.favicon_url = favicon_url.map(str::to_owned);
-        entry.info.theme_color = theme_color.map(str::to_owned);
-        Ok(())
-    }
-
     pub fn set_progress(&self, tab: EngineTabId, progress: f64) -> EngineResult<()> {
         let mut state = self.state.lock();
         state.tab(tab)?.info.progress = progress;
@@ -887,22 +887,6 @@ impl MockBrowserEngine {
 
     pub fn emit(&self, event: EngineEvent) {
         self.bus.publish(event);
-    }
-
-    pub fn simulate_extension_tab(
-        &self,
-        window: EngineWindowId,
-        profile: EngineProfileId,
-        url: &str,
-    ) -> EngineResult<EngineTabId> {
-        let mut events = Vec::new();
-        let tab = {
-            let mut state = self.state.lock();
-            state.window(window)?;
-            state.add_tab(window, url, profile, false, &mut events)
-        };
-        self.publish_all(events);
-        Ok(tab)
     }
 
     pub fn simulate_link_tab(
@@ -1032,6 +1016,31 @@ impl MockBrowserEngine {
             audible,
             muted,
         });
+        Ok(())
+    }
+
+    pub fn simulate_page_mute(&self, tab: EngineTabId, muted: bool) -> EngineResult<()> {
+        let audible = {
+            let mut state = self.state.lock();
+            let entry = state.tab(tab)?;
+            entry.info.muted = muted;
+            entry.info.audible
+        };
+        self.bus.publish(EngineEvent::AudioChanged {
+            tab,
+            audible,
+            muted,
+        });
+        Ok(())
+    }
+
+    pub fn lose_page_mute_report(&self, tab: EngineTabId, muted: bool) -> EngineResult<()> {
+        self.state.lock().tab(tab)?.info.muted = muted;
+        Ok(())
+    }
+
+    pub fn lose_page_zoom_report(&self, tab: EngineTabId, zoom: f64) -> EngineResult<()> {
+        self.state.lock().tab(tab)?.info.zoom_factor = zoom;
         Ok(())
     }
 
@@ -1216,9 +1225,13 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::DesktopCaptureAudio => json!({ "system": false, "application": false }),
             EngineQuery::PagesPickDisplayMedia => json!(state.pages_pick_display_media),
             EngineQuery::NativeDisplayPicker => json!(state.native_display_picker),
-            EngineQuery::IsTracing => json!(state.tracing),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
+    }
+
+    fn set_pages_peeking_other_sites(&self, pages: &[EngineTabId]) -> EngineResult<()> {
+        self.record(MockCall::PagesPeekingOtherSites(pages.to_vec()));
+        Ok(())
     }
 
     fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
@@ -1233,11 +1246,8 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn set_page_script(&self, script: Option<&str>) -> EngineResult<()> {
-        let mut state = self.state.lock();
-        state.page_script = script.map(str::to_owned);
-        state
-            .calls
-            .push(MockCall::PageScript(script.map(str::to_owned)));
+        self.state.lock().page_script = script.map(str::to_owned);
+        self.record(MockCall::PageScript(script.map(str::to_owned)));
         Ok(())
     }
 
@@ -1353,34 +1363,6 @@ impl BrowserEngine for MockBrowserEngine {
         Reply::ok(id)
     }
 
-    fn delete_profile(&self, profile: EngineProfileId) -> Reply<bool> {
-        let mut events = Vec::new();
-        let deleted = {
-            let mut state = self.state.lock();
-            if state.default_profile == Some(profile) {
-                false
-            } else if state.profile(profile).is_err() {
-                return Reply::err(EngineError::UnknownProfile(profile));
-            } else {
-                let tabs: Vec<EngineTabId> = state
-                    .tabs
-                    .iter()
-                    .filter(|(_, t)| !t.info.closed && t.info.profile == Some(profile))
-                    .map(|(id, _)| *id)
-                    .collect();
-                for tab in tabs {
-                    state.remove_tab(tab, &mut events);
-                }
-                if let Some(entry) = state.profiles.get_mut(&profile) {
-                    entry.info.destroyed = true;
-                }
-                true
-            }
-        };
-        self.publish_all(events);
-        Reply::ok(deleted)
-    }
-
     fn profile_info(&self, profile: EngineProfileId) -> EngineResult<ProfileInfo> {
         let state = self.state.lock();
         if let Some(error) = state.profile_info_errors.get(&profile) {
@@ -1407,6 +1389,7 @@ impl BrowserEngine for MockBrowserEngine {
             },
             _ => {}
         }
+        state.note_hold(profile, &command);
         state.calls.push(MockCall::Profile(profile, command));
         Ok(())
     }
@@ -1460,11 +1443,7 @@ impl BrowserEngine for MockBrowserEngine {
         if busy {
             return Ok("busy".into());
         }
-        state
-            .profiles
-            .get_mut(&profile)
-            .expect("checked above")
-            .released = true;
+        state.mark_released(profile);
         Ok("released".into())
     }
 
@@ -1552,6 +1531,10 @@ impl BrowserEngine for MockBrowserEngine {
         Reply::ok(())
     }
 
+    fn app_window_closed(&self, native: u64) {
+        self.record(MockCall::AppWindowClosed(native));
+    }
+
     fn create_window(&self, frame: Rect) -> EngineResult<EngineWindowId> {
         if !frame.is_valid() {
             return Err(EngineError::bad_argument(
@@ -1561,6 +1544,11 @@ impl BrowserEngine for MockBrowserEngine {
         let mut state = self.state.lock();
         state.require_started()?;
         Ok(state.add_window(frame))
+    }
+
+    fn presents_extension_windows(&self) -> bool {
+        self.presents_extension_windows
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo> {
@@ -1626,6 +1614,9 @@ impl BrowserEngine for MockBrowserEngine {
                 }
                 WindowCommand::SetInternal { on } => state.window(window)?.info.internal = *on,
                 WindowCommand::SetAutomation { on } => state.window(window)?.info.automation = *on,
+                WindowCommand::ExtensionWindow { .. }
+                | WindowCommand::ExtensionWindowClosing
+                | WindowCommand::ExtensionRequestFailed { .. } => {}
                 WindowCommand::Close if state.held_window_closes.contains(&window) => {}
                 WindowCommand::Close => {
                     let tabs = state.window(window)?.tabs.clone();
@@ -1769,11 +1760,12 @@ impl BrowserEngine for MockBrowserEngine {
                 .map(|url| NavigationEntry {
                     url: url.clone(),
                     title: title_for(url),
-                    committed: true,
+                    last_committed: false,
                     current: false,
                 })
                 .collect();
             entry.index = entry.history.len().saturating_sub(1);
+            state.note_request(profile, &last);
             if !last.is_empty() {
                 state.finish_load(tab, &mut events);
             }
@@ -1839,10 +1831,14 @@ impl BrowserEngine for MockBrowserEngine {
                 {
                     old.tabs.retain(|t| *t != tab);
                     old.pinned.remove(&tab);
+                    events.push(EngineEvent::TabRemoved { window: from, tab });
                     if old.active == Some(tab) {
                         old.active = old.tabs.last().copied();
+                        events.extend(
+                            old.active
+                                .map(|tab| EngineEvent::TabActivated { window: from, tab }),
+                        );
                     }
-                    events.push(EngineEvent::TabRemoved { window: from, tab });
                 }
                 state.tab(tab)?.window = Some(window);
                 state.tab(tab)?.info.browser_id = window.get() as i32;
@@ -2000,10 +1996,11 @@ impl BrowserEngine for MockBrowserEngine {
                     entry.history.push(NavigationEntry {
                         url: url.clone(),
                         title: title_for(url),
-                        committed: true,
+                        last_committed: true,
                         current: true,
                     });
                     entry.index = entry.history.len() - 1;
+                    state.note_tab_request(tab, url);
                     state.finish_load(tab, &mut events);
                 }
                 TabCommand::GoBack | TabCommand::GoForward | TabCommand::GoToOffset { .. } => {
@@ -2804,6 +2801,24 @@ mod tests {
     }
 
     #[test]
+    fn a_window_reports_the_neighbour_it_shows_when_its_page_moves_away() {
+        let (engine, first, _) = engine_with_window();
+        let second = engine
+            .create_window(Rect::new(0.0, 0.0, 800.0, 600.0))
+            .unwrap();
+        let near = background_tab(&engine, first);
+        let page = background_tab(&engine, first);
+        engine.activate_tab(first, page).unwrap();
+        let events = engine.subscribe();
+        engine.adopt_tab(second, page).unwrap();
+        let reported = EngineEvent::TabActivated {
+            window: first,
+            tab: near,
+        };
+        assert!(events.drain().contains(&reported));
+    }
+
+    #[test]
     fn opening_a_tab_reports_a_full_load() {
         let (engine, window, profile) = engine_with_window();
         let events = engine.subscribe();
@@ -3030,14 +3045,18 @@ mod tests {
         assert_eq!(engine.sleep_idle_profile(work, &[]), Ok(Some("tab".into())));
         assert_eq!(engine.sleep_idle_profile(work, &[tab]), Ok(None));
         assert_eq!(engine.unload_idle_profile(work), Ok("busy".into()));
-        assert_eq!(block_on(engine.delete_profile(work)), Ok(true));
+        let delete = |folder: &str| {
+            let args = json!({ "folder": folder }).to_string();
+            block_on(engine.call_service("ac_profile_data_delete", "", &args))
+        };
+        assert!(delete("profile 1").is_err());
+        assert_eq!(delete("Profile 1"), Ok(json!({ "deleted": true })));
         assert_eq!(engine.tab_info(tab), Err(EngineError::UnknownTab(tab)));
         assert_eq!(
             engine.profile_info(work),
             Err(EngineError::UnknownProfile(work))
         );
-        let default = engine.default_profile().unwrap();
-        assert_eq!(block_on(engine.delete_profile(default)), Ok(false));
+        assert!(delete("Default").is_err());
     }
 
     #[test]
@@ -3095,6 +3114,33 @@ mod tests {
             block_on(engine.call_service("ac_passwords_reveal", "", "{}")),
             Err(EngineError::BadArgument(_))
         ));
+    }
+
+    #[test]
+    fn an_edited_password_is_sent_under_the_name_the_engine_reads() {
+        let engine = MockBrowserEngine::started();
+        engine.set_service_handler("ac_passwords_update", |_, args| Ok(json!({ "sent": args })));
+        let edit = |new_username: Option<&str>| {
+            let services = engine.services("/mock/Default");
+            let password = zeroize::Zeroizing::new("new".to_owned());
+            let reply = services
+                .passwords()
+                .update("https://a", "me", new_username, password);
+            block_on(reply).unwrap().expose()["sent"].clone()
+        };
+        assert_eq!(
+            edit(None),
+            json!({ "origin": "https://a", "username": "me", "newPassword": "new" })
+        );
+        assert_eq!(
+            edit(Some("you")),
+            json!({
+                "origin": "https://a",
+                "username": "me",
+                "newUsername": "you",
+                "newPassword": "new"
+            })
+        );
     }
 
     #[test]

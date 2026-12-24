@@ -8,6 +8,7 @@ public struct DeckRoot: View {
   @Environment(DeckController.self) private var controller
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.screenSpace) private var screenSpace
   @State private var driver = DeckStackDriver()
   @State private var openingTab: DeckTab?
   @State private var actions = DeckCardActions()
@@ -25,7 +26,10 @@ public struct DeckRoot: View {
       let bottom = containerBottom ?? proxy.safeAreaInsets.bottom
       let geometry = DeckGeometry(
         screen: screen, safeTop: proxy.safeAreaInsets.top, safeSide: safeSide, safeBottom: bottom,
-        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0
+        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0,
+        strip: BarStrip(
+          hinge: screenSpace.hinge, safeLeading: proxy.safeAreaInsets.leading, safeTrailing: proxy.safeAreaInsets.trailing, control: BarInsets.control
+        )
       )
       DeckSurface(
         deck: controller.deck,
@@ -55,6 +59,7 @@ public struct DeckRoot: View {
       openingTab = nil
     }
     .onChange(of: app.tabs.revision) { _, _ in controller.deck.refresh() }
+    .hidesInAppSwitcher(whileShowingIncognito: controller.deck.showsIncognito)
   }
 
   private func enter() {
@@ -70,76 +75,107 @@ public struct DeckRoot: View {
   private func configure(_ geometry: DeckGeometry) {
     let transition = controller.transition
     let deck = controller.deck
-    transition.screen = CGSize(width: geometry.width, height: geometry.height)
-    transition.screenCorner = geometry.screenCorner
-    transition.barTop = geometry.insets.barTopFromBottom
+    deck.pageWidth = geometry.width
+    transition.fit(geometry)
     transition.spacesInBar = { [weak deck] in deck?.snapshot.syncOn ?? false }
     transition.reduceMotion = reduceMotion
+    let slot: (String) -> CGRect? = { [weak deck] id in deck?.cardFrame(of: id, geometry: geometry) }
+    transition.slotFor = slot
+    transition.coversFor = { [weak deck] id in deck?.covers(over: id, geometry: geometry) ?? [] }
     transition.cardFrameFor = { [weak deck] id in
-      guard let deck else { return nil }
-      deck.enter(focusing: id)
-      guard let index = deck.tabs.firstIndex(where: { $0.id == id }) else { return nil }
-      let scroll = DeckGeometry.openingScroll(index: index, count: deck.tabs.count)
-      deck.scroll.set(Double(scroll))
-      return geometry.cardFrame(CGFloat(index) - scroll)
+      deck?.enter(focusing: id)
+      return slot(id)
     }
     app.toastAnchor = .barTop(fromBottom: geometry.insets.barTopFromBottom)
     actions.open = { tab, frame in open(tab, from: frame, geometry: geometry) }
-    actions.close = close
+    actions.close = { tab in close(tab, geometry: geometry) }
     actions.copy = { tab in
-      DeckPasteboard.copy(tab.url, isPrivate: tab.isPrivate)
+      DeckPasteboard.copy(tab.url, isPrivate: tab.isPrivate, core: app.core)
       app.toasts.show(.copiedLink())
     }
+    actions.cleanLink = { app.core.cleanLink($0).url }
     actions.pin = { [weak deck] tab in deck?.togglePin(tab) }
+    actions.menu = { [weak deck] tab, phase in
+      switch phase {
+      case .shown: deck?.showMenu(for: tab.id)
+      case .lifted: withAnimation(reduceMotion ? nil : Motion.fade) { deck?.coverMenu(for: tab.id) }
+      case .ending: break
+      case .ended: deck?.hideMenu(for: tab.id)
+      }
+    }
+    actions.dragStarted = { [weak deck] in deck?.beginArmedDrag() }
+    actions.dragEnded = { [weak deck] landed in
+      withAnimation(Motion.snap.animation(reduceMotion: reduceMotion)) { deck?.endDrag(landed: landed) }
+    }
     actions.move = { [weak deck] tab, space in
       withAnimation(Motion.layout.animation(reduceMotion: reduceMotion)) { deck?.moveToSpace(tab, to: space) }
     }
-    actions.beginDrag = { [weak deck] tab in deck?.beginDrag(tab.id) }
+    actions.beginDrag = { [weak deck] tab in
+      if DeckGridView.tracksDragSessions {
+        deck?.armDrag(tab.id)
+      } else {
+        deck?.beginDrag(tab.id)
+      }
+    }
     actions.group = { [weak deck] tab, command in
       withAnimation(Motion.layout.animation(reduceMotion: reduceMotion)) { deck?.perform(command, for: tab) }
     }
   }
 
   private func open(_ tab: DeckTab, from frame: CGRect, geometry: DeckGeometry) {
-    guard openingTab == nil else { return }
+    guard openingTab == nil, !actions.isMenuUp else { return }
     if case .landingInDeck = controller.transition.phase { controller.transition.hurryLanding() }
-    controller.deck.scroll.stop()
+    controller.deck.holdStill()
     openingTab = tab
+    let pressed = controller.deck.layout == .grid
+      ? PressKind.filled.visual(pressed: true, reduceMotion: reduceMotion).scale
+      : controller.deck.pressScale(of: tab.id, reduceMotion: reduceMotion)
     let corner = controller.deck.layout == .grid ? DeckGridLayout(geometry: geometry).corner : geometry.cardCorner * frame.width / geometry.cardWidth
     let deck = controller.deck
+    let over = covers(over: tab, at: frame, geometry: geometry)
     guard !tab.url.isEmpty else {
-      controller.transition.openCard(tabID: tab.id, cardFrame: frame, cardCorner: corner) {
+      controller.transition.openCard(tabID: tab.id, cardFrame: frame, cardCorner: corner, covers: over, pressed: pressed) {
         deck.open(tab)
         openingTab = nil
       }
       return
     }
-    controller.transition.openCard(tabID: tab.id, cardFrame: frame, cardCorner: corner) {
+    controller.transition.openCard(tabID: tab.id, cardFrame: frame, cardCorner: corner, covers: over, pressed: pressed) {
       openingTab = nil
     }
     if !deck.open(tab) {
       controller.transition.finish()
       openingTab = nil
+      deck.resumeMotion()
     }
   }
 
-  private func close(_ tab: DeckTab) {
-    withAnimation((controller.deck.layout == .grid ? Motion.snap : Motion.layout).animation(reduceMotion: reduceMotion)) {
+  private func covers(over tab: DeckTab, at frame: CGRect, geometry: DeckGeometry) -> [DeckTransitionCover] {
+    let deck = controller.deck
+    guard let resting = deck.cardFrame(of: tab.id, geometry: geometry) else { return [] }
+    return deck.covers(over: tab.id, geometry: geometry).map {
+      DeckTransitionCover(frame: $0.frame.offsetBy(dx: frame.minX - resting.minX, dy: 0), corner: $0.corner)
+    }
+  }
+
+  private func close(_ tab: DeckTab, geometry: DeckGeometry) {
+    guard controller.deck.layout == .grid else {
+      controller.deck.throwAway(tab.id, geometry: geometry, reduceMotion: reduceMotion)
+      return
+    }
+    withAnimation(Motion.snap.animation(reduceMotion: reduceMotion)) {
       controller.deck.close(tab.id)
     }
   }
 
   private func toggleSide() {
-    withAnimation(Motion.fade) {
-      controller.deck.switchSide()
-    }
+    withAnimation(reduceMotion ? Motion.fade : nil) { controller.deck.slideSide(reduceMotion: reduceMotion) }
+    app.haptics.play(.selection)
     app.isIncognito = controller.deck.side.isIncognito
   }
 
   private func newTab(_ incognito: Bool) {
-    app.isIncognito = incognito
-    app.selectTab(id: nil)
-    app.send(.openSearch(SearchSession(anchor: .startPlus, incognito: incognito)))
+    app.openSearch(SearchSession(anchor: .deckPlus, incognito: incognito))
   }
 }
 #endif

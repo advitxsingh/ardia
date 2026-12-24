@@ -839,8 +839,11 @@
   "closedTopAppTiles": true,
   "cmdClickCreatesTabGroup": false,
   "commandBarHistory": true,
+  "commandBarSwitchToTab": true,
   "commandBarPlacement": "field",
+  "commandBarShowPinned": null,
   "commandBarStart": {},
+  "newTabCommandBar": "expanded",
   "commandScrollZoom": true,
   "defaultPageZoom": 1,
   "compactToolbar": false,
@@ -869,6 +872,7 @@
   "launchActions": [],
   "littleArdiaOpensNewTabLinks": true,
   "littleArdiaShortcutFromAnyApp": false,
+  "littleArdiaStaysOnTop": true,
   "littleArdiaSize": [
    900,
    640
@@ -944,6 +948,7 @@
   "strikeSleepingTabs": false,
   "suggestCleanUp": true,
   "swipeBetweenTabs": true,
+  "switchToExistingTab": "off",
   "tabCornerRadius": 9,
   "tabHold": "group",
   "tabLayout": "sidebar",

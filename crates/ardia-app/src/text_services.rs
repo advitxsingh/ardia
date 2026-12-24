@@ -1,14 +1,9 @@
-use std::sync::Arc;
-
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::App;
 use parking_lot::Mutex;
 
-use crate::coordinator::AppCoordinator;
-
-#[cfg_attr(target_os = "macos", path = "text_services/macos.rs")]
-mod platform;
+use crate::platform::text_services as platform;
 
 pub use platform::*;
 
@@ -19,6 +14,28 @@ pub enum FieldCommand {
 }
 
 static COMMANDS: Mutex<Option<UnboundedSender<FieldCommand>>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) struct CommandsForTest {
+    _alone: parking_lot::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl CommandsForTest {
+    pub(crate) fn hold() -> Self {
+        static ALONE: Mutex<()> = Mutex::new(());
+        CommandsForTest {
+            _alone: ALONE.lock(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for CommandsForTest {
+    fn drop(&mut self) {
+        *COMMANDS.lock() = None;
+    }
+}
 
 pub fn send(command: FieldCommand) -> bool {
     COMMANDS
@@ -74,7 +91,7 @@ fn apply(command: FieldCommand, cx: &mut App) {
     let _ = window.update(cx, |_, window, cx| window.dispatch_action(action, cx));
 }
 
-fn install_commands(cx: &mut App) {
+pub(crate) fn install_commands(cx: &mut App) {
     let (sender, receiver): (
         UnboundedSender<FieldCommand>,
         UnboundedReceiver<FieldCommand>,
@@ -106,6 +123,7 @@ mod tests {
 
     #[test]
     fn commands_queue_only_after_install() {
+        let _commands = CommandsForTest::hold();
         *COMMANDS.lock() = None;
         assert!(!send(FieldCommand::Selector("undo:".into())));
         let (sender, mut receiver) = unbounded();
@@ -115,6 +133,5 @@ mod tests {
             receiver.try_recv().ok(),
             Some(FieldCommand::Replace("x".into()))
         );
-        *COMMANDS.lock() = None;
     }
 }

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 
 use ardia_engine::{EngineEvent, TabCommand};
 use ardia_state::{TabId, WindowId};
@@ -63,10 +62,9 @@ impl PageOverlayBook {
             EngineEvent::Unresponsive { .. } => self.edit(tab, |page| page.unresponsive = true),
             EngineEvent::Responsive { .. } => self.edit(tab, |page| page.unresponsive = false),
             EngineEvent::UrlChanged { .. } => self.edit(tab, |page| {
-                clear_crash(page);
                 page.status = None;
             }),
-            EngineEvent::LoadingChanged { loading: true, .. } => self.edit(tab, clear_crash),
+            EngineEvent::DocumentCommitted { .. } => self.edit(tab, clear_crash),
             EngineEvent::TabWillClose { .. } => self.pages.remove(tab).is_some(),
             _ => false,
         }
@@ -99,7 +97,7 @@ impl AppCoordinator {
         let Some(tab) = event.tab().and_then(|tab| self.state_tab(tab)) else {
             return;
         };
-        let quitting = self.shutting_down.load(Ordering::Relaxed);
+        let quitting = self.pages_end_with_the_app();
         let from_bottom = match event {
             EngineEvent::StatusText { text, .. } if !text.is_empty() => {
                 crate::popup_host::with_bridge(|host| host.pointer_from_bottom(self, &tab))
@@ -158,8 +156,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn agent_marks(&self, tab: &TabId) -> bool {
-        crate::control_tabs::held_by_cli(tab)
-            && crate::control_methods::eligible_tab(&self.store().snapshot(), tab.as_str())
+        ardia_ui::UiHost::agent_holds_in(self, &self.store().snapshot(), tab)
     }
 
     pub(crate) fn navigation_steps_of(&self, tab: &TabId) -> Vec<NavigationStep> {
@@ -181,12 +178,6 @@ impl AppCoordinator {
         };
         if let Err(problem) = engine.go_to_offset(engine_tab, offset) {
             log::warn!("{tab} couldn't go {offset} in its history: {problem}");
-        }
-    }
-
-    pub(crate) fn recover_crashed(&self, tab: &TabId) {
-        if self.bridge.lock().page_overlays.clear(tab, clear_crash) {
-            self.signal.emit(HostTopics::PAGE);
         }
     }
 
@@ -229,7 +220,7 @@ mod tests {
         let entry = |url: &str, current: bool, committed: bool| ardia_engine::NavigationEntry {
             url: url.into(),
             title: String::new(),
-            committed,
+            last_committed: committed,
             current,
         };
         let steps = super::navigation_steps(vec![
@@ -291,6 +282,71 @@ mod tests {
     }
 
     #[test]
+    fn failed_crash_reload_preserves_recovery_until_commit() {
+        use ardia_ui::{HostCommand, UiHost};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, mock, window) = notice_app();
+        let tab = open_behind(&app, &window, "https://crashed.example/");
+        let live = app.engine_tab(&tab).unwrap();
+        mock.simulate_renderer_crash(live).unwrap();
+        app.pump();
+        mock.remove_tab_losing_its_events(live);
+        app.send(HostCommand::RecoverCrashedPage(tab.clone()));
+        assert_eq!(app.page_overlay_of(&tab).gone, Some(PageGone::Crashed));
+    }
+
+    #[test]
+    fn provisional_navigation_does_not_clear_the_crash_card() {
+        let mut book = PageOverlayBook::default();
+        let tab = TabId::new("crashed");
+        let live = engine_tab();
+        for status in crate::telemetry_events::engine::GONE_REASONS {
+            book.apply(
+                &tab,
+                &EngineEvent::RendererGone {
+                    tab: live,
+                    status: status.into(),
+                    code: -1,
+                },
+                false,
+                None,
+            );
+            let card = book.overlay(&tab).gone;
+            for event in [
+                EngineEvent::LoadingChanged {
+                    tab: live,
+                    loading: true,
+                },
+                EngineEvent::UrlChanged {
+                    tab: live,
+                    url: "https://next.test/".into(),
+                },
+                EngineEvent::LoadFailed {
+                    tab: live,
+                    url: String::new(),
+                    code: -3,
+                    description: "aborted".into(),
+                },
+                EngineEvent::LoadingChanged {
+                    tab: live,
+                    loading: false,
+                },
+            ] {
+                book.apply(&tab, &event, false, None);
+                assert_eq!(book.overlay(&tab).gone, card);
+            }
+            assert!(book.apply(
+                &tab,
+                &EngineEvent::DocumentCommitted { tab: live },
+                false,
+                None
+            ));
+            assert_eq!(book.overlay(&tab).gone, None);
+        }
+    }
+
+    #[test]
     fn a_crash_shows_the_sad_tab_until_the_page_loads_again() {
         let mut book = PageOverlayBook::default();
         let tab = TabId::new("t");
@@ -302,10 +358,7 @@ mod tests {
         assert!(!book.apply(&tab, &gone, true, None));
         assert!(book.apply(&tab, &gone, false, None));
         assert_eq!(book.overlay(&tab).gone, Some(PageGone::Crashed));
-        let reload = EngineEvent::LoadingChanged {
-            tab: engine_tab(),
-            loading: true,
-        };
+        let reload = EngineEvent::DocumentCommitted { tab: engine_tab() };
         assert!(book.apply(&tab, &reload, false, None));
         assert_eq!(book.overlay(&tab).gone, None);
         let failed = EngineEvent::RendererGone {

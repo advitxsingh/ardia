@@ -130,8 +130,9 @@ impl AppCoordinator {
                 } else if was_held {
                     self.webkit_update_sight(tab);
                 }
-                let changed = self.bridge.lock().media.book.set_pip(tab, active);
+                let changed = self.bridge.lock().media.pip_reported(tab, active);
                 if changed {
+                    self.publish_tab_uses();
                     self.signal.emit(HostTopics::PAGE);
                     self.wake_lifecycle();
                 }
@@ -345,7 +346,9 @@ impl AppCoordinator {
             }
             services::run(tab, None, &code, None);
         }
-        if self.bridge.lock().media.book.set_pip(tab, false) {
+        let changed = self.bridge.lock().media.ask_pip_to_close(tab);
+        if changed {
+            self.publish_tab_uses();
             self.signal.emit(HostTopics::PAGE);
             self.wake_lifecycle();
         }
@@ -363,24 +366,6 @@ impl AppCoordinator {
                 c.webkit_reconsider_sight();
             }
         });
-    }
-
-    #[cfg(target_os = "macos")]
-    pub(crate) fn webkit_focus_held_full_screen(&self, pip_key_window: Option<usize>) -> bool {
-        let state = self.store().snapshot();
-        let Some(window_id) = crate::menu_bridge::focused_window(&state) else {
-            return false;
-        };
-        let Some(window) = state.window(window_id.as_str()) else {
-            return false;
-        };
-        let owner = self
-            .engine_window(&window.id)
-            .and_then(|engine_window| self.hosted_native_window(engine_window))
-            .map(|native| native.handle());
-        crate::reconcile::shown_tabs(&state, window)
-            .iter()
-            .any(|tab| crate::webkit::page::focus_fullscreen_window(tab, owner, pip_key_window))
     }
 
     pub(crate) fn webkit_reconsider_sight(&self) {
@@ -576,6 +561,7 @@ mod tests {
     use ardia_state::actions::Action;
     use ardia_state::ids::IdGen;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
+    use ardia_state::tab_use::TabUse;
     use ardia_state::windows::WindowKind;
     use ardia_state::{BrowserState, BrowserStore};
     use serde_json::json;
@@ -650,6 +636,25 @@ mod tests {
             });
         }
         app.webkit_media_closed(&tab);
+    }
+
+    #[test]
+    fn a_picture_in_picture_video_counts_as_in_use_until_it_closes_or_its_page_goes() {
+        let (app, tab) = live_pip_tab("pip-close-ignored-tab");
+        let in_use = || app.store().snapshot().tabs[&tab].live.in_use;
+        let ends: [&dyn Fn(); 3] = [
+            &|| send_pip(&app, &tab, "main", true, json!({"active": false})),
+            &|| app.webkit_media_committed(&tab),
+            &|| app.webkit_media_closed(&tab),
+        ];
+        for end in ends {
+            send_pip(&app, &tab, "main", true, json!({"active": true}));
+            app.webkit_close_pip(&tab, None);
+            assert!(!app.media_pip_open_for(&tab), "the button is ready again");
+            assert_eq!(in_use(), TabUse::PICTURE_IN_PICTURE);
+            end();
+            assert_eq!(in_use(), TabUse::NONE);
+        }
     }
 
     #[test]

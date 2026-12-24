@@ -23,6 +23,62 @@ fn the_config_folder_follows_an_absolute_xdg_config_home_and_falls_back_to_home(
 }
 
 #[test]
+fn the_command_lines_linux_folder_sits_inside_the_config_folder_or_its_override() {
+    let config = Path::new("/home/someone/.config/ardia");
+    for home in [None, Some(""), Some("relative")] {
+        let home = home.map(std::ffi::OsStr::new);
+        assert_eq!(nested_config_dir(config, home), config.join("config"));
+    }
+    let moved = std::ffi::OsStr::new("/elsewhere");
+    assert_eq!(
+        nested_config_dir(config, Some(moved)),
+        Path::new("/elsewhere/ardia/config")
+    );
+    let data = Path::new("/scratch/data");
+    assert_eq!(
+        command_line_config_dir(&data.join("config"), Some(data)),
+        None
+    );
+}
+
+#[test]
+fn a_file_is_taken_from_the_first_folder_that_has_it_and_the_others_are_counted() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = ["own", "nested", "home"].map(|name| root.path().join(name));
+    for folder in &folders {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let look = || {
+        first_present("hooks.json", folders.iter().chain(&folders).cloned())
+            .map(|found| (found.path, found.ignored))
+    };
+    assert_eq!(look(), None);
+    for (at, folder) in folders.iter().enumerate().rev() {
+        std::fs::write(folder.join("hooks.json"), "{}").unwrap();
+        assert_eq!(
+            look(),
+            Some((folder.join("hooks.json"), folders.len() - 1 - at))
+        );
+    }
+}
+
+#[test]
+fn only_a_file_that_is_surely_missing_gives_way_to_the_next_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let [endless, file, next] = ["endless", "file", "next"].map(|name| root.path().join(name));
+    std::os::unix::fs::symlink(&endless, &endless).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir(&next).unwrap();
+    std::fs::write(next.join("hooks.json"), "{}").unwrap();
+    let chosen = |first: &Path| {
+        first_present("hooks.json", [first.to_owned(), next.clone()].into_iter())
+            .map(|found| found.path)
+    };
+    assert_eq!(chosen(&file), Some(next.join("hooks.json")));
+    assert_eq!(chosen(&endless), Some(endless.join("hooks.json")));
+}
+
+#[test]
 fn the_account_home_comes_from_the_system_when_home_is_unset() {
     let home = account_home().expect("the test account has a home folder");
     assert!(home.is_absolute());
@@ -155,5 +211,34 @@ fn every_platform_installs_a_plugin_folder_never_the_standalone_command() {
             );
             assert!(entry.v3, "{} {platform} is a manifest 3 plugin", entry.name);
         }
+    }
+}
+
+#[test]
+fn a_pinned_windows_plugin_folder_is_offered_with_its_release_url() {
+    let mut doc: serde_json::Value = serde_json::from_str(PIN_TEXT).unwrap();
+    let cli = doc["plugins"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|plugin| plugin["name"] == "cli")
+        .unwrap();
+    let version = cli["version"].as_str().unwrap().to_owned();
+    let release = cli["release"].as_str().unwrap().to_owned();
+    for platform in ["windows-x64", "windows-arm64"] {
+        cli["artifacts"][platform] = serde_json::json!({
+            "file": format!("cli-plugin-{version}-{platform}.tar.gz"),
+            "sha256": "a".repeat(64),
+        });
+    }
+    let text = doc.to_string();
+    for platform in ["windows-x64", "windows-arm64"] {
+        let entry = parse_pin_for(&text, platform)
+            .into_iter()
+            .find(|entry| entry.name == "cli")
+            .unwrap_or_else(|| panic!("Command Line pinned for {platform} isn't offered there"));
+        let expected = format!("{release}/cli-plugin-{version}-{platform}.tar.gz");
+        assert_eq!(entry.url.as_deref(), Some(expected.as_str()));
+        assert!(entry.v3 && entry.reserved_programs.iter().any(|p| p == "ardia"));
     }
 }

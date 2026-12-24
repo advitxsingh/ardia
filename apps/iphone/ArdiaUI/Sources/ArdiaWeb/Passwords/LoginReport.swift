@@ -1,3 +1,5 @@
+import ArdiaDesign
+import CoreGraphics
 import Foundation
 
 nonisolated public enum LoginReport: Hashable, Sendable {
@@ -83,6 +85,17 @@ nonisolated public struct LoginOffer: Hashable, Sendable {
   }
 }
 
+nonisolated enum LoginOfferPlacement {
+  static func isCovered(tabID: String, peekSourceID: String?) -> Bool {
+    tabID == peekSourceID
+  }
+
+  static func bottomPadding(resting: CGFloat, container: CGRect, keyboardTop: CGFloat?) -> CGFloat {
+    guard let keyboardTop, keyboardTop < container.maxY else { return resting }
+    return max(resting, container.maxY - keyboardTop + Spacing.tight)
+  }
+}
+
 nonisolated public struct SaveOffer: Hashable, Sendable {
   public let id: UUID
   public let origin: LoginOrigin
@@ -101,11 +114,17 @@ nonisolated public enum SaveDecision: Hashable, Sendable {
   case update
 }
 
+nonisolated public enum SaveOutcome: Hashable, Sendable {
+  case saved
+  case cancelled
+  case failed
+}
+
 @MainActor public protocol LoginVault: AnyObject {
   var offersToSave: Bool { get }
   func logins(for origin: LoginOrigin) async -> [SavedLogin]
   func decide(origin: LoginOrigin, username: String, password: String) async -> SaveDecision
-  func save(origin: LoginOrigin, username: String, password: String) async -> Bool
+  func save(origin: LoginOrigin, username: String, password: String) async -> SaveOutcome
   func password(for login: SavedLogin, origin: LoginOrigin) async -> String?
 }
 
@@ -114,7 +133,7 @@ nonisolated public enum SaveDecision: Hashable, Sendable {
   public var offersToSave: Bool { false }
   public func logins(for origin: LoginOrigin) async -> [SavedLogin] { [] }
   public func decide(origin: LoginOrigin, username: String, password: String) async -> SaveDecision { .none }
-  public func save(origin: LoginOrigin, username: String, password: String) async -> Bool { false }
+  public func save(origin: LoginOrigin, username: String, password: String) async -> SaveOutcome { .failed }
   public func password(for login: SavedLogin, origin: LoginOrigin) async -> String? { nil }
 }
 

@@ -1,7 +1,11 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import Foundation
+import os
 
 nonisolated public final class CoordinatedSyncFolder: SyncFolder {
+  private static let log = Logger(subsystem: AppIdentity.current.bundleRoot, category: "sync")
+
   public let root: URL
   public let watcher: SyncFolderWatcher
   private let scope: URL
@@ -40,6 +44,7 @@ nonisolated public final class CoordinatedSyncFolder: SyncFolder {
     if writing {
       coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { url in
         result = Result { try body(url) }
+        watcher.noteWritten(url)
       }
     } else {
       coordinator.coordinate(readingItemAt: url, options: options, error: &coordinationError) { url in
@@ -59,6 +64,14 @@ nonisolated public final class CoordinatedSyncFolder: SyncFolder {
 
   static func folderError(_ error: any Error) -> SyncFolderError {
     let error = error as NSError
+    let mapped = mappedError(error)
+    if mapped == .Unavailable || mapped == .Unexpected {
+      log.error("sync.folder.access domain=\(error.domain, privacy: .public) code=\(error.code, privacy: .public)")
+    }
+    return mapped
+  }
+
+  private static func mappedError(_ error: NSError) -> SyncFolderError {
     if error.domain == NSCocoaErrorDomain {
       switch error.code {
       case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return .Missing
@@ -86,7 +99,7 @@ nonisolated public final class CoordinatedSyncFolder: SyncFolder {
       return contents.prefix(20_000).map { item in
         let values = try? item.resourceValues(forKeys: Set(keys))
         let status = values?.ubiquitousItemDownloadingStatus
-        let downloaded = status == nil || status == .current || status == .downloaded
+        let downloaded = SyncFolderWatcher.ContentIdentity.readable(status)
         return FolderEntry(
           name: item.lastPathComponent,
           directory: values?.isDirectory ?? false,

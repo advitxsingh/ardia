@@ -2,7 +2,9 @@ pub mod choice;
 pub mod client;
 pub mod consent;
 pub mod context;
-pub mod counted;
+pub use context::runtime::counted;
+#[path = "counted.rs"]
+mod counted_shared;
 pub mod counts;
 pub mod crash;
 pub mod daily;
@@ -123,7 +125,9 @@ fn launch_events_later(
     let scope = scope::Carried::here();
     let spawned = std::thread::Builder::new()
         .name("ardia-telemetry-launch".into())
-        .spawn(move || scope.run(|| run(&queued)));
+        .spawn(ardia_platform::scheduling::background(move || {
+            scope.run(|| run(&queued))
+        }));
     if spawned.is_err() {
         run(&job);
     }
@@ -377,6 +381,18 @@ fn local_store_report(
         consent,
         CaptureOptions::default(),
     )
+}
+
+pub fn expect_session_end(expected: bool, deadline: std::time::Instant) -> bool {
+    client().is_none_or(|client| {
+        let mut note = Map::from_iter([("sessionOpen".to_owned(), json!(!expected))]);
+        if expected {
+            note.insert("lastQuitAt".to_owned(), json!(ids::now_ms()));
+            emit_usage(consent_now().as_ref());
+        }
+        client.save_fields(note);
+        client.persist_by(deadline)
+    })
 }
 
 pub fn begin_ending() {

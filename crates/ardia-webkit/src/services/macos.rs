@@ -11,8 +11,10 @@ use objc2_web_kit::{
     WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 
-use super::*;
 use crate::WebKitEvent;
+use crate::services::*;
+use ardia_state::TabId;
+use serde_json::Value;
 
 thread_local! {
     static FRAMES: RefCell<HashMap<(TabId, String), Retained<WKFrameInfo>>> = RefCell::new(HashMap::new());
@@ -133,7 +135,7 @@ pub fn message_json(body: &AnyObject) -> Option<Value> {
 fn frame_origin(frame: &WKFrameInfo) -> Option<String> {
     unsafe {
         let origin = frame.securityOrigin();
-        super::origin_of(
+        origin_of(
             &origin.protocol().to_string(),
             &origin.host().to_string(),
             origin.port(),
@@ -315,12 +317,12 @@ pub fn page_secure(tab: &TabId) -> bool {
 
 pub fn page_url(tab: &TabId) -> Option<String> {
     let web = crate::page::web_of(tab)?;
-    let url = unsafe { web.URL() }?;
+    let url = crate::page::shown_address(&web)?;
     url.absoluteString().map(|s| s.to_string())
 }
 
 pub fn page_loading(tab: &TabId) -> bool {
-    crate::page::web_of(tab).is_some_and(|web| unsafe { web.isLoading() })
+    crate::page::web_of(tab).is_some_and(|web| crate::page::still_loading(&web))
 }
 
 pub fn frame_is_secure(tab: &TabId, key: &str) -> bool {
@@ -353,5 +355,8 @@ pub fn is_main_frame(tab: &TabId, key: &str) -> bool {
 #[test]
 fn native_classes_match_their_protocols() {
     use objc2::ClassType as _;
-    crate::native_audit::assert_conforms(AutofillHandler::class(), &[c"WKScriptMessageHandler"]);
+    crate::platform::native_audit::assert_conforms(
+        AutofillHandler::class(),
+        &[c"WKScriptMessageHandler"],
+    );
 }

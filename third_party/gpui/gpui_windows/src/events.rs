@@ -70,6 +70,7 @@ impl DrawCoordinator {
             None
         } else {
             self.drawing.set(true);
+            crate::fast::frame_schedule::begin_draw(self);
             Some(DrawWindowGuard { coordinator: self })
         }
     }
@@ -82,6 +83,7 @@ struct DrawWindowGuard<'a> {
 impl Drop for DrawWindowGuard<'_> {
     fn drop(&mut self) {
         self.coordinator.drawing.set(false);
+        crate::fast::frame_schedule::end_draw(self.coordinator);
     }
 }
 
@@ -330,6 +332,7 @@ impl WindowsWindowInner {
                 );
             }
         }
+        gpui::main_loop::modal_loop_entered();
         None
     }
 
@@ -337,6 +340,7 @@ impl WindowsWindowInner {
         unsafe {
             KillTimer(Some(handle), SIZE_MOVE_LOOP_TIMER_ID).log_err();
         }
+        gpui::main_loop::modal_loop_exited();
         None
     }
 
@@ -373,6 +377,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
+        release_a11y(&self.state.a11y, handle);
         self.state.window_icon.forget_taskbar(handle);
         self.native_views.detach_all(handle);
         crate::fast::teardown::on_destroy(&self.state.fast_teardown, handle);
@@ -939,12 +944,13 @@ impl WindowsWindowInner {
             return None;
         }
 
-        let top_inset = if self.state.is_maximized() {
-            get_frame_thicknessx(unsafe { GetDpiForWindow(handle) })
-        } else {
-            0
-        };
-        Some(crate::window_frame::keep_client_top(handle, wparam, lparam, top_inset).0)
+        if self.state.is_maximized() {
+            let top_inset = get_frame_thicknessx(unsafe { GetDpiForWindow(handle) });
+            return Some(
+                crate::window_frame::fit_maximized_client(handle, wparam, lparam, top_inset).0,
+            );
+        }
+        Some(crate::window_frame::keep_client_top(handle, wparam, lparam, 0).0)
     }
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
@@ -1053,6 +1059,8 @@ impl WindowsWindowInner {
                 let work_area = monitor_info.rcWork;
                 let width = work_area.right - work_area.left;
                 let height = work_area.bottom - work_area.top;
+                let overhang_x = get_frame_thicknessx(u32::from(wparam.loword()));
+                let overhang_y = get_frame_thicknessy(u32::from(wparam.loword()));
 
                 // Update the window size to match the new monitor work area
                 // This will trigger WM_SIZE which will handle the size change
@@ -1060,10 +1068,10 @@ impl WindowsWindowInner {
                     SetWindowPos(
                         handle,
                         None,
-                        work_area.left,
-                        work_area.top,
-                        width,
-                        height,
+                        work_area.left - overhang_x,
+                        work_area.top - overhang_y,
+                        width + 2 * overhang_x,
+                        height + 2 * overhang_y,
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                     )
                     .context("unable to set maximized window position after dpi has changed")
@@ -1072,6 +1080,12 @@ impl WindowsWindowInner {
 
                 // SetWindowPos may not send WM_SIZE for maximized windows in some cases,
                 // so we manually update the size to ensure proper rendering
+                let mut client = RECT::default();
+                let (width, height) = if unsafe { GetClientRect(handle, &mut client) }.is_ok() {
+                    (client.right - client.left, client.bottom - client.top)
+                } else {
+                    (width, height)
+                };
                 let device_size = size(DevicePixels(width), DevicePixels(height));
                 self.handle_size_change(device_size, new_scale_factor, true);
             }

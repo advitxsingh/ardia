@@ -730,8 +730,11 @@
   "closedTopAppTiles": true,
   "cmdClickCreatesTabGroup": false,
   "commandBarHistory": true,
+  "commandBarSwitchToTab": true,
   "commandBarPlacement": "field",
+  "commandBarShowPinned": null,
   "commandBarStart": {},
+  "newTabCommandBar": "expanded",
   "commandScrollZoom": true,
   "defaultPageZoom": 1,
   "compactCliPill": true,
@@ -761,6 +764,7 @@
   "launchActions": [],
   "littleArdiaOpensNewTabLinks": true,
   "littleArdiaShortcutFromAnyApp": false,
+  "littleArdiaStaysOnTop": true,
   "littleArdiaSize": [
    900,
    640

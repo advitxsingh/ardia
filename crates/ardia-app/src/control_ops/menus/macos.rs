@@ -4,7 +4,8 @@ use ardia_engine::macos::menu::{MenuEntry, MenuItem, MenuRole};
 use ardia_state::{BrowserState, EntryId};
 use serde_json::{Value, json};
 
-use super::{AppCoordinator, ControlError};
+use crate::coordinator::AppCoordinator;
+use crate::ipc::ControlError;
 use crate::menu_bridge::native;
 
 pub const PROBE: &str = "\u{1F}probe";
@@ -29,7 +30,7 @@ fn probe() -> MenuEntry {
     }
 }
 
-pub fn rows(
+pub fn menu_bar_rows(
     state: &BrowserState,
     recently_closed: &[(EntryId, String)],
     tile_pin: bool,
@@ -261,10 +262,10 @@ fn render(nodes: &[Node], path: &[usize], titles: &[String]) -> Vec<Value> {
     out
 }
 
-pub(super) fn menu_catalog(app: &AppCoordinator) -> Result<Vec<Value>, ControlError> {
-    let state = app.store().snapshot();
+pub(crate) fn menu_catalog(app: &AppCoordinator) -> Result<Vec<Value>, ControlError> {
+    let state = app.shown_state();
     let tile_pin = app.command_enabled("togglePin", Some("tile"));
-    Ok(rows(
+    Ok(menu_bar_rows(
         &state,
         &app.recently_closed(),
         tile_pin,

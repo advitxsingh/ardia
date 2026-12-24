@@ -82,6 +82,8 @@ import com.ardia.mobile.SettingValue
 import com.ardia.mobile.barPresentation
 import com.ardia.mobile.displayUrl
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -95,7 +97,9 @@ fun BrowsingSurface(browser: Browser, page: Page?, miniPlayer: MiniPlayerView, d
     val reduceMotion = LocalReduceMotion.current
     val pager = rememberTabSwipeController()
     val frozenSwipe by browser.frozenSwipe.collectAsState()
-    val line = remember(snapshot, selected?.isPrivate, frozenSwipe) {
+    val settings by browser.store.settingValues.collectAsState()
+    val grid = (settings[SettingKey.DECK_GRID] as? SettingValue.Bool)?.v1 == true
+    val line = remember(snapshot, selected?.isPrivate, frozenSwipe, grid) {
         selected?.let { browser.swipeLine(it.isPrivate) }.orEmpty()
     }
     val index = remember(line, selected?.id) {
@@ -153,8 +157,10 @@ fun BrowsingSurface(browser: Browser, page: Page?, miniPlayer: MiniPlayerView, d
     }
     fun incoming(cardSide: Int): IncomingPose =
         TabSwipePhysics.incomingPose(cardSide, pager.offset.value, pager.width, hasLeft, hasRight, reduceMotion)
-    val pageState = page?.state?.collectAsState()?.value
-    val docked = pageState?.hasBottomBar == true
+    val dockedFlow = remember(page) {
+        page?.state?.map { it.hasBottomBar }?.distinctUntilChanged()
+    }
+    val docked = dockedFlow?.collectAsState(initial = page?.state?.value?.hasBottomBar == true)?.value == true
     BrowsingScaffold(browser, page, miniPlayer, pager, docked = docked, trayColor = trayColor) {
         Box(
             Modifier
@@ -307,7 +313,7 @@ fun PageLayer(browser: Browser, page: Page?) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val settings by browser.store.settingValues.collectAsState()
                 val swipe = swipeModeOf((settings[SettingKey.SWIPE_NAVIGATION] as? SettingValue.Text)?.v1)
-                if (page != null) key(page.id) { PinchPageHost(page, browser.reading, swipe, browser::showDeck) }
+                if (page != null) PinchPageHost(page, browser.reading, swipe, browser::showDeck)
             }
         }
     }
@@ -357,8 +363,6 @@ fun barModel(browser: Browser, state: PageState, tabUrl: String, tabFavicon: Str
         isPrivate = isPrivate,
         insecure = state.security == PageSecurity.Insecure || state.security == PageSecurity.Mixed,
         tabCount = tabCount,
-        canGoBack = state.canGoBack,
-        canGoForward = state.canGoForward,
         progress = state.progress,
         loading = state.isLoading,
     )
@@ -419,8 +423,6 @@ fun BrowsingBar(
         tab.faviconUrl,
         state.isLoading,
         state.progress,
-        state.canGoBack,
-        state.canGoForward,
         state.security,
         tab.isPrivate,
         line.size,
@@ -507,12 +509,10 @@ fun BrowsingBar(
                                 recentTabs = recent,
                                 onTabs = browser::showDeck,
                                 onPickTab = browser::showTab,
-                                onNewTab = browser::newTab,
+                                onNewTab = { browser.newTabLike(tab) },
                                 onCloseTab = { browser.closeTab(tab.id) },
                                 onAddress = browser::editAddress,
                                 onMenu = browser::openPageMenu,
-                                onBack = { page?.goBack() },
-                                onForward = { page?.goForward() },
                                 onStep = browser::step,
                                 onSwipeUp = browser::showDeck,
                                 pager = pager,

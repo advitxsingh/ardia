@@ -1,9 +1,11 @@
-use ardia_ui::window::swipe_overlay::SwipeHaptic;
+use ardia_ui::window::swipe_overlay::{DetentWeight, SwipeHaptic};
 
 pub fn haptic(_pattern: SwipeHaptic) {}
 
-pub(super) fn system_swipe_enabled() -> bool {
+pub fn detent(_fallback: SwipeHaptic, _weight: DetentWeight) {}
+
+pub(crate) fn system_swipe_enabled() -> bool {
     false
 }
 
-pub(super) fn install_monitor() {}
+pub(crate) fn install_monitor() {}

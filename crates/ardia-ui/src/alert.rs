@@ -8,14 +8,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, FocusHandle, FontWeight, IntoElement, KeyDownEvent,
-    ParentElement, Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, size,
+    App, AppContext as _, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, ParentElement,
+    Pixels, Render, SharedString, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions, div, point, prelude::*, size,
 };
 
 use crate::look::{Look, Palette};
 use crate::primitives::controls::{ButtonKind, PushButton};
-use crate::primitives::tokens::{line_height, radius, space, type_size};
+use crate::primitives::tokens::{radius, space};
 use crate::scale::px;
 
 pub const WIDTH: f32 = 260.0;
@@ -250,12 +250,10 @@ impl Render for AlertView {
             .items_center()
             .p(px(INSET))
             .child(
-                div()
+                TextRole::BodyStrong
+                    .apply(div())
                     .w_full()
                     .text_center()
-                    .font_weight(FontWeight::BOLD)
-                    .text_size(px(type_size::body()))
-                    .line_height(px(line_height::body()))
                     .text_color(p.text)
                     .child(self.spec.title.clone()),
             )
@@ -392,7 +390,15 @@ pub fn open_alert(
     on_choice: impl FnMut(usize, &mut App) -> AfterChoice + 'static,
     on_closed: impl FnOnce(&mut App) + 'static,
 ) -> anyhow::Result<WindowHandle<AlertView>> {
-    open_alert_with(cx, spec, default_palette, on_choice, on_closed)
+    let alert = open_alert_with(cx, spec, default_palette, on_choice, on_closed)?;
+    alert.update(cx, |_, window, cx| {
+        cx.observe_window_appearance(window, |view, window, cx| {
+            view.p = default_palette(window.appearance());
+            cx.notify();
+        })
+        .detach();
+    })?;
+    Ok(alert)
 }
 
 pub fn open_alert_with(
@@ -607,6 +613,26 @@ mod tests {
         cx.run_until_parked();
         let painted = handle.read_with(cx, |view, _| view.p.panel).expect("open");
         assert_eq!(painted, dark.panel);
+    }
+
+    #[gpui::test]
+    fn an_alert_of_its_own_follows_the_system_when_it_turns_dark(cx: &mut TestAppContext) {
+        let handle = cx
+            .update(|cx| open_alert(cx, spec(), |_, _| AfterChoice::Close, |_| {}))
+            .expect("opened");
+        cx.run_until_parked();
+        let visual = VisualTestContext::from_window(handle.into(), cx);
+        let painted = |visual: &VisualTestContext| {
+            handle
+                .read_with(visual, |view, _| view.p.panel)
+                .expect("open")
+        };
+        let light = default_palette(gpui::WindowAppearance::Light).panel;
+        assert_eq!(painted(&visual), light);
+        visual.simulate_appearance_change(gpui::WindowAppearance::Dark);
+        visual.run_until_parked();
+        let dark = default_palette(gpui::WindowAppearance::Dark).panel;
+        assert_eq!(painted(&visual), dark);
     }
 
     #[test]

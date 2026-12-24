@@ -25,9 +25,12 @@ define_class!(
 
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
             unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                self.track_stop(StoppedLoad::started);
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
+                let by = drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
                 self.queue_navigation();
+                pass_on_held_stop(self, web, navigation, by);
             }
 
             #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
@@ -39,6 +42,9 @@ define_class!(
 
             #[unsafe(method(webView:didCommitNavigation:))]
             unsafe fn committed(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                with_safety(self, |s| {
+                    s.strict_url = s.pending_block_pages.committed_strict_url(navigation);
+                });
                 self.on_commit(web, self.finish_site_data_navigation(navigation));
             }
 
@@ -60,6 +66,10 @@ define_class!(
                 navigation: Option<&WKNavigation>,
                 error: &NSError,
             ) {
+                self.track_stop(StoppedLoad::settled);
+                if let Some(navigation) = navigation {
+                    with_safety(self, |s| s.pending_block_pages.failed(navigation));
+                }
                 if self.finish_site_data_navigation(navigation) {
                     self.emit(WebKitEvent::PendingLoadEnded);
                 }
@@ -78,6 +88,9 @@ define_class!(
 
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
+                self.track_stop(StoppedLoad::settled);
+                with_safety(self, |s| s.pending_block_pages.clear());
+                self.ivars().early_stop.borrow_mut().process_gone();
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()
@@ -330,6 +343,9 @@ crate::context_menu::mac::present(
             fn flush(&self) {
                 self.ivars().queued.set(false);
                 if let Some(web) = self.web() {
+                    if self.ivars().stopped_load.get().owes_stop() {
+                        stop_load(self, &web);
+                    }
                     let mut nav = snapshot(&web);
                     if let Some(color) = self.ivars().reported_theme.borrow().clone() {
                         nav.theme_color = Some(color);
@@ -367,9 +383,7 @@ crate::context_menu::mac::present(
 
             #[unsafe(method(ardiaLoadUrl:))]
             fn load_url_later(&self, url: &NSString) {
-                if let Some(web) = self.web() {
-                    start_loading(&web, &url.to_string());
-                }
+                queue_delegate_load(self, url.to_string());
             }
 
             #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
