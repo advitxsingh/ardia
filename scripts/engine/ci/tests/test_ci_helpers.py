@@ -1317,40 +1317,6 @@ class SyncHydrateBaseTest(Scratch):
         self.assertTrue((self.base / "chrome/new.cc").exists())
         self.assertFalse((self.base / "chrome/seed_created.cc").exists())
 
-    def test_sync_verifies_against_materialized_want_without_running_series_check(self):
-        from unittest.mock import patch
-        src = self.tmp / "cb/chromium_git/chromium/src"
-        src.mkdir(parents=True)
-        write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
-        inventory = {"patches": [], "files": ["chrome/a.cc"], "dirs": ["ardia"], "created": ["chrome/a.cc"], "last": "step"}
-
-        def fake_series(_env, *args):
-            self.assertEqual(args[0], "materialize")
-            want = pathlib.Path(args[3])
-            write(want / "chrome/a.cc", "patched")
-            write(want / "ardia/layer.cc", "layer")
-
-        with patch.object(sync_tree.series_inventory, "inventory", return_value=inventory), \
-                patch.object(sync_tree, "run_series", side_effect=fake_series) as run_series_mock, \
-                patch.object(sys, "argv", ["sync_tree.py", "--src", str(src), "--base", str(self.base),
-                                           "--platform", "mac", "--cpu", "arm64"]):
-            sync_tree.main()
-        self.assertEqual(run_series_mock.call_count, 1)
-        self.assertEqual((src / "chrome/a.cc").read_text(), "patched")
-        self.assertEqual((src / "ardia/layer.cc").read_text(), "layer")
-
-        want = self.tmp / "verify-want"
-        write(want / "chrome/a.cc", "patched")
-        write(want / "ardia/layer.cc", "layer")
-        sync_tree.verify_synced(src, want, inventory)
-        write(src / "chrome/a.cc", "tampered")
-        with self.assertRaises(SystemExit):
-            sync_tree.verify_synced(src, want, inventory)
-        write(src / "chrome/a.cc", "patched")
-        write(src / "ardia/stale.cc", "extra")
-        with self.assertRaises(SystemExit):
-            sync_tree.verify_synced(src, want, inventory)
-
     def test_a_file_the_series_touched_before_is_never_taken_from_the_tree(self):
         write(self.tree / "chrome/patched.cc", "patched by an earlier series")
         self.assertEqual(self.hydrate(["chrome/patched.cc"], {"paths": ["chrome/patched.cc"]}), [])
@@ -1489,13 +1455,33 @@ class SyncHydrateBaseTest(Scratch):
         write(want / "chrome/a.cc", "patched")
         write(want / "ardia/layer.cc", "layer")
         sync_tree.verify_synced(src, want, inventory)
-        write(src / "chrome/a.cc", "tampered")
+        st = (src / "chrome/a.cc").stat()
+        write(src / "chrome/a.cc", "PATCHED")
+        os.utime(src / "chrome/a.cc", ns=(st.st_atime_ns, st.st_mtime_ns))
         with self.assertRaises(SystemExit):
             sync_tree.verify_synced(src, want, inventory)
         write(src / "chrome/a.cc", "patched")
         write(src / "ardia/stale.cc", "extra")
         with self.assertRaises(SystemExit):
             sync_tree.verify_synced(src, want, inventory)
+
+    def test_sync_rejects_duplicate_last_step_name(self):
+        from unittest.mock import patch
+        src = self.tmp / "cb/chromium_git/chromium/src"
+        src.mkdir(parents=True)
+        write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
+        for bad in (
+            {"patches": ["dup.patch", "dup.patch"], "files": [], "dirs": [], "created": [], "last": "dup.patch"},
+            {"patches": ["a.patch"], "steps": ["a.patch", "engine/ardiacore", "engine/ardiacore"], "files": [], "dirs": [], "created": [], "last": "engine/ardiacore"},
+            {"patches": [], "steps": [], "files": [], "dirs": [], "created": [], "last": ""},
+        ):
+            with patch.object(sync_tree.series_inventory, "inventory", return_value=bad), \
+                    patch.object(sync_tree, "run_series") as run_series_mock, \
+                    patch.object(sys, "argv", ["sync_tree.py", "--src", str(src), "--base", str(self.base),
+                                               "--platform", "mac", "--cpu", "arm64"]):
+                with self.assertRaises(SystemExit):
+                    sync_tree.main()
+            self.assertEqual(run_series_mock.call_count, 0)
 
 
 class MtimeRescueTest(Scratch):
@@ -2506,11 +2492,51 @@ exit 99
             env=env, capture_output=True, text=True,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("no engine artifacts in run 123", res.stdout)
         self.assertEqual((work / "stored.json").read_text().strip(), "[]")
         recorded = calls.read_text().splitlines()
         self.assertEqual(len(recorded), 1, recorded)
         self.assertIn("actions/runs/123/artifacts", recorded[0])
         self.assertFalse(any("sudo" in line or "release" in line for line in recorded), recorded)
+
+    def test_store_pr_engines_fails_when_github_api_errors_at_start_or_mid_pagination(self):
+        for mode, body in (
+            ("start", 'echo "gh: HTTP 500" >&2; exit 1'),
+            ("mid-empty", 'printf "" ; echo "gh: page 2 failed" >&2; exit 1'),
+            ("mid-partial", 'printf "10 engine-linux-x64 1234\\n"; echo "gh: page 2 failed" >&2; exit 1'),
+        ):
+            case_dir = self.tmp / f"case-{mode}"
+            bin_dir = case_dir / "bin"
+            calls = case_dir / "calls.log"
+            write(bin_dir / "gh", f"""#!/bin/bash
+printf 'gh %s\\n' "$*" >>"{calls}"
+if [ "$1" = api ]; then
+  {body}
+fi
+exit 99
+""", 0o755)
+            write(bin_dir / "sudo", f"""#!/bin/bash
+printf 'sudo %s\\n' "$*" >>"{calls}"
+exit 99
+""", 0o755)
+            work = case_dir / "work"
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "GITHUB_REPOSITORY": "ardia-browser/ardia",
+                "GH_TOKEN": "tok",
+                "ENGINES_TOKEN": "etok",
+                "AGE_IDENTITY": "AGE-SECRET-KEY-1TEST",
+            }
+            res = subprocess.run(
+                [str(CI / "store-pr-engines.sh"), "--run", "456", "--attempt", "456-1", "--pr", "77",
+                 "--head", "a" * 40, "--engines", "ardia-browser/engines", "--work", str(work)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0, (mode, res.stdout, res.stderr))
+            self.assertNotIn("no engine artifacts in run 456", res.stdout, mode)
+            recorded = calls.read_text().splitlines()
+            self.assertEqual(len(recorded), 1, (mode, recorded))
+            self.assertFalse(any("sudo" in line or "release" in line for line in recorded), (mode, recorded))
 
     def test_seal_artifact_disables_homebrew_auto_update_on_darwin(self):
         source = (CI / "seal-artifact.sh").read_text()

@@ -226,10 +226,17 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const workflow = YAML.parse(text);
   assert.equal(workflow.env.KANI_VERSION, readRegistry().kani);
   assert.ok(workflow.on.schedule.length, "every suite runs on a schedule");
-  const checkout = workflow.jobs.plan.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
-  assert.equal(checkout.with.filter, "blob:none");
-  assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
-  const planSparse = checkout.with["sparse-checkout"].trim().split("\n").map((line) => line.trim());
+  const planCheckouts = workflow.jobs.plan.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(planCheckouts.length, 2, "plan uses sparse checkout on pull_request and full checkout on schedule/dispatch");
+  const prCheckout = planCheckouts.find((step) => step.if === "github.event_name == 'pull_request'");
+  const fullCheckout = planCheckouts.find((step) => step.if === "github.event_name != 'pull_request'");
+  assert.ok(prCheckout && fullCheckout);
+  assert.equal(prCheckout.with["fetch-depth"], 2);
+  assert.equal(prCheckout.with.filter, "blob:none");
+  assert.equal(prCheckout.with["sparse-checkout-cone-mode"], false);
+  assert.equal(fullCheckout.with.filter, "blob:none");
+  assert.equal(fullCheckout.with["sparse-checkout"], undefined, "scheduled and dispatched runs check out every tracked source for coverage");
+  const planSparse = prCheckout.with["sparse-checkout"].trim().split("\n").map((line) => line.trim());
   assert.deepEqual(planSparse, [
     "/Cargo.toml",
     "/Cargo.lock",

@@ -247,6 +247,7 @@ def hydrate_base(tree, base, inventory, previous, is_tracked=None):
 
 
 def verify_synced(tree, want, inventory):
+    filecmp.clear_cache()
     expected = set(inventory["files"]) | files_under(want, inventory["dirs"])
     actual = files_under(tree, inventory["dirs"])
     differ = []
@@ -256,6 +257,17 @@ def verify_synced(tree, want, inventory):
     if differ:
         preview = "\n".join(f"  {rel}" for rel in differ[:50])
         sys.exit(f"sync: {len(differ)} path(s) differ after reconcile:\n{preview}")
+
+
+def require_unique_last_step(inventory):
+    last = inventory.get("last", "")
+    if not last:
+        sys.exit("sync: series has no steps to materialize")
+    steps = inventory.get("steps")
+    if steps is not None and steps.count(last) != 1:
+        sys.exit(f"sync: last series step {last!r} appears {steps.count(last)} times; materialize --until would stop early")
+    if inventory.get("patches", []).count(last) > 1:
+        sys.exit(f"sync: last series step {last!r} appears {inventory['patches'].count(last)} times in patches; materialize --until would stop early")
 
 
 def run_series(env, *args):
@@ -290,6 +302,7 @@ def main():
     previous = json.loads(ledger.read_text()) if ledger.exists() else None
     earlier_layer_paths = list(previous.get("layer_paths", [])) if previous else []
     inventory = series_inventory.inventory(target_os, target_cpu, src=str(src))
+    require_unique_last_step(inventory)
     for patch in inventory["patches"]:
         text = (REPO / "engine" / "patches" / patch).read_text(encoding="utf-8", errors="surrogateescape")
         if UNSUPPORTED.search(text):

@@ -45,7 +45,10 @@ gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
   --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
   sort -k1,1nr >"$work/artifacts.txt"
 
-[ -s "$work/artifacts.txt" ] || exit 0
+if [ ! -s "$work/artifacts.txt" ]; then
+  echo "no engine artifacts in run $run"
+  exit 0
+fi
 
 command -v age >/dev/null || sudo apt-get install -y -qq age >/dev/null
 identity=$(mktemp)
