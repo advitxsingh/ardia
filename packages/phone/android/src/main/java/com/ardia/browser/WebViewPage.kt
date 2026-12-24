@@ -1236,7 +1236,7 @@ internal class WebViewPage(
         unvisited = null
         val unlisted = if (moved) VisitKind.Restored else VisitKind.SameDocument.takeIf { url != previous }
         val visit = when {
-            retried == null && isReload -> unlisted
+            retried == null && (isReload || (!moved && kind == VisitKind.BackForward)) -> unlisted
             kind != null && kind != VisitKind.Restored -> kind
             retried != null -> retried
             kind != null -> kind

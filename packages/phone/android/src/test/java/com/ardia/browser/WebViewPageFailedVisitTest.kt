@@ -301,7 +301,7 @@ class WebViewPageFailedVisitTest {
             commit(second)
             val samePage = BrowserUrl.withoutFragment(first.url) == BrowserUrl.withoutFragment(second.url)
             val expected = when {
-                second.pending != null && !second.isReload -> second.pending
+                second.pending != null && !second.isReload && !samePage -> second.pending
                 first.url == second.url -> null
                 samePage -> VisitKind.SameDocument
                 second.isReload -> VisitKind.Restored

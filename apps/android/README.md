@@ -88,8 +88,8 @@ isn't heard (#13833).
 
 ## Saved tabs
 
-A reload that lands on another address, or a page or link that only changes the `#fragment`, updates the saved tab but not
-History (#15225).
+A reload that lands on another address, or a page, link, Back or Forward that only changes the `#fragment`, updates the
+saved tab but not History (#15225).
 
 ## System entry points
 
