@@ -610,7 +610,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
             confirmButton = {
                 TextButton(onClick = {
                     onConfirmed()
-                    val ids = records.orEmpty().filter { it.state != DownloadState.RUNNING }.map { it.id }
+                    val ids = records.orEmpty().map { it.id }
                     scope.launch { runCatching { browser.store.downloads.remove(ids) } }
                 }) { Text("Delete All", color = scheme.error) }
             },
