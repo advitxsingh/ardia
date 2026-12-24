@@ -243,6 +243,11 @@ impl AppCoordinator {
         self.bridge.lock().import_tabs_lost += lost;
     }
 
+    pub(super) fn count_lost_pins(&self, tabs_lost_before: usize) {
+        let mut bridge = self.bridge.lock();
+        bridge.import_pins_lost += bridge.import_tabs_lost - tabs_lost_before;
+    }
+
     #[cfg(test)]
     fn refuse_batch_when_asked(&self) -> Result<(), ardia_state::ActionError> {
         let mut bridge = self.bridge.lock();

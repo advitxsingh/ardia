@@ -210,6 +210,7 @@ impl AppCoordinator {
                 .map(|t| IncomingTab::from_tab(t, pin.clone()))
                 .collect::<Vec<_>>()
         };
+        let lost_before = self.bridge.lock().import_tabs_lost;
         let mut count = self
             .import_tab_list(
                 profile,
@@ -218,6 +219,7 @@ impl AppCoordinator {
                 false,
             )
             .len();
+        self.count_lost_pins(lost_before);
         count += self
             .import_tab_list(profile, &incoming(open, None), Some("Imported"), false)
             .len();

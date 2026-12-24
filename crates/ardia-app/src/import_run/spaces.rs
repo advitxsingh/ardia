@@ -128,6 +128,7 @@ impl AppCoordinator {
         if !space.favorites.is_empty() {
             count += self.import_favorites(profile, &space.favorites);
         }
+        let lost_before = self.bridge.lock().import_tabs_lost;
         let mut made_rows = 0usize;
         let mut last_pinned: Option<ardia_state::TabId> = None;
         let mut row_run: Vec<IncomingTab> = Vec::new();
@@ -172,6 +173,7 @@ impl AppCoordinator {
             }
         }
         flush_rows(&mut row_run, &mut last_pinned, &mut made_rows, &mut count);
+        self.count_lost_pins(lost_before);
         let open: Vec<IncomingTab> = space
             .tabs
             .iter()

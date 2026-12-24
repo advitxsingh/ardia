@@ -403,6 +403,7 @@ pub struct Bridge {
     pub import_runs: u64,
     pub import_groups_made: usize,
     pub import_tabs_lost: usize,
+    pub import_pins_lost: usize,
     pub import_favorites_lost: usize,
     #[cfg(test)]
     pub import_batches_refused: usize,

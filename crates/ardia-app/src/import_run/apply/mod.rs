@@ -18,14 +18,16 @@ struct Later {
 struct Tally {
     done: usize,
     problems: Vec<String>,
+    own_problems: Vec<String>,
 }
 
 impl Tally {
     fn state(&self) -> StageState {
-        if self.problems.is_empty() {
+        let problems = [&self.own_problems[..], &self.problems[..]].concat();
+        if problems.is_empty() {
             StageState::Done
         } else {
-            StageState::Failed(self.problems.join("; "))
+            StageState::Failed(problems.join("; "))
         }
     }
 }
@@ -52,11 +54,12 @@ impl AppCoordinator {
         });
     }
 
-    fn take_lost_tabs(&self, plan: &ImportPlan) -> Vec<(&'static str, usize)> {
-        let (tabs, favorites) = {
+    fn take_lost_tabs(&self, plan: &ImportPlan) -> Vec<(&'static str, usize, bool)> {
+        let (tabs, pins, favorites) = {
             let mut bridge = self.bridge.lock();
             (
                 std::mem::take(&mut bridge.import_tabs_lost),
+                std::mem::take(&mut bridge.import_pins_lost),
                 std::mem::take(&mut bridge.import_favorites_lost),
             )
         };
@@ -66,10 +69,13 @@ impl AppCoordinator {
         } else {
             "tabs"
         };
-        [("tabs", tabs), (favorites_step, favorites)]
-            .into_iter()
-            .filter(|(_, count)| *count > 0)
-            .collect()
+        [
+            ("tabs", tabs, pins == 0),
+            (favorites_step, favorites, false),
+        ]
+        .into_iter()
+        .filter(|(_, count, _)| *count > 0)
+        .collect()
     }
 
     fn apply_import_under(
@@ -116,7 +122,7 @@ impl AppCoordinator {
                     .tallies
                     .entry(kind)
                     .or_default()
-                    .problems
+                    .own_problems
                     .push(format!("{}: refused", profile.name));
             }
             if arc_routing.is_none() {
@@ -449,17 +455,17 @@ impl AppCoordinator {
             ardia_telemetry::counts::add("import_arc_cached_icons", arc_cached as u64);
         }
         let lost = self.take_lost_tabs(&plan);
-        for &(step, count) in &lost {
-            let problem = format!("{} couldn't be added.", plural(count, "tab"));
-            batch
-                .tallies
-                .entry(step)
-                .or_default()
-                .problems
-                .push(problem);
+        for &(step, count, only_this_step) in &lost {
+            let tally = batch.tallies.entry(step).or_default();
+            let problems = if only_this_step {
+                &mut tally.own_problems
+            } else {
+                &mut tally.problems
+            };
+            problems.push(format!("{} couldn't be added.", plural(count, "tab")));
         }
         if !lost.is_empty() {
-            let count: usize = lost.iter().map(|(_, count)| count).sum();
+            let count: usize = lost.iter().map(|(_, count, _)| count).sum();
             notes.push(format!(
                 "{} couldn't be added. Import again to add what's missing: tabs you already have are skipped.",
                 plural(count, "tab")
