@@ -5624,6 +5624,19 @@ test("only a worker asks a folder watcher whether it is live, because the answer
   assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
 });
 
+const shortEventWaits = (code) =>
+  [...code.matchAll(/(?:let\s+deadline\s*=\s*[\w:]*Instant::now\(\)\s*\+\s*|recv_timeout\(\s*)Duration::from_(secs|millis)\((\d+)\)/g)]
+    .filter(([, unit, amount]) => Number(amount) / (unit === "millis" ? 1000 : 1) < 60)
+    .map(([wait]) => wait);
+
+test("sync folder watch tests give a file event or a sync a minute or more, so a busy machine never fails them (#15805)", () => {
+  const waits = [`${app}/sync_engine/folder_watch.rs`, `${app}/sync_engine/folder_watch/macos.rs`].flatMap((path) => shortEventWaits(read(path)));
+  assert.deepEqual(waits, [], "wait with crate::folder_watch::write_until_seen, whose ceiling only a real hang reaches");
+  assert.equal(shortEventWaits("let deadline = std::time::Instant::now() + Duration::from_secs(5);").length, 1);
+  assert.equal(shortEventWaits("rx.recv_timeout(Duration::from_millis(100))").length, 1);
+  assert.deepEqual(shortEventWaits("let deadline = std::time::Instant::now() + Duration::from_secs(60);"), []);
+});
+
 test("quit hands the theme's folder watcher over instead of waiting for it", () => {
   const theme = [`${app}/config_theme.rs`, `${app}/config_theme/watching.rs`].map((path) => production(read(path))).join("\n");
   assert.match(theme, /\bwatcher\.stop_by\(/, "the theme stops its watcher with stop_by");
