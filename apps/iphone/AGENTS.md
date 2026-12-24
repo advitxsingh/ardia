@@ -138,6 +138,8 @@ Storage
   because the Rust core takes old device ids only when a new pairing first starts.
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
+- Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
+  Only `retire.json` is oldest first on disk, as released builds write it.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
   again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
@@ -218,6 +220,8 @@ UI
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
+- SwiftUI builds a sheet or cover twice when it opens as search closes, so its `onDisappear` must not end shared work
+  while its route is still showing (#15233).
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
   Standard (0.5) uses `Glass.regular` with a black shade behind the controls (28% in dark mode, 8% in light).
   The shade fades to zero at both ends. Below Standard, `Glass.regular` gets a frost veil. Above Standard,
@@ -307,6 +311,8 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
+- The app switcher cover (`hidesPrivateContent`) also hides Incognito tabs still on screen after the mode is cleared.
+  Keep that check out of `isShowingPrivate`, which also decides when Incognito downloads can be listed or removed.
 - Copied and shared page links, and links dragged out of Tabs, the library and search, lose their trackers through
   `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
   `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)

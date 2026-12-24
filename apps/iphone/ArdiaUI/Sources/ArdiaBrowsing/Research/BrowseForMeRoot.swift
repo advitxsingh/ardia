@@ -54,6 +54,7 @@ struct BrowseForMeRoot: View {
   }
 
   private func end() {
+    guard !BrowseForMeRequests.shared.isShowing(request, in: model.shell.cover) else { return }
     if let session { BrowseForMe.shared.closed(session) }
     if let request { BrowseForMeRequests.shared.finish(request) }
   }

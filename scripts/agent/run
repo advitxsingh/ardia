@@ -566,9 +566,17 @@ REMOTE
   } | ssh "${ssh_options[@]}" "$1" bash -s
   exit "$2"
 }
+host_refuses() {
+  local answer asker
+  printf -v asker %q "${as:-agent}"
+  answer=$(ssh "${ssh_options[@]}" "$1" "gate=\$HOME/.config/ardia/build-gate; [ ! -x \"\$gate\" ] || \"\$gate\" ask $asker" 2>&1 </dev/null)
+  (($? == 75)) || return 1
+  host_why="$1 takes no new runs now, and nothing was copied there: ${answer:-it gave no reason}"
+}
 run_on_host() {
   local target=$1 push_error reply state code started fetch
   host_status=75
+  host_refuses "$target" && return 1
   if ! push_error=$(GIT_SSH_COMMAND="ssh ${ssh_options[*]}" git push -q --no-verify "$target:$remote_repo" "$commit:refs/agent-check/$nonce" 2>&1); then
     host_why="couldn't push the snapshot to $target:$remote_repo (${push_error%%$'\n'*})"
     return 1

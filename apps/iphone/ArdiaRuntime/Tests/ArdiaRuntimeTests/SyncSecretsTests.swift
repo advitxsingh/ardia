@@ -530,7 +530,7 @@ struct SyncSecretsTests {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     #expect(await sync.useFolder(folder))
     let pairing = try #require(sync.pairing)
-    #expect(pairing.ghosts == (readableAgain ? [earlier, device] : [device]))
+    #expect(pairing.ghosts == (readableAgain ? [device, earlier] : [device]))
     #expect(FileManager.default.fileExists(atPath: list.path(percentEncoded: false)) == !readableAgain)
     if !readableAgain {
       try setReadable(true, LegacySyncPairing.retireFile, scratch)
