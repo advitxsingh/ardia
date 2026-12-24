@@ -272,6 +272,7 @@ nonisolated final class FakeWeb: @unchecked Sendable {
     let tunnelReply = try await Self.rawRoundTrip(to: endpoint, send: authPayload)
     #expect(tunnelReply.contains("HTTP/1.1 200 Connection Established"))
     #expect(tunnelReply.contains("Belem tower"))
+    #expect(tunnelReply.hasSuffix("</html>"))
   }
 
   @Test func urlSessionConnectProxyReachesCheckedRouteWithoutFailover() async throws {
@@ -337,10 +338,10 @@ nonisolated final class FakeWeb: @unchecked Sendable {
         switch state {
         case .ready:
           connection.send(content: Data(text.utf8), completion: .contentProcessed { error in
-            if let error { return reader.finish(.failure(error)) }
+            if let error { return reader.fail("send failed: \(error)") }
             reader.readMore()
           })
-        case .failed(let error): reader.finish(.failure(error))
+        case .failed(let error): reader.fail("connection failed: \(error)")
         default: break
         }
       }
