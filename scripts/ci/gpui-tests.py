@@ -82,6 +82,12 @@ TEST_FN = re.compile(
 )
 TEST_ATTR = re.compile(r'#\[(?:[\w:]+::)?test\b')
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
+RUST_ITEM = re.compile(
+    r"(?<![<*'])\b(fn|const|static|struct|enum|union|type|trait|mod|macro_rules!)\s+(?:mut\s+)?"
+    r"(?!(?:_|fn|unsafe|async|extern)\b)([A-Za-z_]\w*)"
+)
+RUST_SELF_PARAM = re.compile(r"\s*(?:<[^(]*>)?\(\s*(?:&\s*(?:'\w+\s+)?)?(?:mut\s+)?self\b")
+RUST_NAME = re.compile(r"(\b(?:let\s+mut|let|mut|for|ref)\s+|(?<!\.)\.\s*|::\s*)?\b([A-Za-z_]\w*)(?=\s*(\(|::|!(?!=)|:|))")
 MACOS_APP_CASES = (
     "applescript_main_thread",
     "hosted_input",
@@ -2042,6 +2048,60 @@ def uses_platform_test_inputs(text, platform):
     return platform == "windows" and re.search(r'include_str!\("[^"]*scripts/(windows/|release/windows-)', text) is not None
 
 
+def blank_rust_non_code(text):
+    parts = []
+    idx = 0
+    while match := BRACE_TOKEN.search(text, idx):
+        start = match.start()
+        end = skip_rust_non_code(text, start)
+        parts += text[idx:start], " " * (end - start) if end else match[0]
+        idx = end or match.end()
+    return "".join([*parts, text[idx:]])
+
+
+def rust_item_end(code, pos, kind):
+    closing = ";" if kind in {"const", "static", "type"} else ";}"
+    depth = 0
+    for match in re.compile(r"[][(){};]").finditer(code, pos):
+        depth += (match[0] in "([{") - (match[0] in ")]}")
+        if depth <= 0 and match[0] in closing:
+            return match.end()
+    return len(code)
+
+
+def rust_references(code):
+    used, values, local = set(), set(), set()
+    for lead, name, tail in RUST_NAME.findall(code):
+        lead = lead.strip()
+        if lead in {".", "::"} and tail in {"(", "::"}:
+            used.add(f".{name}")
+        if lead == "::" or (not lead and tail not in {"", ":"}):
+            used.add(name)
+        elif lead != ".":
+            (local if name[0].islower() and (lead or tail) else values).add(name)
+    return used | (values - local)
+
+
+def tests_reaching_platform_items(text, platform, in_test_code):
+    code = blank_rust_non_code(text)
+    items = []
+    reached = set()
+    for match in RUST_ITEM.finditer(code):
+        if not in_test_code(match.start()):
+            continue
+        kind, name = match.groups()
+        attrs = planner_cfg_helpers().attributes_before(text, match.start())
+        key = f".{name}" if kind == "fn" and RUST_SELF_PARAM.match(code, match.end()) else name
+        if text_has_platform_cfg(attrs, platform):
+            reached.add(key)
+        elif kind != "mod":
+            used = rust_references(code[match.end():rust_item_end(code, match.end(), kind)])
+            items.append((match.start(), key, TEST_ATTR.search(attrs), used))
+    while found := {key for _, key, test, used in items if not test and used & reached} - reached:
+        reached |= found
+    return [(pos, name) for pos, name, test, used in items if test and used & reached]
+
+
 def scan_source_tree(root, platform):
     planner = planner_cfg_helpers()
     cfg_attr = re.compile(r'#(!?)\[cfg(_attr)?\(([^\]]+)\)\]')
@@ -2049,6 +2109,8 @@ def scan_source_tree(root, platform):
     prefixes = set()
     direct_tests = set()
     inline = []
+    test_modules = set()
+    sources = []
     if not root.exists():
         return prefixes, direct_tests
     files = [root] if root.is_file() else sorted(root.rglob("*.rs"))
@@ -2060,11 +2122,17 @@ def scan_source_tree(root, platform):
         bases = mod_prefixes[filepath.resolve()]
         spans = inline_mod_spans(text)
 
-        def owners(pos, *suffix):
+        def owners(pos, *suffix, bases=bases, spans=spans):
             parts = enclosing_mod_parts(spans, pos)
             for base in bases:
                 yield "::".join(filter(None, (base, *parts, *suffix)))
 
+        for match in re.finditer(r'#\[cfg\(([^\]]*\btest\b[^\]]*)\)\]', text):
+            followed = mod_after.match(text, match.end())
+            if followed and (platform, False) not in planner.cfg_builds(match[1]):
+                test_modules.update(owners(match.start(), followed[1]))
+        if TEST_ATTR.search(text) and text_has_platform_cfg(text, platform):
+            sources.append((text, owners))
         facade_platform_mod = False
         if "cfg_attr" in text and "path" in text:
             for match in PATH_MOD_DECL.finditer(text):
@@ -2123,6 +2191,12 @@ def scan_source_tree(root, platform):
             body = brace_body(text, open_pos) if open_pos != -1 else ""
             if text_has_platform_cfg(body, platform) or uses_platform_test_inputs(body, platform):
                 direct_tests.update((owner, fn_name) for owner in owners(match.start()))
+    test_starts = tuple(f"{module}::" for module in test_modules)
+    for text, owners in sources:
+        for pos, fn_name in tests_reaching_platform_items(text, platform, lambda pos: (
+            root.name != "src" or all(f"{owner}::".startswith(test_starts) for owner in owners(pos))
+        )):
+            direct_tests.update((owner, fn_name) for owner in owners(pos))
     if platform == "windows" and root.name == "src" and prefixes and "" not in prefixes and not direct_tests:
         if not windows_modules_may_have_tests(prefixes, mod_prefixes, inline):
             prefixes.clear()

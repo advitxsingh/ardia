@@ -2546,6 +2546,33 @@ class RunnerTest(unittest.TestCase):
             _, expected, _ = gpui.windows_libtest_jobs(binaries, ["demo", "gpui_windows"], focused=True)
         self.assertEqual(expected, {"demo/demo/win::inside", "demo/demo/specific", "gpui_windows/gpui_windows/native"})
 
+    def test_focused_windows_keeps_tests_that_reach_windows_helpers_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            src = Path(directory) / "crates" / "demo" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text("#[cfg(test)]\nmod checks;\n")
+            (src / "checks.rs").write_text(
+                "#[cfg(windows)] fn whole_file() {}\n"
+                "#[cfg(windows)] const HELD: i32 = 32;\n"
+                "const LOCKS: [fn(); 1] = [whole_file];\n"
+                "fn lock_all() -> &'static str { for lock in LOCKS { lock(); } \"locked\" }\n"
+                "const SOURCE: &str = r#\"#[cfg(windows)] fn quoted() {}\"#;\n"
+                "fn plain() -> &'static str { SOURCE }\n"
+                "#[test] fn direct() { assert_eq!(HELD, 32); }\n"
+                "#[test] fn through_helpers() { lock_all(); }\n"
+                "#[test] fn portable() { let whole_file = plain(); assert!(!whole_file.is_empty()); }\n"
+                "#[test] fn reads_source() { assert!(SOURCE.contains(\"HELD\")); }\n"
+            )
+            selectors = gpui.discover_selectors("demo", root=Path(directory), platform="windows")
+        self.assertEqual(selectors["demo"], (set(), {("checks", "direct"), ("checks", "through_helpers")}))
+        state = gpui.discover_selectors("ardia-state", platform="windows")
+        for test in (
+            "a_session_locked_for_a_moment_still_opens_and_is_not_replaced",
+            "a_lock_that_outlasts_the_wait_opens_the_backup_and_keeps_the_session_aside",
+            "backups_and_the_recovery_file_wait_out_a_lock_too",
+        ):
+            self.assertTrue(gpui.is_selected(state, "ardia_state", f"persistence::locked::tests::{test}"), test)
+
     def test_windows_focused_scope_builds_and_runs_only_the_gpui_windowing_harness(self):
         jobs = [gpui.LibtestJob("gpui_windows", "gpui_windows", Path("w.exe"), self.scratch, ["w"])]
         expected = {"gpui_windows/gpui_windows/w"}
