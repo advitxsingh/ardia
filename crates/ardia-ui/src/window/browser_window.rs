@@ -3912,7 +3912,6 @@ impl BrowserWindowView {
             } else {
                 FocusRestore::None
             };
-            self.owed_page_focus = Default::default();
             self.refocus_page_restoring(restore, window, cx);
             let Some(tab) = webkit else {
                 return;
