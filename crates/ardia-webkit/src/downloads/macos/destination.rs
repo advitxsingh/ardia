@@ -227,9 +227,7 @@ pub fn settle_staged(
     before_check: impl FnOnce(),
 ) -> io::Result<PathBuf> {
     let placed = place_result(file, final_path, replacing, before_check);
-    if placed.is_ok() {
-        let _ = std::fs::remove_dir_all(staging);
-    }
+    let _ = std::fs::remove_dir(staging);
     placed
 }
 

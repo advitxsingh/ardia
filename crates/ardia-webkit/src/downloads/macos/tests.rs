@@ -371,6 +371,16 @@ fn a_refused_download_is_saved_where_the_person_then_chooses() {
 }
 
 #[test]
+fn a_refused_download_saved_inside_its_hidden_folder_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (staged, asked) = refused_download(dir.path());
+    let chosen = staged.with_file_name("b.txt");
+    finish_destination(asked, Some(chosen.clone()), true);
+    assert_eq!(phase(), Phase::Finished);
+    assert_eq!(std::fs::read_to_string(&chosen).unwrap(), "download");
+}
+
+#[test]
 fn cancelling_a_refused_download_leaves_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (_, asked) = refused_download(dir.path());

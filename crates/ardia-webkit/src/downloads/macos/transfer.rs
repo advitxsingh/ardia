@@ -62,6 +62,7 @@ pub(super) fn settle(key: &str) {
             leave_failed(key, file_failure(&error));
         }
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            report(key);
             copy_across(key, file, final_path);
         }
         Err(error) => ask_again(key, &error),

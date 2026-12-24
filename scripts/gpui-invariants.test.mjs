@@ -5245,10 +5245,10 @@ test("a finished WebKit download is deleted only once it is placed, copied or ca
     .map((file) => maskLiterals(production(read(`${webkit}/downloads/${file}`)))).join("\n");
   const fns = braceSpans(code, /\bfn\s+(\w+)\b/g);
   const callers = (call) => [...new Set([...code.matchAll(call)].map((found) => innermost(fns, found.index)?.name))].sort();
-  assert.deepEqual(callers(/\bremove_dir_all\(/g), ["copy_ended", "copy_staged", "drop_staging", "settle_staged"]);
+  assert.deepEqual(callers(/\bremove_dir_all\(/g), ["copy_ended", "copy_staged", "drop_staging"]);
   assert.deepEqual(callers(/(?<!\bfn )\bdrop_staging\(/g), ["command", "did_fail", "settle"]);
-  assert.match(functionBody(code, "settle_staged"), /if placed\.is_ok\(\) \{\s*let _ = std::fs::remove_dir_all\(staging\);\s*\}\s*placed\s*\}$/,
-    "a refused move must leave the staged file for the person to save elsewhere");
+  assert.match(functionBody(code, "settle_staged"), /let _ = std::fs::remove_dir\(staging\);\s*placed\s*\}$/,
+    "settling removes only an empty folder, so a refused move or a save inside it keeps the file");
 });
 
 test("the atomic replacement guard rejects both unlink and claim gaps", () => {
