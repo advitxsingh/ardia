@@ -62,6 +62,7 @@ These count migration outcomes and retries, so they do not measure unique phones
   signing certificate in the same Google project as the Mac client.
 - Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
   can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+- Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.
 - Stop Syncing runs in the app's scope, not the page's, and takes turns with connecting and renaming on one lock.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text

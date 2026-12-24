@@ -225,7 +225,7 @@ public final class SyncCoordinator {
       return nil
     case .migrated(var adopted):
       if adopted.deviceId == current.deviceId {
-        adopted.ghosts = SyncStopping.unique(current.ghosts + adopted.ghosts, excluding: adopted.deviceId)
+        adopted.ghosts = SyncStopping.unique(adopted.ghosts + current.ghosts, excluding: adopted.deviceId)
         try? pairingStore.save(adopted)
       } else {
         try? SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
@@ -839,7 +839,8 @@ public final class SyncCoordinator {
       let stopped = stopping.list?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let retiring = (try? LegacySyncPairing.retiring(directory: paths.sync)) ?? []
-      let ghosts = SyncStopping.unique(replaced + retiring, excluding: deviceId)
+      let kept = [self.pairing?.deviceId, stopping.list?.pending?.deviceId].compactMap(\.self) + retiring
+      let ghosts = SyncStopping.unique(kept + replaced, excluding: deviceId)
       try syncPrepareFresh(store: ProtectedLocalStore(directory: paths.sync), deviceId: deviceId, ghosts: ghosts)
       let pairing = SyncPairing(
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,

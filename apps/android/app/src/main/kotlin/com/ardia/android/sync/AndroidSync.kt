@@ -874,9 +874,8 @@ class AndroidSync(
                 return@io null
             }
             if (!vault.write(deviceId, entropy)) return@io null
-            val stopped = SyncStopping.load(directory)?.deviceIds ?: emptyList()
-            val replaced = (previous?.let { listOf(it.deviceId) + it.ghosts } ?: emptyList()) + stopped
-            val ghosts = SyncPairing.uniqueIds(replaced, excluding = deviceId)
+            val stopped = SyncStopping.load(directory)
+            val ghosts = SyncPairing.replacedIds(previous, stopped, excluding = deviceId)
             val pairing = SyncPairing(
                 deviceId = deviceId,
                 deviceName = deviceName,
@@ -898,7 +897,7 @@ class AndroidSync(
                 vault.delete(deviceId)
                 return@io null
             }
-            for (id in stopped) if (id != deviceId) vault.delete(id)
+            for (id in stopped?.deviceIds.orEmpty()) if (id != deviceId) vault.delete(id)
             SyncStopping.clear(directory)
             previous?.let { leave(it, pairing) }
             pairing

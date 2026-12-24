@@ -135,7 +135,7 @@ nonisolated public enum LegacySyncPairing {
 
   private static func lose(_ deviceIds: [String], expo: Data, directory: URL) -> Outcome {
     guard let known = try? retiring(directory: directory) else { return .lost(retiring: deviceIds) }
-    let all = Array((known + deviceIds.filter { !known.contains($0) }).suffix(16))
+    let all = SyncStopping.unique(deviceIds + known, excluding: nil)
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       try JSONEncoder().encode(RetireList(deviceIds: all))
