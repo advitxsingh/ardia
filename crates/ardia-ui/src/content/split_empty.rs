@@ -389,7 +389,7 @@ impl BrowserWindowView {
                 }
             }
             Suggestion::Action { id, .. } => {
-                self.handle(Msg::Command(SharedString::from(id)), window, cx);
+                self.run_split_empty_command(tab, id, window, cx);
             }
             other => {
                 if let Some(url) = other.url() {

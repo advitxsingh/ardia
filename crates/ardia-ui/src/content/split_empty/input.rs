@@ -1,5 +1,5 @@
 use super::{
-    BrowserWindowView, CommandPanel, Context, SEARCH_PLACEHOLDER, Subscription, TabId, Window,
+    BrowserWindowView, CommandPanel, Context, Msg, SEARCH_PLACEHOLDER, Subscription, TabId, Window,
 };
 use crate::omnibox::{IndexReady, PanelKey};
 use crate::primitives::text_input::InputEvent;
@@ -31,6 +31,26 @@ impl BrowserWindowView {
                 cx.notify();
             },
         )
+    }
+
+    pub(super) fn run_split_empty_command(
+        &mut self,
+        tab: &TabId,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle(Msg::Command(id.into()), window, cx);
+        let state = self.host.store().snapshot();
+        let Some(pane) = self.split_empty.panes.get_mut(tab) else {
+            return;
+        };
+        let now = ardia_state::store::now_ms();
+        pane.panel
+            .rebuild_for_remote(&state, &self.window_id, now, cx);
+        pane.panel.input.update(cx, |input, cx| {
+            input.set_placeholder(SEARCH_PLACEHOLDER, cx)
+        });
     }
 
     pub(super) fn on_split_empty_input(

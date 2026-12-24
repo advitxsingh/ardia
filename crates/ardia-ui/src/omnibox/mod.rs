@@ -1736,7 +1736,7 @@ impl CommandPanel {
         }
     }
 
-    fn rebuild_for_remote(
+    pub(crate) fn rebuild_for_remote(
         &mut self,
         state: &BrowserState,
         window: &WindowId,

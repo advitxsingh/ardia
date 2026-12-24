@@ -109,9 +109,10 @@ fn an_open_bar_lists_rows_for_its_own_window_as_it_is_now(cx: &mut TestAppContex
     );
     browser.keys(cx, "enter");
     assert!(muted(&browser, &pane));
-    browser.typed(cx, " ");
     assert_eq!(
         pane_row(&browser, cx, &pane, MUTE).as_deref(),
         Some("Unmute Tab")
     );
+    browser.keys(cx, "enter");
+    assert!(!muted(&browser, &pane));
 }
