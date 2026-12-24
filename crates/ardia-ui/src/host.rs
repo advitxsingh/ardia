@@ -46,6 +46,7 @@ pub struct OpenWindowTarget {
     pub window_id: WindowId,
     pub host_window: Option<ExternalWindowHandle>,
     pub background: bool,
+    pub first_opening: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

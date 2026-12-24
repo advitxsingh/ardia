@@ -500,6 +500,7 @@ impl AppCoordinator {
                                 display: window.display.as_deref(),
                                 little_size: state.settings.little_ardia_size,
                                 pointer: window.chrome.link_pointer,
+                                first_opening: self.opens_for_the_first_time(&window.id),
                             },
                         )
                     });
@@ -625,6 +626,10 @@ impl AppCoordinator {
             return None;
         }
         self.engine()?.native_window_handle(engine_window).ok()
+    }
+
+    pub(crate) fn opens_for_the_first_time(&self, window: &WindowId) -> bool {
+        self.bridge.lock().placed_windows.insert(window.clone())
     }
 
     pub(crate) fn request_gpui_window(
@@ -2975,6 +2980,7 @@ impl AppCoordinator {
         let mut bridge = self.bridge.lock();
         bridge.app_windows.remove(window);
         bridge.engine_made.remove(window);
+        bridge.placed_windows.remove(window);
         bridge.toolbar_snapshots.remove(window);
         bridge.snapshots_pending.remove(window);
         bridge.pin_dialogs.remove(window);
@@ -7553,6 +7559,55 @@ mod tests {
             "a regular page's tab joins Little Ardia, never an Incognito window"
         );
         assert_eq!(h.app.window_for_new_tab_offer(&only_little), None);
+    }
+
+    #[test]
+    fn a_closed_window_is_dropped_from_the_placed_ones() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let placed = |h: &SlotApp| h.app.bridge.lock().placed_windows.len();
+        let before = placed(&h);
+        for handle in 0x200..0x210 {
+            let window = open_window(&h, WindowKind::Main, None);
+            assert!(h.app.opens_for_the_first_time(&window));
+            attach_window(&h, &window, handle);
+            assert_eq!(placed(&h), before + 1);
+            h.app
+                .dispatch_action(Action::CloseWindow { window })
+                .unwrap();
+            h.pump_all();
+            assert_eq!(placed(&h), before);
+        }
+    }
+
+    #[test]
+    fn only_a_window_opened_after_the_start_opens_for_the_first_time_and_only_once() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = Arc::new(crate::test_fixtures::fresh_store(
+            ardia_state::ids::IdGen::with_launch("first-opening"),
+        ));
+        let open = |kind| {
+            let opened = store.dispatch(Action::OpenWindow {
+                kind,
+                profile: None,
+                url: None,
+                frame: None,
+            });
+            opened.unwrap().window.expect("a window")
+        };
+        let restored = open(WindowKind::Main);
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            store.clone(),
+            engine,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        assert!(!app.opens_for_the_first_time(&restored));
+        for kind in [WindowKind::Main, WindowKind::Incognito] {
+            let opened = open(kind);
+            assert!(app.opens_for_the_first_time(&opened));
+            assert!(!app.opens_for_the_first_time(&opened));
+        }
     }
 
     fn open_window(h: &SlotApp, kind: WindowKind, profile: Option<ProfileId>) -> WindowId {
