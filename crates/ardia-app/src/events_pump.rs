@@ -1420,7 +1420,7 @@ impl AppCoordinator {
             }
             EngineEvent::MenuCommand { command, arg } => {
                 self.focus_platform_window();
-                if let Err(problem) = self.run_menu_command(&command, arg.as_deref()) {
+                if let Err(problem) = self.run_menu_command_in_view(&command, arg.as_deref()) {
                     log::warn!("menu command {command} didn't run: {problem}");
                 }
             }

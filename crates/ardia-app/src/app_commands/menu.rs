@@ -2,7 +2,9 @@ use ardia_state::commands::Command;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
 use ardia_ui::UtilityWindowKind;
-use ardia_ui::window::command_home::{CommandHome, home};
+use ardia_ui::window::command_home::{
+    CommandHome, brings_an_unseen_window_into_view, home, only_shows_an_unseen_window,
+};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::menu_bridge::{CommandOutcome, focused_window};
@@ -121,6 +123,42 @@ pub fn is_settings_menu_command(command: &str, arg: Option<&str>) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn run_menu_command_in_view(
+        &self,
+        command: &str,
+        arg: Option<&str>,
+    ) -> Result<CommandOutcome, String> {
+        if let Some(window) = self.unseen_target(command, arg) {
+            ardia_telemetry::counts::count("unseen_window_shown_for_key");
+            self.effect(ShellEffect::FocusWindow { window });
+            if only_shows_an_unseen_window(command) {
+                return Ok(CommandOutcome::Ran);
+            }
+        }
+        self.run_menu_command(command, arg)
+    }
+
+    fn unseen_target(&self, command: &str, arg: Option<&str>) -> Option<WindowId> {
+        if !crate::host_window::capabilities().can_join_fullscreen_spaces()
+            || self.config().background
+            || !brings_an_unseen_window_into_view(command)
+            || (is_settings_menu_command(command, arg) && self.settings_is_key())
+        {
+            return None;
+        }
+        let state = self.shown_state();
+        let window = focused_window(&state)?;
+        let full_screen_page_in_view =
+            crate::reconcile::shown_tabs(&state, state.window(window.as_str())?)
+                .iter()
+                .any(crate::webkit::page::is_in_fullscreen_on_this_space);
+        if full_screen_page_in_view {
+            return None;
+        }
+        let geometry = crate::host_window::geometry(self, &window)?;
+        (!geometry.is_in_view()).then_some(window)
+    }
+
     pub fn run_menu_command(
         &self,
         command: &str,

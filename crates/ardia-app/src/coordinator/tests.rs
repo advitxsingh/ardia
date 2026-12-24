@@ -2726,3 +2726,81 @@ fn a_pinned_tab_keeps_its_home_over_a_blank_address_only_until_a_document_commit
         "a committed about:blank replaces the trusted address it navigated away from"
     );
 }
+
+#[test]
+fn menu_keys_for_a_minimized_window_show_it_before_they_act() {
+    use ardia_platform::{LogicalRect, WindowStateFlag};
+
+    use crate::host_window::fake::{DesktopProfile, FakeHostWindowBridge, FakeWindowEntry};
+
+    let (app, mock) = plain_app();
+    let window = open_window(&app, WindowKind::Main, None, Some("https://one.example/"));
+    app.dispatch_action(Action::NewTab {
+        window: window.clone(),
+        tab: Default::default(),
+    })
+    .unwrap();
+    app.pump();
+    app.take_effects();
+
+    let bridge = FakeHostWindowBridge::for_profile(DesktopProfile::MacOs);
+    let _guard = crate::host_window::install_test_bridge(bridge.clone());
+    let shown = FakeWindowEntry::visible(1, LogicalRect::new(0.0, 0.0, 800.0, 600.0));
+    let mut minimized = shown.clone();
+    minimized.geometry.flags = minimized
+        .geometry
+        .flags
+        .with(WindowStateFlag::Miniaturized, true);
+    let tabs = || {
+        app.store()
+            .snapshot()
+            .window(window.as_str())
+            .map_or(0, |w| w.tab_ids.len())
+    };
+    let brought_back = |command: &str| {
+        mock.emit(EngineEvent::MenuCommand {
+            command: command.into(),
+            arg: None,
+        });
+        app.pump();
+        app.take_effects().contains(&ShellEffect::FocusWindow {
+            window: window.clone(),
+        })
+    };
+
+    bridge.set_window(window.clone(), shown);
+    let open = tabs();
+    assert!(
+        !brought_back("closeTab"),
+        "a shown window needs no bringing back"
+    );
+    assert_eq!(tabs(), open - 1);
+
+    bridge.set_window(window.clone(), minimized);
+    let open = tabs();
+    for command in [
+        "closeTab",
+        "closeWindow",
+        "closeAllTabs",
+        "cleanUpTabs",
+        "closeDuplicateTabs",
+    ] {
+        assert!(
+            brought_back(command),
+            "{command} left the minimized window unseen"
+        );
+        assert_eq!(tabs(), open, "{command} closed tabs nobody could see");
+    }
+    for command in ["reload", "focusCommandBar", "nextTab", "newTab"] {
+        assert!(
+            brought_back(command),
+            "{command} left the minimized window unseen"
+        );
+    }
+    for command in ["newWindow", "openSettings", "setAppearance", "about"] {
+        assert!(
+            !brought_back(command),
+            "{command} has no use for the minimized window"
+        );
+    }
+}

@@ -96,6 +96,7 @@ pub enum WindowStateFlag {
     ShownOnScreen = 1 << 7,
     Tiled = 1 << 8,
     KeptOnTop = 1 << 9,
+    OnAnotherSpace = 1 << 10,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -159,6 +160,10 @@ impl WindowStateFlags {
     pub const fn is_kept_on_top(self) -> bool {
         self.contains(WindowStateFlag::KeptOnTop)
     }
+
+    pub const fn is_on_another_space(self) -> bool {
+        self.contains(WindowStateFlag::OnAnotherSpace)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -191,6 +196,10 @@ impl WindowGeometry {
 
     pub const fn is_visible_on_screen(&self) -> bool {
         self.flags.is_visible() && !self.flags.is_miniaturized()
+    }
+
+    pub const fn is_in_view(&self) -> bool {
+        self.is_visible_on_screen() && !self.flags.is_on_another_space()
     }
 
     pub const fn is_key(&self) -> bool {
@@ -341,6 +350,14 @@ mod tests {
         assert!(miniaturized.is_visible());
         assert!(miniaturized.is_miniaturized());
         assert!(!miniaturized.is_visible_on_screen());
+        assert!(!miniaturized.is_in_view());
+
+        let other_desktop = WindowGeometry {
+            flags: flags.with(WindowStateFlag::OnAnotherSpace, true),
+            ..miniaturized
+        };
+        assert!(other_desktop.is_visible_on_screen());
+        assert!(!other_desktop.is_in_view());
     }
 
     #[test]

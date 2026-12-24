@@ -7,11 +7,49 @@ use crate::window::browser_window::BrowserWindowView;
 use crate::window::lost_screen::WindowSight;
 
 pub fn brings_an_unseen_window_into_view(command: &str) -> bool {
-    matches!(command, "newTab" | "closeTab")
+    use Command::*;
+    command == "closeWindow"
+        || Command::parse_id(command).is_some_and(|(command, _)| {
+            home(command) == CommandHome::Window
+                && !matches!(
+                    command,
+                    NewWindow
+                        | NewIncognitoWindow
+                        | NewLittleArdia
+                        | ToggleOpenLinksInLittleArdia
+                        | ClearRecentlyClosed
+                        | SetAppearance
+                        | OpenSettings
+                        | ManagePlugins
+                        | ManageExtensions
+                        | Autofill
+                        | KeyboardShortcuts
+                        | ImportBrowserData
+                        | ShowOnboarding
+                        | PluginInspector
+                        | Hide
+                        | HideOthers
+                        | ShowAll
+                        | Minimize
+                )
+        })
 }
 
 pub fn only_shows_an_unseen_window(command: &str) -> bool {
-    command == "closeTab"
+    use Command::*;
+    command == "closeWindow"
+        || Command::parse_id(command).is_some_and(|(command, _)| {
+            matches!(
+                command,
+                CloseTab
+                    | CloseWindow
+                    | CloseAllTabs
+                    | CloseDuplicateTabs
+                    | CleanUpTabs
+                    | CloseTabGroup
+                    | ClosePeek
+            )
+        })
 }
 
 pub(crate) fn key_only_shows_the_window(

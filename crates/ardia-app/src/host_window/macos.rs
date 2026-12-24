@@ -181,6 +181,7 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
         };
         let miniaturized: bool = msg_send![ns, isMiniaturized];
         let visible: bool = msg_send![ns, isVisible];
+        let on_active_space: bool = msg_send![ns, isOnActiveSpace];
         let key: bool = msg_send![ns, isKeyWindow];
         let level: isize = msg_send![ns, level];
         let occlusion_state: usize = msg_send![ns, occlusionState];
@@ -190,6 +191,10 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
             .with(WindowStateFlag::PageFullScreen, page)
             .with(WindowStateFlag::Miniaturized, miniaturized)
             .with(WindowStateFlag::Visible, visible)
+            .with(
+                WindowStateFlag::OnAnotherSpace,
+                visible && !miniaturized && !on_active_space,
+            )
             .with(WindowStateFlag::Key, key)
             .with(
                 WindowStateFlag::ShownOnScreen,

@@ -480,7 +480,18 @@ pub fn install(
     crate::little_handoff::install(&coordinator);
     crate::updater::start_for(&coordinator);
     crate::popup_host::install(&coordinator);
-    run_menu_commands(coordinator.clone(), cx, Shell::shown_on_this_space);
+    {
+        let coordinator = coordinator.clone();
+        cx.on_action(move |action: &MenuCommand, cx| {
+            follow_platform_focus(&coordinator, cx);
+            coordinator.focus_platform_window();
+            if let Err(problem) =
+                coordinator.run_menu_command(&action.command, action.arg.as_deref())
+            {
+                log::debug!("{} didn't run: {problem}", action.command);
+            }
+        });
+    }
     {
         let coordinator = coordinator.clone();
         cx.on_app_quit(move |_| {
@@ -552,27 +563,6 @@ fn prewarm_ui_fonts(cx: &App, coordinator: &AppCoordinator) {
     };
     warm(first);
     coordinator.after_first_windows(move |_| warm(later));
-}
-
-fn run_menu_commands(
-    coordinator: Arc<AppCoordinator>,
-    cx: &mut App,
-    shown: fn(&mut gpui::Window) -> bool,
-) {
-    cx.on_action(move |action: &MenuCommand, cx| {
-        follow_platform_focus(&coordinator, cx);
-        coordinator.focus_platform_window();
-        let coordinator = coordinator.clone();
-        let action = action.clone();
-        crate::counted::defer_in_app(cx, move |cx| {
-            let arg = action.arg.as_deref();
-            if let Err(problem) =
-                coordinator.run_menu_command_in_view(&action.command, arg, cx, shown)
-            {
-                log::debug!("{} didn't run: {problem}", action.command);
-            }
-        });
-    });
 }
 
 fn follow_platform_focus(coordinator: &AppCoordinator, cx: &App) {
