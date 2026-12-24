@@ -900,6 +900,17 @@ if (ARGS.includes("--expired")) {
     assert.equal(early(`${gather}const exited = once(child, "exit");\nconst closed = once(child, "close").then(() => out);`), 0);
     assert.equal(early(`${gather}await until(() => out.includes("ready"));\n${waits("exit")}`), 0);
     assert.equal(early(`child.once("exit", () => fail());\nlet seen = "";\nchild.stdout.on("data", (chunk) => { seen += chunk; if (seen.includes("a")) go(); });`), 0);
+    const exited = 'const exited = once(child, "exit");\n';
+    const ready = 'await until(() => out.includes("ready"));\nchild.kill();\n';
+    assert.equal(early(`${gather}${exited}${ready}await exited;\nassert.match(out, /a/);`), 1);
+    assert.equal(early(`${gather}${exited}exited.then(() => check(out));`), 1);
+    assert.equal(early(`${gather}${exited}${ready}await exited;`), 0);
+    assert.equal(early(`${gather}child.once("exit", fail);\n${ready}`), 0);
+    assert.equal(early(`${gather}t.after(async () => { child.kill(); await once(child, "exit"); });\n${ready}assert.match(out, /a/);`), 0);
+    assert.equal(early(`${gather}await Promise.all([once(child, "exit"), once(child.stdout, "end")]);\nassert.match(out, /a/);`), 0);
+    assert.equal(early(`${gather}${exited}const ended = once(child.stdout, "end");\nawait exited;\nawait ended;\nassert.match(out, /a/);`), 0);
+    assert.equal(early(`await new Promise((go, stop) => {\n${gather}child.stdout.once("data", go);\nchild.once("exit", () => stop(new Error(out)));\n});\nassert.match(out, /a/);`), 0);
+    assert.equal(early(`${gather}${exited}await exited;\nawait until(() => out.includes("a"));\nassert.match(out, /b/);`), 0);
     assert.equal(early(waits("exit")), 0);
     assert.equal(early(`${gather}${waits("exit")}assert.match(out, /a/);`, "scripts/hello.mjs"), 0);
   });
