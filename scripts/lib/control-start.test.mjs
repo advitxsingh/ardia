@@ -126,5 +126,5 @@ test("every Windows script waits for the first frame before it opens a tab", () 
     .map((name) => [name, readFileSync(join(folder, name), "utf8")])
     .filter(([, source]) => /["']new_tab["']/.test(source) && opensTooEarly(source))
     .map(([name]) => name);
-  assert.deepEqual(early, ["film-gpui.ps1"], "only film-gpui.ps1 may still open a tab without waiting; once it waits, drop it from this list");
+  assert.deepEqual(early, [], "these scripts open a tab without waiting for the first frame; call Wait-FirstFrame before the first new_tab");
 });

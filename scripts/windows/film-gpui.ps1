@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "first-frame.ps1")
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 $build = (Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json).$Side
 $steps = @(Get-Content -LiteralPath $Scenario | Where-Object { $_.Trim() } | ForEach-Object { , ($_.Trim() -split "\s+", 2) })
@@ -207,6 +208,7 @@ try {
   $null = Ask "hello" @{ protocol = 4 }
   $deadline = (Get-Date).AddSeconds(40)
   do { $status = (Ask "status" @{}).result; Rest 250 } while (-not ($status.started -and $status.windows -ge 1) -and (Get-Date) -lt $deadline)
+  Say (Wait-FirstFrame $script:proc { $reply = Ask "debug.windows" @{}; if ($reply.error) { throw $reply.error.message }; $reply.result })
   $rect = New-Object FilmInput+RECT
   $window = [FilmInput]::Window($script:proc.Id, [ref]$rect)
   if ($window -eq [IntPtr]::Zero) { throw "Ardia shows no window on this desktop" }
