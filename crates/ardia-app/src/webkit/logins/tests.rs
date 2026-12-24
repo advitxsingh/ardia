@@ -166,10 +166,7 @@ fn a_login_is_filled_only_into_the_page_it_was_picked_on() {
 
     let pick = begin_fill(tab);
     app.webkit_logins_committed(tab);
-    assert!(
-        !take_fill(tab, pick),
-        "the page moved on during the prompt"
-    );
+    assert!(!take_fill(tab, pick), "the page moved on during the prompt");
 
     let pick = begin_fill(tab);
     app.webkit_logins_closed(tab);
