@@ -27,7 +27,6 @@ and plugins come only from the app's own folder.
   plugins/<name>/      plugins (spec/plugins-v3.md)
   config.schema.json   written by the app
   theme.schema.json    written by the app
-  plugin.schema.json   written by the app
 ```
 
 Ardia never creates the folder. `ardia config init` does, or the user does.
