@@ -283,12 +283,16 @@ test("getting a lost graphics device back never sleeps on the thread that draws 
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
-  const draws = /(?:(wait_for_drawable\()[^]*?)?(\S)\s*\b([a-z_]+\.draw\((?:[^()]|\([^()]*\))*\))(?=\s*(\S))/g;
-  const unwaitedDraws = ({ name, body }) => [...body.matchAll(draws)].flatMap(([, waited, before, draw, after]) => {
+  const draws = /(?:(wait_for_drawable\()[^]*?)?(\S)\s*\b([a-z_]+\.draw)(?=\()/g;
+  const unwaitedDraws = ({ name, body }) => [...body.matchAll(draws)].flatMap((match) => {
+    const [found, waited, before, method] = match;
+    const open = match.index + found.length;
+    const args = expressionAt(body, open);
+    const after = body.slice(open + args.length).trimStart()[0];
     const ignored = /[;{}]/.test(before) && after === ";";
     const expectedToFail = before === "!";
     const retried = after === "{";
-    return waited || ignored || expectedToFail || retried ? [] : [`${name}: ${draw}`];
+    return waited || ignored || expectedToFail || retried ? [] : [`${name}: ${method}${args}`];
   });
   for (const path of files) {
     assert.deepEqual(
