@@ -521,20 +521,76 @@ Log("stop_fn_(now)", 'x', 1'000);
         patch = (REPO / 'engine/patches/chromium-hosted-link-preview.patch').read_text()
         self.assertIn('chromium chromium-hosted-link-preview.patch linux',
                       (REPO / 'engine/patches/series').read_text().splitlines())
-
-        def optional_code(marker):
-            return ''.join(line[1:] for part in patch.split('\n@@ ')[1:] if marker in part
-                           for line in part.splitlines(keepends=True)
-                           if line.startswith('+') and not line.startswith('+++'))
+        widget_patch = patch.split('\n+++ b/chrome/browser/ui/views/status_bubble_views.cc\n')[1]
 
         def added_code(marker):
-            code = optional_code(marker)
-            self.assertTrue(code, marker)
-            return code
+            hunk, = (part for part in patch.split('\n@@ ')[1:] if marker in part)
+            return ''.join(line[1:] for line in hunk.splitlines(keepends=True)
+                           if line.startswith('+') and not line.startswith('+++'))
 
+        def patched(upstream):
+            for hunk in re.split(r'^@@ .*\n', widget_patch, flags=re.MULTILINE)[1:]:
+                lines = hunk.splitlines(keepends=True)
+                before = ''.join(line[1:] for line in lines if line[0] in ' -')
+                if before in upstream:
+                    upstream = upstream.replace(before, ''.join(line[1:] for line in lines if line[0] in ' +'))
+            return upstream
+
+        expander_declarations = patched("""\
+  void StartExpansion(const std::u16string& expanded_text,
+                      int current_width,
+                      int expansion_end);
+
+ private:
+  // Animation functions.
+  int GetCurrentBubbleWidth();
+""")
+        set_status = patched("""\
+  InitPopup();
+  if (status_text_.empty()) {
+    view_->AnimateForText(url_text_);
+  } else {
+    view_->SetText(status_text_);
+    SetBubbleWidth(GetStandardStatusBubbleWidth());
+    view_->ShowInstantly();
+  }
+}
+
+""")
+        set_url = patched("""\
+    // If bubble is already in expanded state, shift to adjust to new text
+    // size (shrinking or expanding). Otherwise delay.
+    if (is_expanded_ && !url.is_empty()) {
+      ExpandBubble();
+    } else if (url_formatter::FormatUrl(url).length() > url_text_.length()) {
+      task_runner_->PostDelayedTask(
+          FROM_HERE,
+          base::BindOnce(&StatusBubbleViews::ExpandBubble,
+                         expand_timer_factory_.GetWeakPtr()),
+          base::Milliseconds(kExpandHoverDelayMS));
+    }
+    // An URL is always treated as a left-to-right string. On right-to-left UIs
+    // we need to explicitly mark the URL as LTR to make sure it is displayed
+    // correctly.
+    view_->AnimateForText(
+        base::i18n::GetDisplayStringInLTRDirectionality(url_text_));
+  }
+}
+
+""")
+        expand_bubble = patched("""\
+  int expanded_bubble_width =
+      std::min(GetWidthForURL(url_text_), GetMaxStatusBubbleWidth());
+  is_expanded_ = true;
+  expand_view_->StartExpansion(url_text_, size_.width(), expanded_bubble_width);
+}
+
+""")
         configure = next(line for line in patch.splitlines() if 'bubble->SetStayInPage' in line)
         probe = r"""
+#include <algorithm>
 #include <cassert>
+#include <string>
 
 namespace gfx {
 struct Rect { int x, y, width, height; };
@@ -543,29 +599,60 @@ struct Point { int left, top; int x() const { return left; } int y() const { ret
 struct Size { int w = 236; int width() const { return w; } int height() const { return 45; } };
 struct Page { int h = 661; Page bounds() const { return *this; } int height() const { return h; } };
 struct Url { bool is_empty() const { return false; } };
+struct TaskRunner { void PostDelayedTask(int, int, int) {} };
+struct TimerFactory { int GetWeakPtr() const { return 0; } };
+namespace base {
+template <class Method> int BindOnce(Method, int) { return 0; }
+int Milliseconds(int delay) { return delay; }
+namespace i18n {
+std::u16string GetDisplayStringInLTRDirectionality(const std::u16string& text) { return text; }
+}
+}
+namespace url_formatter {
+std::u16string FormatUrl(const Url&) { return {}; }
+}
+constexpr int FROM_HERE = 0, kExpandHoverDelayMS = 1600;
 struct StatusView {
   enum class BubbleState { kHidden, kPreFadeIn, kFadingIn, kShown, kPreFadeOut, kFadingOut };
   BubbleState state = BubbleState::kShown;
   BubbleState GetState() const { return state; }
+  void SetText(const std::u16string&) {}
+  void ShowInstantly() { state = BubbleState::kShown; }
+  void AnimateForText(const std::u16string&) {
+    state = state == BubbleState::kHidden      ? BubbleState::kPreFadeIn
+            : state == BubbleState::kFadingOut ? BubbleState::kFadingIn
+                                               : BubbleState::kShown;
+  }
 };
 struct Expander {
   bool animating = false;
   int expansion_end_ = 0;
   bool is_animating() const { return animating; }
-""" + optional_code('int GetCurrentBubbleWidth();') + r"""
+  void Stop() { animating = false; }
+""" + expander_declarations + r"""
 };
+void Expander::StartExpansion(const std::u16string&, int, int expansion_end) {
+  expansion_end_ = expansion_end;
+  animating = true;
+}
+struct Bubble;
+using StatusBubbleViews = Bubble;
 struct Bubble {
   Page page;
   Point top_left{272, 130}, position_{-1, 617};
   Size size_;
   gfx::Rect bounds{};
-  bool rtl = false, contains_mouse_ = false;
-  int moves = 0, ordinary_moves = 0, corner_changes = 0;
+  bool rtl = false, contains_mouse_ = false, is_expanded_ = false;
+  int moves = 0, ordinary_moves = 0, corner_changes = 0, link_width = 0;
   Url url;
+  std::u16string url_text_ = u"https://example.test/", status_text_;
   StatusView view;
   StatusView* view_ = &view;
   Expander expander;
   Expander* expand_view_ = &expander;
+  TaskRunner task_runner;
+  TaskRunner* task_runner_ = &task_runner;
+  TimerFactory expand_timer_factory_;
   Point last_mouse_moved_location_{0, 0};
 """ + added_code('bool stay_in_page_') + added_code('void SetStayInPage') + r"""
   void SetBounds(gfx::Rect rect) {
@@ -591,11 +678,24 @@ struct Bubble {
     RepositionPopup();
     if (contains_mouse_) AvoidMouse(last_mouse_moved_location_);
   }
-  void StartExpansion(int width) {
-    expander.expansion_end_ = width;
-    expander.animating = true;
-  }
+  void InitPopup() {}
+  int GetStandardStatusBubbleWidth() const { return 293; }
+  int GetMaxStatusBubbleWidth() const { return 843; }
+  int GetWidthForURL(const std::u16string&) const { return link_width; }
+  void ExpandBubble() {
+""" + expand_bubble + r"""
+  void ShowStatus() {
+    status_text_ = u"Waiting for example.test...";
+""" + set_status + r"""
+  void ShowLink(int width, bool expanded) {
+    link_width = width;
+    is_expanded_ = expanded;
+    if (!expanded) SetBubbleWidth(width);
+    {
+""" + set_url + r"""
+  void StartExpansion(int width) { expander.StartExpansion(url_text_, size_.w, width); }
   void Animate() {
+    if (!expander.animating) return;
     const int start = size_.w, end = expander.expansion_end_;
     SetBubbleWidth(start + (end - start) / 2);
     SetBubbleWidth(end);
@@ -607,16 +707,6 @@ struct Bubble {
     contains_mouse_ = true;
     last_mouse_moved_location_ = {x, y};
     if (view.state == StatusView::BubbleState::kShown) AvoidMouse(last_mouse_moved_location_);
-  }
-  void ShowLink(int width, bool expanded) {
-    if (!expanded) {
-      SetBubbleWidth(width);
-    } else {
-""" + optional_code('if (is_expanded_ && !url.is_empty())') + r"""
-      StartExpansion(width);
-    }
-    view.state = StatusView::BubbleState::kShown;
-""" + optional_code('GetDisplayStringInLTRDirectionality(url_text_)') + r"""
   }
   void ReplaceExpandedLink(Point location) {
     last_mouse_moved_location_ = location;
@@ -647,6 +737,14 @@ void check_widths(bool rtl) {
     preview.SetBubbleWidth(width);
     assert(preview.bounds.y == bottom);
   };
+  const auto expand_at_footer = [=](Bubble& preview) {
+    open(preview, 236);
+    preview.Hover(footer, 769);
+    preview.ShowLink(680, true);
+    assert(preview.bounds.y == top && preview.bounds.width == 236);
+    preview.Animate();
+    assert(preview.bounds.y == top && preview.bounds.width == 680 && preview.corner_changes == 1);
+  };
   {
     Bubble preview;
     open(preview, 680);
@@ -655,7 +753,14 @@ void check_widths(bool rtl) {
     preview.ShowLink(236, true);
     assert(preview.bounds.y == bottom);
     preview.Animate();
-    assert(preview.bounds.y == bottom && !preview.corner_changes);
+    assert(preview.bounds.y == bottom && preview.bounds.width == 236 && !preview.corner_changes);
+  }
+  {
+    Bubble preview;
+    expand_at_footer(preview);
+    preview.LeaveLink();
+    preview.ShowLink(236, true);
+    assert(preview.bounds.y == bottom && preview.bounds.width == 236 && preview.corner_changes == 2);
   }
   {
     Bubble preview;
@@ -674,19 +779,26 @@ void check_widths(bool rtl) {
   {
     Bubble preview;
     open(preview, 236);
-    preview.Hover(footer, 769);
-    preview.ShowLink(680, true);
-    preview.Animate();
-    assert(preview.bounds.y == top && preview.corner_changes == 1);
-  }
-  {
-    Bubble preview;
-    open(preview, 236);
     preview.Hover(corner, 769);
     preview.LeaveLink();
     preview.Hover(footer, 769);
     preview.ShowLink(236, false);
     assert(preview.bounds.y == bottom && preview.corner_changes == 2);
+  }
+  {
+    Bubble preview;
+    open(preview, 236);
+    preview.LeaveLink();
+    preview.Hover(corner, 769);
+    preview.ShowStatus();
+    assert(preview.bounds.y == top && preview.corner_changes == 1);
+  }
+  {
+    Bubble preview;
+    expand_at_footer(preview);
+    preview.LeaveLink();
+    preview.ShowStatus();
+    assert(preview.bounds.y == bottom && preview.bounds.width == 293 && preview.corner_changes == 2);
   }
 }
 void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
@@ -700,6 +812,11 @@ void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
     assert(preview.ordinary_moves == 1 && !preview.moves);
     preview.Exit();
     assert(preview.bounds.y == 747);
+    preview.SetBubbleWidth(680);
+    preview.ShowLink(236, true);
+    assert(preview.bounds.width == 680);
+    preview.Animate();
+    assert(preview.bounds.width == 236);
     return;
   }
   preview.rtl = rtl;
@@ -719,10 +836,11 @@ void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
   preview.CheckMove(rtl ? 893 : 531, 769, bottom);
   preview.ReplaceExpandedLink({x, 769});
   assert(preview.bounds.y == top);
-  const int changes_before_exit = preview.corner_changes;
+  const int moves_before_exit = preview.moves;
   preview.Exit();
+  assert(preview.moves == moves_before_exit);
   preview.ReplaceExpandedLink({x, 400});
-  assert(preview.corner_changes == changes_before_exit && preview.bounds.y == top);
+  assert(preview.bounds.y == top);
   preview.size_.w = 480;
   preview.RepositionPopup();
   assert(preview.bounds.y == top && preview.bounds.width == 480);
@@ -745,6 +863,9 @@ int main() {
   check(false, false, false);
 }
 """
+        for line in widget_patch.splitlines():
+            if line.startswith('+'):
+                self.assertIn(line[1:], probe)
         with tempfile.TemporaryDirectory(prefix='ardia-link-preview-') as directory:
             binary = Path(directory) / 'preview'
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',

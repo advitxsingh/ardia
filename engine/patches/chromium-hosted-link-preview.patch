@@ -62,7 +62,17 @@
    }
  }
  
-@@ -859,6 +863,9 @@
+@@ -788,6 +792,9 @@
+     view_->SetText(status_text_);
+     SetBubbleWidth(GetStandardStatusBubbleWidth());
+     view_->ShowInstantly();
++    if (stay_in_page_ && contains_mouse_) {
++      AvoidMouse(last_mouse_moved_location_);
++    }
+   }
+ }
+ 
+@@ -859,6 +866,9 @@
      // correctly.
      view_->AnimateForText(
          base::i18n::GetDisplayStringInLTRDirectionality(url_text_));
@@ -72,7 +82,7 @@
    }
  }
  
-@@ -878,7 +885,9 @@
+@@ -878,7 +888,9 @@
                                       bool left_content) {
    contains_mouse_ = !left_content;
    if (left_content) {
@@ -83,7 +93,7 @@
      return;
    }
    last_mouse_moved_location_ = location;
-@@ -914,6 +923,26 @@
+@@ -914,6 +926,26 @@
    relative_location.set_y(relative_location.y() -
                            (top_left.y() + position_.y()));
  
@@ -110,3 +120,16 @@
    // If the mouse is in a position where we think it would move the
    // status bubble, figure out where and how the bubble should be moved.
    if (relative_location.y() > -kMousePadding &&
+@@ -1000,6 +1032,12 @@
+   int expanded_bubble_width =
+       std::min(GetWidthForURL(url_text_), GetMaxStatusBubbleWidth());
+   is_expanded_ = true;
++  if (stay_in_page_ && expanded_bubble_width < size_.width()) {
++    expand_view_->Stop();
++    view_->SetText(url_text_);
++    SetBubbleWidth(expanded_bubble_width);
++    return;
++  }
+   expand_view_->StartExpansion(url_text_, size_.width(), expanded_bubble_width);
+ }
+ 
