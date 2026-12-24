@@ -1808,7 +1808,6 @@ impl MetalRenderer {
                 .iter_mut()
                 .map(|target| (target.drawable.layer(), &mut target.texture)),
         );
-        let mut allocated = false;
         for (layer, target) in targets {
             if let Some(spare) = self.chrome_surfaces.take_spare(&layer, target) {
                 *target = spare;
@@ -1825,10 +1824,6 @@ impl MetalRenderer {
                 self.chrome_backoff.suspend(Instant::now());
             }
             *target = allocation?.0;
-            allocated = true;
-        }
-        if allocated && !self.chrome_backoff.is_suspended() {
-            self.chrome_backoff.reset();
         }
         Some(())
     }
