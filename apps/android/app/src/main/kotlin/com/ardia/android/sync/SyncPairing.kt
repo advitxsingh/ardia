@@ -106,7 +106,12 @@ data class SyncPairing(
         fun uniqueIds(ids: List<String>, excluding: String?): List<String> {
             val seen = LinkedHashSet<String>()
             for (id in ids) if (id != excluding && isDeviceId(id)) seen.add(id)
-            return seen.toList().takeLast(MOST_GHOSTS)
+            return seen.take(MOST_GHOSTS)
+        }
+
+        fun replacedIds(previous: SyncPairing?, stopped: SyncStopping?, excluding: String): List<String> {
+            val kept = listOfNotNull(previous?.deviceId, stopped?.pending?.deviceId)
+            return uniqueIds(kept + previous?.ghosts.orEmpty() + stopped?.ghosts.orEmpty(), excluding)
         }
 
         internal fun strings(array: JSONArray?): List<String> {
@@ -170,8 +175,11 @@ data class SyncStopping(val pending: SyncPairing?, val ghosts: List<String>) {
 
     private fun joined(first: SyncStopping?): SyncStopping {
         if (first == null) return this
-        val alreadyJoined = first.ghosts.any { it == pending?.deviceId }
-        return of(if (pending == null || alreadyJoined) first.pending else pending, first.deviceIds + deviceIds)
+        val kept = if (pending == null || pending.deviceId in first.ghosts) first.pending else pending
+        val newest = listOfNotNull(pending?.deviceId, ghosts.firstOrNull())
+        val leftover = newest.any { it in first.deviceIds }
+        val joinedGhosts = if (leftover) first.ghosts + ghosts else ghosts + first.ghosts
+        return of(kept, listOfNotNull(first.pending?.deviceId) + joinedGhosts)
     }
 
     companion object {
@@ -209,13 +217,13 @@ data class SyncStopping(val pending: SyncPairing?, val ghosts: List<String>) {
 
         fun record(pairing: SyncPairing, directory: File): Boolean {
             val slots = read(directory)
-            return slots.save(of(pairing, (slots.list?.deviceIds ?: emptyList()) + pairing.ghosts))
+            return slots.save(of(pairing, listOfNotNull(slots.list?.pending?.deviceId) + pairing.ghosts + slots.list?.ghosts.orEmpty()))
         }
 
         fun ghost(ids: List<String>, directory: File): Boolean {
             if (ids.isEmpty()) return true
             val slots = read(directory)
-            return slots.save(of(slots.list?.pending, (slots.list?.ghosts ?: emptyList()) + ids))
+            return slots.save(of(slots.list?.pending, ids + slots.list?.ghosts.orEmpty()))
         }
 
         fun landed(deviceId: String, directory: File): Boolean {

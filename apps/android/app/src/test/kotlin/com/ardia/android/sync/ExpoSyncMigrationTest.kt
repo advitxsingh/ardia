@@ -346,7 +346,7 @@ class ExpoSyncMigrationTest {
         assertEquals(listOf("second", "late"), SyncStopping.load(native)?.deviceIds)
         assertTrue(main.setReadable(true))
         assertEquals("second", SyncStopping.load(native)?.pending?.deviceId)
-        assertEquals(listOf("second", "first", "old", "late"), SyncStopping.load(native)?.deviceIds)
+        assertEquals(listOf("second", "first", "late", "old"), SyncStopping.load(native)?.deviceIds)
 
         val spareList = spare.readBytes()
         hide(main)
@@ -371,7 +371,16 @@ class ExpoSyncMigrationTest {
         assertFalse(spare.exists())
         spare.writeBytes(spareList)
         assertEquals("third", SyncStopping.load(native)?.pending?.deviceId)
-        assertEquals(listOf("third", "second", "first", "old", "late"), SyncStopping.load(native)?.deviceIds)
+        assertEquals(listOf("third", "second", "first", "late", "old"), SyncStopping.load(native)?.deviceIds)
+
+        assertTrue(SyncStopping.read(native).clear())
+        val full = (0 until SyncPairing.MOST_GHOSTS).map { "ghost$it" }
+        assertTrue(SyncStopping.record(stopped("older", *full.toTypedArray()), native))
+        hide(main)
+        assertTrue(SyncStopping.record(stopped("newer", "fresh"), native))
+        assertTrue(main.setReadable(true))
+        assertEquals("newer", SyncStopping.load(native)?.pending?.deviceId)
+        assertEquals(listOf("newer", "older", "fresh") + full.take(14), SyncStopping.load(native)?.deviceIds)
     }
 
     @Test
@@ -381,6 +390,22 @@ class ExpoSyncMigrationTest {
         assertEquals(pairing.folderIdentity, same.folderIdentity)
         val moved = pairing.at(SyncLocation.Folder(SyncFolderPlace("$tree%2Fother", null, "other")))
         assertEquals(SyncPairing.identity("$tree%2Fother", null), moved.folderIdentity)
+    }
+
+    @Test
+    fun aFullListDropsTheOldestDevicesNeverTheReplacedPairingOrAnUnfinishedStop() {
+        fun pairing(id: String, ghosts: List<String> = emptyList()) = SyncPairing(id, "Phone", tree, null, "Docs", "x", ghosts = ghosts)
+        val full = (0 until SyncPairing.MOST_GHOSTS).map { "ghost$it" }
+        assertTrue(SyncStopping.record(pairing("stopped", full), native))
+        assertTrue(SyncStopping.ghost(listOf(deviceId, oldId), native))
+        val stopped = SyncStopping.load(native)
+        assertEquals(listOf("stopped", deviceId, oldId) + full.take(14), stopped?.deviceIds)
+        assertEquals(
+            listOf("replaced", "stopped") + full.take(14),
+            SyncPairing.replacedIds(pairing("replaced", full), stopped, excluding = "new"),
+        )
+        assertTrue(SyncStopping.record(pairing("later", listOf("newer")), native))
+        assertEquals(listOf("later", "stopped", "newer", deviceId, oldId) + full.take(12), SyncStopping.load(native)?.deviceIds)
     }
 
     @Test

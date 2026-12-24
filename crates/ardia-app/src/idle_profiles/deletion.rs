@@ -208,6 +208,12 @@ impl AppCoordinator {
 
     pub(crate) fn finish_profile_deletions(&self) {
         let state = self.store().snapshot();
+        if state.persisted.deletions_wait {
+            log::warn!(
+                "the profiles used in a locked run can't be read, so no deletion is finished"
+            );
+            return;
+        }
         let notes = state.persisted.data_to_delete.iter();
         for note in notes.filter(|note| !note.chromium_done) {
             let folder = chromium_profile_folder(&note.data);

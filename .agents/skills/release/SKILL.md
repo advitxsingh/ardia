@@ -163,7 +163,11 @@ the videos, docs and version bumps. Each bold lead says what the user can do or 
 broken; no file names, flags or commit hashes. Items that came from an outside contributor's PR, or a
 commit co-authored by one, end with `Thanks, [@handle](<PR url>).` (README step 5); check
 `git log --format='%h %an %(trailers:key=Co-authored-by)' v<previous>..HEAD` and the merged PRs
-(`gh pr list --state merged --search "merged:>=<previous release date>"`) so nobody is missed.
+(`gh pr list --state merged --search "merged:>=<previous release date>"`) so nobody is missed. Then run
+`scripts/release/note-credits.mjs <notes file>`: it reads each thanked PR on GitHub and fails when that PR
+continues someone else's or holds their commits and the notes don't thank them. Run it for stable and phone
+notes too; `nightly.mjs` runs it for a nightly by itself. If it is wrong about a PR you have read, pass
+`nightly.mjs --credit-checked <PR>`, which skips only that one and names it in the output.
 
 Check it renders: `pnpm -C apps/site build` and grep the headline in
 `apps/site/dist/release-notes/index.html` (or preview it on port 4321, the "site" launch config).
@@ -587,7 +591,7 @@ It reads the published DMG's size from GitHub, writes `apps/site/src/data/releas
 in `release.ts` come from it, `linux`, the Linux download, when the release has its tarball, `windows` when both
 GPUI installers are uploaded, and `intel`, the Intel Mac
 download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's links, labels and sizes.
-For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset.
+For a stable release with a Linux x64 tarball, it also writes `nix/stable.json` using GitHub's SHA-256 for that asset and for the ARM64 tarball.
 Commit the updated Nix pin with the site metadata and README. If GitHub hasn't published the digest yet, rerun
 the command once it has.
 

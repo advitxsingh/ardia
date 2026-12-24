@@ -172,14 +172,74 @@ fn a_pins_home_is_not_lost_with_its_window_while_another_copy_leads_there() {
 }
 
 #[test]
+fn a_pins_page_is_not_excused_while_another_window_keeps_the_pins() {
+    let (w, one, _, pin, _) = pin_on_two_pages();
+    let mut step = Step::take(w, Action::CloseWindow { window: one });
+    assert!(step.holds(PAGE));
+    assert_eq!(step.explained(), []);
+    Arc::make_mut(&mut step.w.state.closed).tabs.clear();
+    assert!(!step.holds(PAGE));
+    assert_eq!(step.explained(), [(PAGE.to_owned(), None)]);
+    assert_eq!(step.unexplained(), [pin]);
+}
+
+#[test]
+fn one_entry_covers_two_pins_that_were_on_the_same_page() {
+    let (mut w, one, ..) = pin_on_two_pages();
+    let second = w.open_tab(&one, "https://second.example/");
+    w.set_pin(&second, Some(TabPin::Row));
+    go_to(&mut w, &second, PAGE);
+    let mut step = Step::take(w, Action::CloseWindow { window: one });
+    let entries = |step: &Step| {
+        let tabs = step.w.state.closed.tabs.iter();
+        tabs.filter(|c| c.tab.url == PAGE).count()
+    };
+    assert_eq!(entries(&step), 1);
+    assert_eq!(step.explained(), []);
+    Arc::make_mut(&mut step.w.state.closed).tabs.clear();
+    assert_eq!(step.unexplained().len(), 2);
+}
+
+#[test]
+fn a_page_closed_in_one_window_covers_its_picture_in_a_window_that_closes_too() {
+    let (mut w, one, two, left, page) = pin_on(HOME);
+    go_to(&mut w, &page, PAGE);
+    for _ in 0..2 {
+        w.act(Action::ActivateTab { tab: left.clone() });
+    }
+    let (picture, shown) = (&w.state.tabs[&left], &w.state.tabs[&page]);
+    assert_eq!((&picture.window_id, picture.url.as_str()), (&one, PAGE));
+    assert!(!picture.page.has_page());
+    assert_eq!(shown.window_id, two);
+    assert!(shown.page.has_page());
+    let mut tabs = vec![page];
+    let rest = w.order(&one).into_iter();
+    tabs.extend(rest.filter(|t| !w.state.in_pinned_container(t.as_str())));
+    let close = Action::CloseTabs {
+        tabs,
+        last_closes_window: true,
+    };
+    let mut step = Step::take(w, close);
+    assert!(!step.w.state.windows.contains_key(&one));
+    assert!(step.holds(PAGE));
+    assert_eq!(step.explained(), []);
+    Arc::make_mut(&mut step.w.state.closed).tabs.clear();
+    assert_eq!(step.unexplained(), [left]);
+}
+
+#[test]
 fn an_exception_names_a_fault_that_still_happens() {
     let known = |issue| vec![(PAGE.to_owned(), Some(issue))];
     let fixed = "this fault is fixed: remove its exception from known_fault";
 
-    let (w, one, ..) = pin_on_two_pages();
-    let step = Step::take(w, Action::CloseWindow { window: one });
+    let mut w = World::new();
+    let only = w.open();
+    let pin = w.open_tab(&only, HOME);
+    w.set_pin(&pin, Some(TabPin::Row));
+    go_to(&mut w, &pin, PAGE);
+    let step = Step::take(w, Action::CloseWindow { window: only });
     assert!(!step.holds(PAGE));
-    assert_eq!(step.explained(), known("#14436"), "{fixed}");
+    assert_eq!(step.explained(), known("#15663"), "{fixed}");
     assert!(step.unexplained().is_empty());
 
     let step = only_tab_moved_onto_its_sleeping_copy();
