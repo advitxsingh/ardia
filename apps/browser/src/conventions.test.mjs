@@ -1485,14 +1485,15 @@ if (ARGS.includes("--expired")) {
     const [first] = nodes;
     assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
-  test("the phone apps copy and share a page's address only through the link cleaner (#13385)", () => {
-    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bUIAction\(title: String\(localized: "Share"\)/;
+  test("the phone apps copy, share and drag a page's address only through the link cleaner (#13385, #15221)", () => {
+    const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;
     const roots = ["apps/iphone/App", "apps/iphone/Extensions", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources", "apps/android/app/src/main"];
     const paths = git(["ls-files", "-z", "--", ...roots]).toString().split("\0").filter((path) => /\.(?:swift|kt)$/.test(path));
     assert.ok(paths.length > 300);
     const sinkOf = (path, line) => {
       const [sink] = line.match(sinks) ?? [];
-      return sink && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
+      const composeGesture = sink === "draggable(" && path.endsWith(".kt");
+      return sink && !composeGesture && `${posix.basename(path)} ${sink.trim()}${/clean(?:Link|ShareItems)\(/.test(line) ? " cleaned" : ""}`;
     };
     const sinksIn = (path, text) => text.split("\n").map((line) => sinkOf(path, line)).filter(Boolean);
     const found = paths.flatMap((path) => sinksIn(path, readFileSync(REPO + path, "utf8")));
@@ -1500,14 +1501,20 @@ if (ARGS.includes("--expired")) {
       "AppUpdates.kt .setPrimaryClip(",
       "BrowseForMeScreen.kt copyText(context,",
       "BrowseForMeScreen.kt shareText(context,",
+      "DeckCardInteractions.swift NSItemProvider(object: cleaned",
       "DeckCardInteractions.swift UIActivityViewController(",
       'DeckCardMenu.swift UIAction(title: String(localized: "Share") cleaned',
+      "DeckGridTile.swift registerObject( cleaned",
       "DeckRoot.swift actions.cleanLink = cleaned",
+      "DownloadsList.swift .draggableLink(",
       "DownloadsList.swift ShareLink(",
+      "DraggableLink.swift draggable( cleaned",
       "DuoBrowsing.swift TextShare.present(",
       "LinkPasteboard.swift .setItems(",
       "LinkPasteboard.swift asteboard.url =",
+      "LinkRow.swift .draggableLink( cleaned",
       "LinkRow.swift ShareLink( cleaned",
+      "LinkRow.swift draggable( cleaned",
       "LiveServices.swift UIActivityViewController(",
       "LiveServices.swift share(text: S",
       "LiveServices.swift share(text: S",
@@ -1517,7 +1524,9 @@ if (ARGS.includes("--expired")) {
       "PageMenuRoot.swift ShareActivityView( cleaned",
       "PageOverlayLayers.swift TextShare.present(",
       "ResearchView.swift asteboard.general.string =",
+      "SearchPinsRow.swift .draggableLink( cleaned",
       "SearchStage.swift asteboard.general.string =",
+      "SearchStage.swift cleanLink: { cleaned",
       "SettingsPanes.kt putExtra(Intent.EXTRA_TEXT,",
       "ShareActivityView.swift UIActivityViewController(",
       "SummaryCard.kt .setPrimaryClip(",
@@ -1538,7 +1547,8 @@ if (ARGS.includes("--expired")) {
     const again = sinksIn("LinkPasteboard.swift", "      pasteboard.url = rawURL");
     assert.deepEqual(unlisted([...allowed, ...again]), again, "a second write of a listed kind needs its own line");
     assert.deepEqual(unlisted(allowed.slice(1)), []);
-    assert.deepEqual(unlisted(found), [], "Copy and share page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
+    assert.ok(found.includes("DeckRoot.swift actions.cleanLink = cleaned"), "DeckCardActions.cleanLink returns the address unchanged until DeckRoot sets it");
+    assert.deepEqual(unlisted(found), [], "Copy, share and drag page links with LinkPasteboard and core.cleanLink on iPhone, copyLink and shareLink on Android. List a write here only if it can't carry a page's address, or cleans it");
   });
   test("Android code saves a core with shutdown(), because close() returns before the last changes are written", () => {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "apps/android/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
@@ -1555,6 +1565,12 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(unsaved(saved), []);
     assert.deepEqual(unsaved(`${saved}val core = core()\ncore.close()\n`), ["core"], "another core's shutdown() doesn't count");
     assert.deepEqual(users.flatMap(({ path, text }) => unsaved(text).map((name) => `${path}: call ${name}.shutdown() before ${name}.close()`)), []);
+  });
+  test("Android buttons that forget the recovery phrase are off while sync connects, because pairing still reads it (#15333)", () => {
+    const files = git(["ls-files", "-z", "--", "apps/android/app/src/main/*.kt"]).toString().split("\0").filter(Boolean);
+    const calls = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/(enabled = !state\.connecting,\s*onClick = \{\s*)?\b\w+(?:\??\.|::)forgetPhrase\b/g)].map(([, gate]) => ({ path, gate })));
+    assert.ok(calls.length > 0);
+    assert.deepEqual(calls.filter(({ gate }) => !gate).map(({ path }) => `${path}: put enabled = !state.connecting, right before the onClick that calls forgetPhrase`), []);
   });
   test("Android settings are written through CoreStore, because SharedPreferences hides them from the Rust settings (#14446)", () => {
     const main = "apps/android/app/src/main/kotlin/com/ardia/android/";
@@ -1589,6 +1605,19 @@ if (ARGS.includes("--expired")) {
     ]) assert.ok(!writes(text), text);
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/android/app/src/main/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && existsSync(REPO + path));
     assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
+  });
+  test("Swift tests open their UserDefaults with ScratchDefaults, because a named suite leaves a plist in ~/Library/Preferences", () => {
+    const named = (text) => count(scanFile(text, "swift").code, /(?:\bUserDefaults|\.\s*init)\s*\(\s*suiteName\s*:/g);
+    assert.equal(named('let a = UserDefaults(suiteName: name)\nlet b = UserDefaults\n  .init(\n    suiteName : "b")\nlet c = names.map(UserDefaults.init(suiteName:))\nlet d: UserDefaults? = .init(suiteName: name)\n'), 4);
+    assert.equal(named('let a = ScratchDefaults()\nlet b = UserDefaults.standard\nlet c = ShareRecentsStore(suiteName: name)\nlet d = "UserDefaults(suiteName: name)"\n'), 0);
+    const helper = "apps/iphone/ArdiaUI/Tests/ArdiaTestSupport/ScratchDefaults.swift";
+    const inTests = (path) => /^(?:apps|packages)\/(?:.+\/)?[Tt]ests\/.+\.swift$/.test(path) && path !== helper;
+    assert.ok(inTests("packages/hello/Tests/HelloTests/HelloTests.swift"));
+    assert.ok(inTests("packages/hello/tests/HelloTests.swift"));
+    assert.ok(!inTests("apps/hello/Sources/Hello/HelloStore.swift"));
+    const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/*.swift", "packages/*.swift"]).toString().split("\0").filter((path) => inTests(path) && existsSync(REPO + path));
+    assert.ok(files.length > 5);
+    assert.deepEqual(files.filter((path) => named(readFileSync(REPO + path, "utf8"))).map((path) => `${path}: use ScratchDefaults from ArdiaTestSupport`), []);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());

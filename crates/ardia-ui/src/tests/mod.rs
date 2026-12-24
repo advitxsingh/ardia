@@ -12,6 +12,7 @@ mod bar_key_loss;
 mod bars_motion;
 pub(crate) mod blank_pin_home;
 mod bookmarks_bar;
+mod bookmarks_menu_page_focus;
 mod bookmarks_page;
 mod browser;
 mod capture;
@@ -153,6 +154,8 @@ mod settings_platform_search;
 mod settings_profiles;
 mod settings_reopen;
 mod settings_reveal;
+#[cfg(debug_assertions)]
+mod settings_scroll;
 mod settings_subpages;
 #[cfg(not(target_os = "macos"))]
 mod settings_sync_platform_copy;
@@ -197,6 +200,7 @@ mod stationary_dock;
 mod stationary_strip;
 mod stepped_folders;
 mod strip_drag_ghost;
+mod strip_gap_hits;
 mod strip_groups;
 mod strip_leading_edge;
 mod strip_modes;
