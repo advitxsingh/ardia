@@ -74,7 +74,10 @@ struct BrowsingModeTests {
     #expect(model.isIncognito)
   }
 
-  @Test(arguments: ["ardiarust://search", "ardiarust://voice", "ardiarust://voice?sig=secret"])
+  @Test(arguments: [
+    "ardiarust://search", "ardiarust://voice", "ardiarust://voice?sig=secret",
+    "ardiarust://search?q=swift&sig=secret", "ardiarust://tab/regular?sig=secret",
+  ])
   func `a search link keeps the Incognito Browse for Me it closes hidden`(text: String) throws {
     let model = model(on: "regular")
     handOverToBrowseForMe(model, incognito: true)

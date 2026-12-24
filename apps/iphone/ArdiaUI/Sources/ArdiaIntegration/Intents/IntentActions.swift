@@ -26,7 +26,8 @@ extension SystemIntegration {
       return nil
     }
     model.send(.dismissAll)
-    model.openPage(page, isPrivate: isPrivate)
+    let isOpen = model.openPage(page, isPrivate: isPrivate)
+    if !isOpen, isPrivate, model.shell.surface == .start { model.isIncognito = true }
     guard !isPrivate, let opened = model.selectedTab, !opened.isPrivate, opened.url == page.url else { return nil }
     return openTabEntity(id: opened.id)
   }
