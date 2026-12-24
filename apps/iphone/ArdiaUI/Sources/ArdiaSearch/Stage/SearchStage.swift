@@ -153,7 +153,7 @@ struct SearchStage: View {
       maxHeight: maxHeight,
       opensDownward: opensDownward,
       rowActions: rowActions,
-      pinActions: SearchPinActions(open: openPin, copyLink: copy, share: share),
+      pinActions: SearchPinActions(open: openPin, copyLink: copyLink, share: share, cleanLink: { model.core.cleanLink($0).url }),
       close: { close(fromDrag: false) },
       scrolled: { listScroll = $0 }
     )
@@ -490,9 +490,9 @@ struct SearchStage: View {
     case .browseForMe(let text):
       let isPrivate = incognito
       depart {
-        model.send(.closeSearch)
-        guard BrowseForMeRequests.shared.browse(text, isPrivate: isPrivate) else { return }
-        model.send(.presentCover(.browseForMe))
+        guard BrowseForMeRequests.shared.browse(text, isPrivate: isPrivate) else { return model.send(.closeSearch) }
+        model.isIncognito = isPrivate
+        model.handOverSearch(to: .browseForMe)
       }
     case .fillField(let url):
       query.update(url)
@@ -526,9 +526,8 @@ struct SearchStage: View {
 
   private func copyLink(_ value: String) {
     #if canImport(UIKit)
-    guard incognito else { return copy(value) }
-    guard value.utf8.count <= SearchInput.longestPaste, let url = URL(string: value) else { return }
-    LinkPasteboard.copy(url, isPrivate: true)
+    guard value.utf8.count <= SearchInput.longestPaste, let url = URL(string: value) else { return incognito ? () : copy(value) }
+    LinkPasteboard.copy(model.core.cleanLink(url), isPrivate: incognito)
     #endif
   }
 
