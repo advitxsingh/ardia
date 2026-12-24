@@ -13,7 +13,8 @@ mod macos {
     use ardia_app::webkit::page::{self, PageSpec};
     use ardia_app::webkit::page_events::PageEvent;
     use ardia_app::webkit::{
-        WebKitEvent, content_rules, downloads, file_panel, services, site_settings,
+        WebKitEvent, WebKitNavigation, content_rules, downloads, file_panel, services,
+        site_settings,
     };
     use ardia_engine::{ArmedPanel, Rgba};
     use ardia_state::TabId;
@@ -133,7 +134,7 @@ mod macos {
                 "200 OK",
                 "text/html",
                 "Cache-Control: no-store\r\n",
-                format!("<title>{stop}</title><a id=next href=\"/stop-next\">next</a>").into_bytes(),
+                format!("<title>{stop}</title><a id=next href=\"/stop-next\">next</a><a id=app href=\"ardia-no-such-app:x\">app</a>").into_bytes(),
             ),
             "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
@@ -1121,6 +1122,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
     impl StoppedMove {
         fn new(server: &Server, name: &str, visits: &[String], step: fn(&TabId)) -> Self {
+            Self::after(server, name, visits, step, |_| {})
+        }
+
+        fn after(
+            server: &Server,
+            name: &str,
+            visits: &[String],
+            step: fn(&TabId),
+            before_stop: impl FnOnce(&TabId),
+        ) -> Self {
             use std::sync::atomic::Ordering::SeqCst;
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
             let tab = TabId::new(name);
@@ -1148,6 +1159,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             step(&tab);
             ready &= wait(10, || requested(server, "/stop-unreached"));
             pump(Duration::from_millis(50));
+            before_stop(&tab);
             let events_before_stop = seen.lock().map_or(0, |events| events.len());
             let documents_before_stop = page::document_count(&tab);
             page::stop(&tab);
@@ -1172,6 +1184,23 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 );
             }
             same
+        }
+
+        fn told_after_stop(&self, test: impl Fn(&WebKitNavigation) -> bool) -> bool {
+            self.seen.lock().is_ok_and(|events| {
+                events[self.events_before_stop..]
+                    .iter()
+                    .any(|(_, event)| matches!(event, WebKitEvent::Navigation(nav) if test(nav)))
+            })
+        }
+
+        fn settled_after_progress(&self) -> bool {
+            self.seen.lock().is_ok_and(|events| {
+                let last = events.iter().rev().find(|(_, event)| {
+                    matches!(event, WebKitEvent::Navigation(_) | WebKitEvent::Progress(_))
+                });
+                last.is_some_and(|(_, event)| matches!(event, WebKitEvent::Navigation(_)))
+            })
         }
 
         fn stayed_quiet(&self) -> bool {
@@ -1199,6 +1228,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 eprintln!("{}: reported after Stop {stray:?}", self.tab.as_str());
             }
             stray.is_empty()
+                && self.settled_after_progress()
                 && !services::page_loading(&self.tab)
                 && page::document_count(&self.tab) == self.documents_before_stop
         }
@@ -1266,6 +1296,10 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let code = "document.getElementById('next').click(); true";
             services::run(tab, None, code, None);
         };
+        let click_app_link = |tab: &TabId| {
+            let code = "document.getElementById('app').click(); true";
+            services::run(tab, None, code, None);
+        };
         run.check(
             "a link opened after Stop keeps the shown page in history",
             link.lands_on(click, "/stop-next") && link.trail_becomes("a unreached b [next]"),
@@ -1291,6 +1325,66 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             page::close(&at_once.tab);
         }
 
+        let link_at_once = StoppedMove::new(server, "stop-link-at-once", &between, page::go_back);
+        run.check(
+            "a link clicked right after Stop opens",
+            link_at_once.lands_on(click, "/stop-next"),
+        );
+        eprintln!(
+            "list after a link right after Stop: {}",
+            trail(&link_at_once.tab)
+        );
+        page::close(&link_at_once.tab);
+
+        let app_link = StoppedMove::new(server, "stop-app-link", &between, page::go_back);
+        click_app_link(&app_link.tab);
+        run.check(
+            "a refused link right after Stop still leaves the history list on the shown page",
+            app_link.trail_becomes("a unreached [b]") && app_link.stayed_quiet(),
+        );
+        page::close(&app_link.tab);
+
+        let answered = std::rc::Rc::new(std::cell::Cell::new(false));
+        let keep_busy = |tab: &TabId| {
+            let answered = answered.clone();
+            answered.set(false);
+            services::run(
+                tab,
+                None,
+                "const end = Date.now() + 3000; while (Date.now() < end); true",
+                Some(Box::new(move |_| answered.set(true))),
+            );
+            pump(Duration::from_millis(100));
+        };
+        let busy = StoppedMove::after(server, "stop-busy", &between, page::go_back, keep_busy);
+        let told = wait(2, || {
+            busy.told_after_stop(|nav| {
+                !nav.loading
+                    && nav.url.ends_with("/stop-b")
+                    && nav.committed_url.ends_with("/stop-b")
+                    && nav.can_go_back
+                    && !nav.can_go_forward
+            })
+        });
+        run.check(
+            "Stop reports the shown page at once while that page is busy",
+            busy.ready && told && !answered.get(),
+        );
+        run.check(
+            "a busy page's history list is back on it once the page answers",
+            busy.trail_becomes("a unreached [b]") && busy.stayed_quiet(),
+        );
+        page::close(&busy.tab);
+
+        let busy_back =
+            StoppedMove::after(server, "stop-busy-back", &between, page::go_back, keep_busy);
+        run.check(
+            "Back pressed after Stop on a busy page opens the page behind it",
+            busy_back.lands_on(page::go_back, "/stop-unreached")
+                && busy_back.trail_becomes("a [unreached] b"),
+        );
+        page::close(&busy_back.tab);
+
         let typed = StoppedMove::new(server, "stop-typed", &between, page::go_back);
         run.check(
             "an address opened right after Stop loads",
@@ -1310,12 +1404,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&same.tab);
 
         let crashed = StoppedMove::new(server, "stop-crash", &between, page::go_back);
-        if let Some(web) = page::web_of(&crashed.tab) {
-            unsafe {
-                let page_process: i32 = msg_send![&*web, _webProcessIdentifier];
-                libc::kill(page_process, libc::SIGKILL);
-            }
-        }
+        let page_process: i32 = page::web_of(&crashed.tab)
+            .map_or(0, |web| unsafe { msg_send![&*web, _webProcessIdentifier] });
+        let killed = page_process > 0 && unsafe { libc::kill(page_process, libc::SIGKILL) } == 0;
         let reported_again = wait(10, || {
             crashed.seen.lock().is_ok_and(|events| {
                 events
@@ -1326,7 +1417,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         });
         run.check(
             "a page that crashes right after Stop reports again",
-            crashed.ready && reported_again,
+            crashed.ready && killed && reported_again,
         );
         run.check(
             "a page that crashed right after Stop opens the next address",

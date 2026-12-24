@@ -26,6 +26,7 @@ define_class!(
             #[unsafe(method(webView:didStartProvisionalNavigation:))]
             unsafe fn started(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
                 self.track_stop(StoppedLoad::started);
+                self.ivars().kept_address.take();
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
@@ -89,6 +90,7 @@ define_class!(
             #[unsafe(method(webViewWebContentProcessDidTerminate:))]
             unsafe fn terminated(&self, web: &WKWebView) {
                 self.track_stop(StoppedLoad::settled);
+                self.ivars().kept_address.take();
                 with_safety(self, |s| s.pending_block_pages.clear());
                 self.ivars().own_navigations.borrow_mut().take_held_stop();
                 reveal_initial_page(web);

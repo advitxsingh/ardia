@@ -17,15 +17,8 @@ fn block_page_loading(delegate: &PageDelegate, action: &WKNavigationAction, url:
     if known_safety(delegate, |s| s.pending_block_pages.is_empty()).unwrap_or(true) {
         return false;
     }
-    let navigation: Option<*const WKNavigation> =
-        if action.respondsToSelector(sel!(mainFrameNavigation)) {
-            Some(unsafe { msg_send![action, mainFrameNavigation] })
-        } else if action.respondsToSelector(sel!(_mainFrameNavigation)) {
-            Some(unsafe { msg_send![action, _mainFrameNavigation] })
-        } else {
-            None
-        };
-    let navigation = navigation.filter(|navigation| !navigation.is_null());
+    let navigation = navigation_of(action);
+    let navigation = navigation.as_deref().map(std::ptr::from_ref);
     with_safety(delegate, |s| s.pending_block_pages.allows(navigation, url))
 }
 

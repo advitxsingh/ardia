@@ -27,13 +27,11 @@ pub fn pages_before(tab: &TabId) -> Vec<String> {
 }
 
 pub fn go_back(tab: &TabId) {
-    queue_page_step(tab, Step::Back, |page| unsafe { page.web.canGoBack() });
+    queue_page_step(tab, Step::Back, |page| can_step(&page.web, -1));
 }
 
 pub fn go_forward(tab: &TabId) {
-    queue_page_step(tab, Step::Forward, |page| unsafe {
-        page.web.canGoForward()
-    });
+    queue_page_step(tab, Step::Forward, |page| can_step(&page.web, 1));
 }
 
 pub fn reload(tab: &TabId, ignore_cache: bool) {

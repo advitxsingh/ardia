@@ -168,6 +168,15 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
+    let names_repair = names_list_repair(delegate, action);
+    if names_repair && unsafe { action.navigationType() } == WKNavigationType::BackForward {
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        return end_list_repair_once_settled(delegate);
+    }
+    if names_repair {
+        delegate.ivars().list_repair.take();
+        delegate.ivars().kept_address.take();
+    }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)
@@ -187,6 +196,9 @@ pub(super) fn decide_navigation(
     let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
     else {
         handler.call((policy, NonNull::from(preferences)));
+        if names_repair {
+            repair_list(delegate, web);
+        }
         return;
     };
     let owner = delegate
@@ -390,14 +402,20 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
+fn page_delegate(web: &WKWebView) -> Option<Retained<PageDelegate>> {
+    unsafe { web.navigationDelegate() }.and_then(|delegate| delegate.downcast().ok())
+}
+
 fn load_dropped(web: &WKWebView) -> bool {
-    unsafe { web.navigationDelegate() }
-        .and_then(|delegate| delegate.downcast::<PageDelegate>().ok())
-        .is_some_and(|delegate| delegate.ivars().stopped_load.get().dropped())
+    page_delegate(web).is_some_and(|delegate| delegate.ivars().stopped_load.get().dropped())
+}
+
+pub(super) fn kept_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    page_delegate(web)?.ivars().kept_address.borrow().clone()
 }
 
 pub fn still_loading(web: &WKWebView) -> bool {
-    !load_dropped(web) && unsafe { web.isLoading() }
+    kept_address(web).is_none() && !load_dropped(web) && unsafe { web.isLoading() }
 }
 
 fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
@@ -405,6 +423,9 @@ fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
 }
 
 fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if let Some(kept) = kept_address(web) {
+        return Some(kept);
+    }
     if !load_dropped(web) {
         return listed_address(web);
     }
@@ -415,7 +436,7 @@ fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
 }
 
 pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    if load_dropped(web) {
+    if load_dropped(web) || kept_address(web).is_some() {
         return committed_address(web).or_else(|| listed_address(web));
     }
     unsafe { web.URL() }
@@ -456,8 +477,8 @@ pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
             url: current_url(web),
             committed_url: committed_url(web),
             title: web.title().map(|t| t.to_string()).unwrap_or_default(),
-            can_go_back: web.canGoBack(),
-            can_go_forward: web.canGoForward(),
+            can_go_back: can_step(web, -1),
+            can_go_forward: can_step(web, 1),
             loading: still_loading(web),
             theme_color: theme_hex(web),
         }

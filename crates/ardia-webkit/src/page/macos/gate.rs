@@ -45,6 +45,13 @@ impl StepTarget for OpeningPage {
         let shown = Some(current_url(&self.web));
         let (sent, asked) = unsafe {
             match step {
+                Step::Back | Step::Forward if kept_address(&self.web).is_some() => {
+                    let item = beside_kept_page(&self.web, if step == Step::Back { -1 } else { 1 });
+                    let sent = item
+                        .as_deref()
+                        .and_then(|item| self.web.goToBackForwardListItem(item));
+                    (sent, item.map(|item| item_url(&item)))
+                }
                 Step::Back => (self.web.goBack(), back),
                 Step::Forward => (self.web.goForward(), forward),
                 Step::Reload { from_origin } => match take_error_reload(&delegate) {
@@ -136,17 +143,25 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
             .own_navigations
             .borrow_mut()
             .sent(navigation);
-        if delegate.track_stop(StoppedLoad::settled) {
+        let kept = delegate.ivars().kept_address.take().is_some();
+        if delegate.track_stop(StoppedLoad::settled) || kept {
             delegate.queue_navigation();
         }
     }
 }
 
 pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
+    if kept_address(web).is_some() {
+        return;
+    }
+    let was_loading = still_loading(web);
     delegate.track_stop(StoppedLoad::stop_pressed);
     unsafe { web.stopLoading() };
     let loading = still_loading(web);
     if !delegate.track_stop(|load| load.stop_sent(loading)) {
+        if was_loading && !loading {
+            repair_list(delegate, web);
+        }
         return;
     }
     ardia_telemetry::counts::count("webkit_stopped_redirects_ended_by_ardia");
@@ -156,6 +171,80 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     reveal_initial_page(web);
     emit_security(delegate);
     delegate.queue_navigation();
+}
+
+pub(super) fn repair_list(delegate: &PageDelegate, web: &WKWebView) {
+    let refusable = [sel!(mainFrameNavigation), sel!(_mainFrameNavigation)]
+        .into_iter()
+        .any(|name| WKNavigationAction::class().responds_to(name));
+    let listed = unsafe { web.backForwardList().currentItem() };
+    let Some((shown, item)) = shown_address(web)
+        .zip(listed)
+        .filter(|(_, item)| refusable && item_url(item) != current_url(web))
+    else {
+        return;
+    };
+    delegate.ivars().kept_address.replace(Some(shown));
+    let sent = unsafe { web.goToBackForwardListItem(&item) };
+    if sent.is_none() {
+        delegate.ivars().kept_address.take();
+    }
+    delegate.ivars().list_repair.replace(sent);
+}
+
+pub(super) fn navigation_of(action: &WKNavigationAction) -> Option<Retained<WKNavigation>> {
+    if action.respondsToSelector(sel!(mainFrameNavigation)) {
+        unsafe { msg_send![action, mainFrameNavigation] }
+    } else if action.respondsToSelector(sel!(_mainFrameNavigation)) {
+        unsafe { msg_send![action, _mainFrameNavigation] }
+    } else {
+        None
+    }
+}
+
+pub(super) fn names_list_repair(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+    let repair = delegate.ivars().list_repair.borrow();
+    let named = repair.as_ref().zip(navigation_of(action));
+    named.is_some_and(|(repair, asked)| std::ptr::eq(&**repair, &*asked))
+}
+
+pub(super) fn end_list_repair_once_settled(delegate: &PageDelegate) {
+    let repair = delegate.ivars().list_repair.borrow().clone();
+    let Some((tab, repair)) = delegate.ivars().tab.borrow().clone().zip(repair) else {
+        return;
+    };
+    let delegate = delegate.retain();
+    let settled = Box::new(move |_: Option<serde_json::Value>| {
+        let mut latest = delegate.ivars().list_repair.borrow_mut();
+        let ours = latest.take_if(|latest| std::ptr::eq(&**latest, &*repair));
+        if ours.is_some() && delegate.ivars().kept_address.take().is_some() {
+            delegate.queue_navigation();
+        }
+    });
+    crate::services::run(&tab, None, "", Some(settled));
+}
+
+pub(super) fn can_step(web: &WKWebView, by: isize) -> bool {
+    if kept_address(web).is_some() {
+        beside_kept_page(web, by).is_some()
+    } else if by < 0 {
+        unsafe { web.canGoBack() }
+    } else {
+        unsafe { web.canGoForward() }
+    }
+}
+
+fn beside_kept_page(
+    web: &WKWebView,
+    by: isize,
+) -> Option<Retained<objc2_web_kit::WKBackForwardListItem>> {
+    let kept = current_url(web);
+    let list = unsafe { web.backForwardList() };
+    let reach = unsafe { list.backList().count().max(list.forwardList().count()) } as isize;
+    let kept_at = (0..=reach)
+        .flat_map(|away| [away, -away])
+        .find(|at| unsafe { list.itemAtIndex(*at) }.is_some_and(|item| item_url(&item) == kept));
+    unsafe { list.itemAtIndex(kept_at.unwrap_or(0) + by) }
 }
 
 pub(super) fn note_restoring(delegate: &PageDelegate) {
