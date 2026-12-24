@@ -47,6 +47,13 @@ fn signal(pid: u32, signal: libc::c_int) -> bool {
     unsafe { libc::kill(pid, signal) == 0 }
 }
 
+fn wait_until_stopped(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WUNTRACED) == pid }
+}
+
 fn gone(pid: i64) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else {
         return true;
@@ -106,6 +113,7 @@ fn sigstop_engine_freeze_immunity() {
     let mut frozen_at = None;
     let mut hang_seen_after = None;
     let mut backpressured = 0usize;
+    let mut accepted = 0usize;
     let mut ready_ticks_after_recovery = 0usize;
     let mut next_tick = Instant::now();
     let begin = Instant::now();
@@ -114,7 +122,9 @@ fn sigstop_engine_freeze_immunity() {
     while begin.elapsed() < DEADLINE {
         let frozen = phase == Phase::Frozen && hang_seen_after.is_none();
         let navigates = if frozen { FROZEN_TICK_NAVIGATIONS } else { 1 };
-        let burst = navigations.split_off(navigations.len().saturating_sub(navigates));
+        let unsent = navigations.len();
+        let burst = navigations.split_off(unsent.saturating_sub(navigates));
+        let mut refused = 0usize;
         let work = Instant::now();
         tab_seq += 1;
         let resize = Command::Resize {
@@ -127,7 +137,7 @@ fn sigstop_engine_freeze_immunity() {
             match client.submit_command(command) {
                 Ok(_) => {}
                 Err(BackpressureError::Full(command)) => {
-                    backpressured += usize::from(frozen);
+                    refused += 1;
                     if matches!(command, Command::Navigate { .. }) {
                         navigations.push(command);
                     }
@@ -172,6 +182,10 @@ fn sigstop_engine_freeze_immunity() {
             }
         }
 
+        if frozen && hang_seen_after.is_none() {
+            backpressured += refused;
+            accepted += unsent - navigations.len();
+        }
         if phase == Phase::WarmingUp
             && tab_seq > WARM_UP_TICKS
             && surface.is_some_and(|frame| frame.epoch == EngineEpoch(1))
@@ -180,6 +194,7 @@ fn sigstop_engine_freeze_immunity() {
             assert!(pid.is_some(), "no engine pid while epoch 1 is ready");
             if let Some(pid) = pid {
                 assert!(signal(pid, libc::SIGSTOP), "SIGSTOP to engine {pid} failed");
+                assert!(wait_until_stopped(pid), "engine {pid} never stopped");
                 frozen_pid = Some(pid);
                 frozen_at = Some(Instant::now());
                 phase = Phase::Frozen;
@@ -230,12 +245,16 @@ fn sigstop_engine_freeze_immunity() {
         .map(|(_, tick)| tick)
         .sum();
     eprintln!(
-        "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} frozen_for={frozen_for:?} held={held:?}",
+        "ticks={} p99={p99:?} worst={worst:?} dropped={dropped} backpressured={backpressured} accepted={accepted} frozen_for={frozen_for:?} held={held:?}",
         ticks.len()
     );
     assert!(
         backpressured > 0,
         "the UI never got Full back while the engine was frozen, so submit_command waited instead of refusing"
+    );
+    assert!(
+        accepted < FROZEN_TICK_NAVIGATIONS,
+        "a frozen engine accepted {accepted} navigations, but the path to it holds fewer than {FROZEN_TICK_NAVIGATIONS}"
     );
     assert!(
         worst < STALL_LIMIT,

@@ -228,9 +228,10 @@ it runs a 120 Hz loop (8.33 ms cadence) that submits two commands and polls even
 for at least 300 ms, and requires every tick's client calls to finish in under 75 ms, the client calls made during the
 freeze to add up to less than a fifth of it, backpressure observed, the frozen process and its group gone with no
 zombie, epoch 2 current with a fresh pid, and no event delivered out of epoch order. During the freeze each tick submits
-64 navigations instead of one, more than the queues and socket can hold, so a single tick is enough to see `Full`. The
-test measures time inside client calls, not how many ticks ran, because sleep wake-ups on CI Macs are late even when
-nothing holds the UI (#15505).
+64 navigations instead of one, more than the queues and socket can hold, so a single tick is enough to see `Full`. Fewer
+than 64 may be accepted over the whole freeze, because a host that dropped commands instead of stalling would also
+return `Full`. The test measures time inside client calls, not how many ticks ran, because sleep wake-ups on CI Macs are
+late even when nothing holds the UI (#15505).
 
 ## Formal verification
 
