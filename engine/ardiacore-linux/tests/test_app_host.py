@@ -137,8 +137,8 @@ struct LinuxAppHost {
   Factory weak_factory_{this};
   std::vector<std::string> events;
   Browser* BrowserOf(content::WebContents* contents) const { return contents->browser; }
-  void Emit(std::string_view, base::DictValue payload) {
-    std::string line = *payload.FindString("event");
+  void Emit(std::string_view topic, base::DictValue payload) {
+    std::string line = std::string(topic) + " " + *payload.FindString("event");
     for (const char* field : {"key", "windowHandle", "activationToken"}) {
       if (const std::string* value = payload.FindString(field)) line += " " + *value;
     }
@@ -175,14 +175,14 @@ int main() {
     host.attached_windows_.handles = {host.hosted_[&ardia].parent};
     return host.events;
   };
-  assert(shows({.opener = &app_page}) == Events{"appLinkShown 7 press"});
-  assert(shows({.opener = &app_page}, "") == Events{"appLinkShown 7"});
+  assert(shows({.opener = &app_page}) == Events{"bridge appLinkShown 7 press"});
+  assert(shows({.opener = &app_page}, "") == Events{"bridge appLinkShown 7"});
   assert(shows({.opener = &app_page}, "press", true).empty());
   assert(shows({.opener = &ardia_page}).empty());
   assert(shows({}).empty());
   assert(shows({.opener = &app_page, .disposition = WindowOpenDisposition::kNewBackgroundTab}).empty());
   assert(shows({.opener = &app_page, .disposition = WindowOpenDisposition::kUnknown}).empty());
-  assert((shows({.opener = &app_page, .key = "t2"}) == Events{"activation t2", "activation t2"}));
+  assert((shows({.opener = &app_page, .key = "t2"}) == Events{"bridge activation t2", "bridge activation t2"}));
 
   WebContents link{.opener = &app_page};
   host.events.clear();
@@ -199,6 +199,9 @@ int main() {
   app.type = BrowserWindowInterface::TYPE_NORMAL;
   assert(shows({.opener = &app_page}).empty());
   app.type = BrowserWindowInterface::TYPE_APP;
+  host.hosted_[&app].parent = 8;
+  assert(shows({.opener = &app_page}).empty());
+  host.hosted_.erase(&app);
   host.hosted_[&ardia].parent = uint64_t{1} << 62;
   host.attached_windows_.handles = {uint64_t{1} << 62};
   assert(shows({.opener = &app_page}).empty());
