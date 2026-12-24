@@ -33,9 +33,10 @@ fn expected(history: &[Event]) -> (bool, bool) {
             .map_or(0, |newer| newer + 1)
     };
     let dropped_by = |at: usize| (since_newer(at).max(filled)..at).any(|at| load[at] == STILL);
-    let over = load.iter().enumerate().any(|(at, event)| {
-        *event == Event::Settled || (*event == ENDED && !dropped_by(at))
-    });
+    let over = load
+        .iter()
+        .enumerate()
+        .any(|(at, event)| *event == Event::Settled || (*event == ENDED && !dropped_by(at)));
     let dropped = dropped_by(load.len());
     let owes = filled < load.len()
         && !dropped
