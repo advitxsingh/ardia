@@ -240,10 +240,13 @@ private fun SyncConnectSteps(
                                 style = MaterialType.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = SettingsBadgeTints.green.container,
                             )
-                            TextButton(onClick = {
-                                sync.forgetPhrase()
-                                onEnterPhrase()
-                            }) { Text("Change") }
+                            TextButton(
+                                enabled = !state.connecting,
+                                onClick = {
+                                    sync.forgetPhrase()
+                                    onEnterPhrase()
+                                },
+                            ) { Text("Change") }
                         }
                     } else {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {

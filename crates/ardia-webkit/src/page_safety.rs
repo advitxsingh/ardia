@@ -1574,7 +1574,7 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
-        if !unsafe { web.isLoading() } {
+        if !still_loading(web) {
             reveal_initial_page(web);
         }
         delegate.queue_navigation();
@@ -1941,7 +1941,7 @@ fn record_transport_security(delegate: &PageDelegate, web: &WKWebView) {
 
 fn security_info(delegate: &PageDelegate, web: &WKWebView) -> serde_json::Value {
     use serde_json::json;
-    let url = delegate.address_kept().unwrap_or_else(|| current_url(web));
+    let url = current_url(web);
     let parsed = url::Url::parse(&url).ok();
     let scheme = parsed
         .as_ref()

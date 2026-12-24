@@ -447,34 +447,50 @@ fn received_tabs_open_once_in_send_order() {
 #[test]
 fn a_received_tab_never_replaces_the_one_being_read_after_a_relaunch() {
     let hour = AutoArchiveInterval::OneHour.duration_ms().unwrap();
-    let mut data = TabsData::default();
-    let (reading, mut stored) = open(&mut data, "https://a.example/", 10 * hour, false, None);
-    let incoming = IncomingTab {
-        key: "k1".into(),
-        url: "https://received.example/".into(),
-        title: "Received".into(),
-        from_device: Some("mac".into()),
-        sent_ms: 11 * hour,
-        space_id: None,
-    };
-    let received = data.receive_tabs(
-        &[incoming],
-        &HashSet::new(),
-        11 * hour,
-        &mut next_id,
-        &mut stored,
-    );
-    assert_eq!(received.len(), 1);
+    for incognito in [false, true] {
+        let mut data = TabsData::default();
+        let (reading, mut stored) = open(&mut data, "https://a.example/", 10 * hour, false, None);
+        if incognito {
+            let request = OpenRequest {
+                is_private: true,
+                ..OpenRequest::new("https://p.example/", TabOrigin::Typed)
+            };
+            data.open_tab(&request, 10 * hour, next_id(), &mut stored);
+        }
+        let selected = data.selected_id.clone();
+        let incoming = IncomingTab {
+            key: "k1".into(),
+            url: "https://received.example/".into(),
+            title: "Received".into(),
+            from_device: Some("mac".into()),
+            sent_ms: 11 * hour,
+            space_id: None,
+        };
+        let received = data.receive_tabs(
+            &[incoming],
+            &HashSet::new(),
+            11 * hour,
+            &mut next_id,
+            &mut stored,
+        );
+        assert_eq!(received.len(), 1);
+        assert_eq!(data.selected_id, selected);
+        assert!(stored.put.iter().all(|tab| !tab.is_private));
 
-    let mut relaunched = TabsData::launch(stored.put, 0);
-    relaunched.run_auto_archive(
-        AutoArchiveInterval::OneHour,
-        Vec::new(),
-        12 * hour + hour / 12,
-        &mut Delta::default(),
-    );
-    assert_eq!(relaunched.selected_id.as_deref(), Some(reading.id.as_str()));
-    assert!(relaunched.open.iter().any(|tab| tab.id == reading.id));
+        let mut relaunched = TabsData::launch(stored.put, 0);
+        relaunched.run_auto_archive(
+            AutoArchiveInterval::OneHour,
+            Vec::new(),
+            12 * hour + hour / 12,
+            &mut Delta::default(),
+        );
+        assert_eq!(
+            relaunched.selected_id.as_deref(),
+            Some(reading.id.as_str()),
+            "incognito: {incognito}"
+        );
+        assert!(relaunched.open.iter().any(|tab| tab.id == reading.id));
+    }
 }
 
 #[test]
@@ -602,6 +618,8 @@ proptest! {
         for step in steps {
             now += 7;
             let mut delta = Delta::default();
+            let opens_behind = matches!(step, Step::Open { selecting: false, .. });
+            let shown = TabsData::launch(data.open.clone(), 0).selected_id;
             match step {
                 Step::Open { private, selecting, after } => {
                     let after = if after % 3 == 0 { pick(&data, after) } else { None };
@@ -650,6 +668,18 @@ proptest! {
                     let relaunched = TabsData::launch(data.open.clone(), 0);
                     prop_assert_eq!(relaunched.selected_id.as_ref(), Some(selected), "a relaunch shows another tab");
                 }
+            }
+            if opens_behind && shown.is_some() {
+                let relaunched = TabsData::launch(data.open.clone(), 0);
+                prop_assert_eq!(relaunched.selected_id, shown, "a background tab changed what a relaunch shows");
+            }
+            let shown = TabsData::launch(data.open.clone(), 0).selected_id;
+            if shown.is_some() {
+                let mut clock_went_back = data.clone();
+                let request = OpenRequest { selecting: false, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
+                clock_went_back.open_tab(&request, 0, next_id(), &mut Delta::default());
+                let relaunched = TabsData::launch(clock_went_back.open, 0);
+                prop_assert_eq!(relaunched.selected_id, shown, "a background tab opened after the clock went back changed what a relaunch shows");
             }
             prop_assert!(data.undo.len() <= UNDO_LIMIT);
         }

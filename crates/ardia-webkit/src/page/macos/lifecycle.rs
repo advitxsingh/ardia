@@ -58,10 +58,6 @@ pub fn web_of(tab: &TabId) -> Option<Retained<WKWebView>> {
     with_page(tab, |page| page.web.clone())
 }
 
-pub fn address_kept(tab: &TabId) -> Option<String> {
-    with_page(tab, |page| page.delegate.address_kept()).flatten()
-}
-
 pub fn profile_of(tab: &TabId) -> Option<String> {
     with_page(tab, |page| page.delegate.ivars().profile.borrow().clone())
 }
@@ -96,7 +92,7 @@ pub(super) fn handle_of(web: &WKWebView) -> NativeViewHandle {
 }
 
 pub(super) fn still_idle(web: &WKWebView) -> bool {
-    unsafe { web.URL().is_none() && !web.isLoading() }
+    shown_address(web).is_none() && !still_loading(web)
 }
 
 pub(super) fn start_loading(web: &WKWebView, url: &str) -> Option<Retained<WKNavigation>> {

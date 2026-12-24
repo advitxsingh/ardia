@@ -27,21 +27,13 @@ pub fn pages_before(tab: &TabId) -> Vec<String> {
 }
 
 pub fn go_back(tab: &TabId) {
-    queue_page_step(tab, Step::Back, |page| can_step(page, -1));
+    queue_page_step(tab, Step::Back, |page| unsafe { page.web.canGoBack() });
 }
 
 pub fn go_forward(tab: &TabId) {
-    queue_page_step(tab, Step::Forward, |page| can_step(page, 1));
-}
-
-fn can_step(page: &Page, by: isize) -> bool {
-    if page.delegate.address_kept().is_some() {
-        beside_kept_page(&page.delegate, &page.web, by).is_some()
-    } else if by < 0 {
-        unsafe { page.web.canGoBack() }
-    } else {
-        unsafe { page.web.canGoForward() }
-    }
+    queue_page_step(tab, Step::Forward, |page| unsafe {
+        page.web.canGoForward()
+    });
 }
 
 pub fn reload(tab: &TabId, ignore_cache: bool) {
@@ -68,11 +60,14 @@ fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) 
 }
 
 pub fn stop(tab: &TabId) {
-    with_page(tab, |page| {
-        page.delegate.ivars().first_load.disarm();
-        stop_loading(&page.delegate, &page.web);
-        reveal_initial_page(&page.web);
-    });
+    let page = with_page(tab, |page| (page.web.clone(), page.delegate.clone()));
+    if let Some((web, delegate)) = page {
+        delegate.ivars().first_load.disarm();
+        if !hold_stop_until_start(&delegate, &web) {
+            stop_load(&delegate, &web);
+        }
+        reveal_initial_page(&web);
+    }
 }
 
 fn apply_zoom(page: &Page, zoom: f64) {
