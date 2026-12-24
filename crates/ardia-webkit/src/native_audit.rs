@@ -275,6 +275,8 @@ fn message_sends(a: &mut Audit) {
     class!(a, c"NSData", "dataWithBytes:length:", (*const c_void, usize) -> Got);
     inst!(a, ?c"WKWebView", "setInteractionState:", (Object) -> ());
     inst!(a, ?c"WKWebView", "interactionState", () -> MaybeGot);
+    inst!(a, ?c"WKWebView", "_sessionState", () -> MaybeGot);
+    inst!(a, ?c"WKWebView", "_restoreSessionState:andNavigate:", (Object, Bool) -> MaybeGot);
     class!(a, c"NSObject", "cancelPreviousPerformRequestsWithTarget:selector:object:", (Object, Sel, Maybe) -> ());
     inst!(a, c"NSArray", "count", () -> usize);
     inst!(a, c"NSArray", "objectAtIndex:", (usize) -> *mut AnyObject);

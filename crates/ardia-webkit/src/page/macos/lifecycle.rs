@@ -365,6 +365,7 @@ fn retire(page: Page) {
         decision.cancel();
     }
     page.delegate.ivars().first_load.close_page();
+    page.delegate.ivars().kept_history.take();
     answer_popup_decisions_of(&page.delegate);
     cancel_history_save(&page.delegate);
     save_history_now(&page.delegate);

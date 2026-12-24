@@ -29,6 +29,7 @@ define_class!(
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
                 let by = drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
+                relist_shown_page(self, web, navigation);
                 self.queue_navigation();
                 pass_on_held_stop(self, web, navigation, by);
             }
@@ -91,6 +92,7 @@ define_class!(
                 self.track_stop(StoppedLoad::settled);
                 with_safety(self, |s| s.pending_block_pages.clear());
                 self.ivars().early_stop.borrow_mut().process_gone();
+                self.ivars().kept_history.take();
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()

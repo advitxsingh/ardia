@@ -1778,6 +1778,40 @@ test("a Stop on a WebKit tab whose restored load hasn't started waits for that s
     "pass a held Stop on last, once the start is recorded");
 });
 
+test("WebKit's history list is only put back when the load the page or Ardia asked for during an unfinished Back or Forward starts", () => {
+  const folder = `${webkit}/page/macos`;
+  const users = (call) => rust(webkit).flatMap((path) => {
+    const code = maskLiterals(production(read(path)));
+    const fns = braceSpans(code, /\bfn\s+(\w+)\b/g);
+    return [...code.matchAll(call)].map((found) => innermost(fns, found.index)?.name ?? "?");
+  }).sort();
+  const body = (file, name) => functionBody(maskLiterals(production(read(`${folder}/${file}`))), name);
+  assert.deepEqual(users(/\b_restoreSessionState\b(?!:andNavigate:\s*\))/g), ["relist_shown_page"], "put the list back only in relist_shown_page");
+  assert.deepEqual(users(/\bandNavigate\s*:(?!\s*\))/g), ["relist_shown_page"], "put the list back only in relist_shown_page");
+  assert.match(body("kept_history.rs", "relist_shown_page"), /\bandNavigate\s*:\s*false\b/, "a list put back must not load its page");
+  assert.deepEqual(users(/(?<!\bfn )\brelist_shown_page\s*\(/g), ["started"],
+    "WebKit cancels a link when its list changes while it still decides: wait for the start");
+  assert.match(body("delegate.rs", "started"), /\bprovisional_started\([^;]*;\s*relist_shown_page\(self, web, navigation\);\s*self\.queue_navigation\(\)/,
+    "put the list back once an error page is known, before Ardia reads the list");
+  const guard = body("kept_history.rs", "relist_shown_page").match(/\btake_if\(([^]*?)\);\s*if let Some\(kept\) = kept\b/)?.[1] ?? "";
+  for (const [needs, why] of [
+    [/\bkept\.next\.as_deref\(\)\.zip\(navigation\)[^]*\bptr::eq\(next, started\)/, "a started Back, or a late start from an earlier one, must leave the list alone"],
+    [/&& kept\.leaving\b/, "a Back within a page or a frame is over without a load of the page"],
+    [/\bcurrent != kept\.shown\b/, "a list still on the shown page needs nothing"],
+    [/\bitem_url\(&current\) != current_url\(web\)/, "WebKit loads the unreached page again itself, as http or to send a form again"],
+    [/&& kept\.entries == entries\(web\)/, "a list the page changed meanwhile must stay"],
+    [/\bshowing_error\) != Some\(true\)/, "an error page belongs to the page that failed"],
+  ]) assert.match(guard, needs, why);
+  assert.match(body("kept_history.rs", "note_asked_navigation"), /\bmoves = [^;]*== WKNavigationType::BackForward;[^]*\bkept\.next = [^;]*\.filter\(\|_\| !moves\)/,
+    "never remember a history move as the load to put the list back for");
+  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*if refuse_stopped_load\([^]*?\breturn;\s*\}\s*note_asked_navigation\(delegate, action\);/,
+    "remember every load WebKit asks about");
+  assert.match(body("gate.rs", "step"), /\bStep::Back \| Step::Forward \| Step::LeaveError\) \{\s*keep_history\([^]*\bgoBack\(\)/,
+    "keep the list before WebKit moves it");
+  for (const [file, name] of [["mod.rs", "on_commit"], ["delegate.rs", "terminated"], ["lifecycle.rs", "retire"]])
+    assert.match(body(file, name), /\bkept_history\.take\(\)/, `${name} must drop the kept list`);
+});
+
 const pageDecisionBypass = /\bsite_settings::apply\s*\(|\bsite_gate::hold\s*\(|\.\s*give\s*\(\s*WKNavigationActionPolicy::Allow\b|\bhandler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Allow\b/;
 
 test("a page-started or adopted-popup WebKit navigation waits for the content-rules gate and answers WebKit once", () => {

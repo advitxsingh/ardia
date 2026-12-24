@@ -43,6 +43,9 @@ impl StepTarget for OpeningPage {
         let back = unsafe { list.backItem() }.map(|item| item_url(&item));
         let forward = unsafe { list.forwardItem() }.map(|item| item_url(&item));
         let shown = Some(current_url(&self.web));
+        if matches!(step, Step::Back | Step::Forward | Step::LeaveError) {
+            keep_history(&delegate, &self.web);
+        }
         let (sent, asked) = unsafe {
             match step {
                 Step::Back => (self.web.goBack(), back),

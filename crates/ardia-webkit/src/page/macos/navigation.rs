@@ -178,6 +178,7 @@ pub(super) fn decide_navigation(
         }
         return;
     }
+    note_asked_navigation(delegate, action);
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)

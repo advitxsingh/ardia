@@ -68,6 +68,7 @@ mod configuration;
 mod delegate;
 mod fullscreen;
 mod gate;
+mod kept_history;
 mod lifecycle;
 mod navigation;
 #[cfg(test)]
@@ -80,6 +81,7 @@ pub use configuration::*;
 use delegate::PageDelegate;
 pub use fullscreen::*;
 use gate::*;
+use kept_history::*;
 pub use lifecycle::*;
 pub use navigation::*;
 pub use webview::*;
@@ -129,6 +131,7 @@ pub struct Ivars {
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
     own_requests: RefCell<OwnNavigations<String>>,
     early_stop: RefCell<EarlyStop<Retained<WKNavigation>>>,
+    kept_history: RefCell<Option<KeptHistory>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -188,6 +191,7 @@ impl Ivars {
             own_navigations: RefCell::new(OwnNavigations::default()),
             own_requests: RefCell::new(OwnNavigations::default()),
             early_stop: RefCell::new(EarlyStop::default()),
+            kept_history: RefCell::new(None),
         }
     }
 }
@@ -361,6 +365,7 @@ impl PageDelegate {
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
         self.track_stop(StoppedLoad::settled);
+        self.ivars().kept_history.take();
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);
