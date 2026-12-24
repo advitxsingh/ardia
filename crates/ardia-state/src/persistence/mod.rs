@@ -305,6 +305,12 @@ impl DataDir {
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
+    pub(crate) fn look_again<T>(&self, look: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
+        self.locks.look_again(look)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
     pub fn read_json(&self, name: &str, limits: Limits) -> Result<Option<Value>, PersistError> {
         match self.read(name, limits.max_bytes)? {
             Some(bytes) => guard::parse(&bytes, limits)

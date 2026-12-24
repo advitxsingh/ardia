@@ -105,4 +105,18 @@ impl LockWait {
         }
         read
     }
+
+    pub(super) fn look_again<T>(&self, mut look: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        let mut looked = look();
+        let started = (self.clock)();
+        for _ in 0..PAUSES {
+            let waited = (self.clock)().saturating_duration_since(started);
+            if looked.is_ok() || waited > LIMIT {
+                break;
+            }
+            (self.pause)(PAUSE);
+            looked = look();
+        }
+        looked
+    }
 }

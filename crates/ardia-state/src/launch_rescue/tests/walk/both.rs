@@ -32,10 +32,9 @@ impl Both {
         );
         assert_eq!(files.session(), model.session);
         assert_eq!(sorted(files.aside()), sorted(model.aside()));
-        assert_eq!(
-            sorted(set_aside_sessions(&files.1)),
-            sorted(model.aside.clone())
-        );
+        let found = set_aside_sessions(&files.1).unwrap();
+        let found: Vec<SetAside> = found.into_iter().map(|(one, _)| one).collect();
+        assert_eq!(sorted(found), sorted(model.aside.clone()));
         assert_eq!(in_order(tried(&files.1)), in_order(model.tried.clone()));
     }
 

@@ -107,38 +107,77 @@ fn is_stamp(name: &str) -> bool {
         && within(13, 0, 59)
 }
 
-fn set_aside_in(folder: &fs::DirEntry) -> Option<SetAside> {
-    let stamp = folder.file_name().into_string().ok()?;
-    let about = fs::symlink_metadata(folder.path()).ok()?;
-    let holds_a_session = fs::symlink_metadata(folder.path().join(SESSION)).is_ok();
-    (is_stamp(&stamp) && about.is_dir() && holds_a_session).then(|| SetAside {
-        made: about.modified().unwrap_or(UNIX_EPOCH),
-        stamp,
-    })
-}
-
-fn set_aside_sessions(dir: &DataDir) -> Vec<SetAside> {
-    let recovery = dir.root().join(RECOVERY_FOLDER);
-    if !fs::symlink_metadata(&recovery).is_ok_and(|found| found.is_dir()) {
-        return Vec::new();
+fn if_there<T>(looked: io::Result<T>) -> io::Result<Option<T>> {
+    match looked {
+        Err(problem) if problem.kind() == io::ErrorKind::NotFound => Ok(None),
+        looked => looked.map(Some),
     }
-    let Ok(folders) = fs::read_dir(&recovery) else {
-        return Vec::new();
-    };
-    folders
-        .filter_map(Result::ok)
-        .filter_map(|folder| set_aside_in(&folder))
-        .collect()
 }
 
-fn set_aside_session(dir: &DataDir, stamp: &str) -> Option<Vec<u8>> {
+fn set_aside_in(folder: &fs::DirEntry) -> Option<(SetAside, Option<io::Error>)> {
+    let stamp = folder.file_name().into_string().ok();
+    let stamp = stamp.filter(|name| is_stamp(name))?;
+    let mut made = SystemTime::now();
+    let looked = fs::symlink_metadata(folder.path()).and_then(|about| {
+        made = about.modified().unwrap_or(UNIX_EPOCH);
+        if !about.is_dir() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        fs::symlink_metadata(folder.path().join(SESSION))
+    });
+    let problem = if_there(looked).transpose()?.err();
+    Some((SetAside { made, stamp }, problem))
+}
+
+fn set_aside_sessions(dir: &DataDir) -> io::Result<Vec<(SetAside, Option<io::Error>)>> {
+    let recovery = dir.root().join(RECOVERY_FOLDER);
+    if !if_there(fs::symlink_metadata(&recovery))?.is_some_and(|found| found.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut sessions = Vec::new();
+    for folder in fs::read_dir(&recovery)? {
+        sessions.extend(set_aside_in(&folder?));
+    }
+    Ok(sessions)
+}
+
+fn search(
+    dir: &DataDir,
+    note: GuardNote,
+    tried: Option<&Try>,
+    session_saved: bool,
+) -> io::Result<(Vec<SetAside>, Vec<SetAside>)> {
+    let known = |one: &SetAside| tried.is_some_and(|tried| tried.known.contains(&one.stamp));
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
+    let mut problems = Vec::new();
+    for (one, problem) in set_aside_sessions(dir)? {
+        match problem {
+            Some(problem) if !known(&one) => {
+                unread.push(one);
+                problems.push(problem);
+            }
+            _ => found.push(one),
+        }
+    }
+    let chosen = match plan(note, tried, &found, session_saved) {
+        Plan::Reopen(stamp) => found.iter().find(|one| one.stamp == stamp),
+        Plan::AsUsual if tried.is_none() => None,
+        _ => return Ok((found, unread)),
+    };
+    match unread.iter().position(|one| Some(one) > chosen) {
+        Some(newer) => Err(problems.swap_remove(newer)),
+        None => Ok((found, unread)),
+    }
+}
+
+fn set_aside_session(dir: &DataDir, stamp: &str) -> io::Result<Option<Vec<u8>>> {
     let folder = dir.subfolder(&Path::new(RECOVERY_FOLDER).join(stamp));
-    fs::symlink_metadata(folder.root().join(SESSION))
-        .is_ok_and(|found| found.is_file())
-        .then(|| {
-            let read = folder.read_again(SESSION, Limits::SESSION.max_bytes);
-            read.ok().flatten().unwrap_or_default()
-        })
+    let session = folder.root().join(SESSION);
+    let looked = dir.look_again(|| if_there(fs::symlink_metadata(&session)))?;
+    Ok(looked.filter(|found| found.is_file()).map(|_| {
+        let read = folder.read_again(SESSION, Limits::SESSION.max_bytes);
+        read.ok().flatten().unwrap_or_default()
+    }))
 }
 
 fn tried(dir: &DataDir) -> Option<Try> {
@@ -159,7 +198,7 @@ fn reopen(
     first_try: bool,
     write_session: impl FnOnce(&str) -> Result<bool, PersistError>,
 ) -> Result<bool, PersistError> {
-    let Some(session) = set_aside_session(dir, stamp) else {
+    let Some(session) = set_aside_session(dir, stamp)? else {
         return Ok(false);
     };
     let Try { stamp, known } = Try::of(stamp, found);
@@ -209,12 +248,27 @@ fn prepare_with(
     if note.settled_before {
         return forget_the_try(dir).map(|()| false);
     }
-    let found = set_aside_sessions(dir);
     let before = tried(dir);
-    match plan(note, before.as_ref(), &found, dir.exists(SESSION)) {
+    let session_saved = dir.exists(SESSION);
+    let search_decides = match &before {
+        None => !session_saved,
+        Some(tried) => !note.set_aside && is_stamp(&tried.stamp),
+    };
+    if !search_decides {
+        return Ok(false);
+    }
+    let (found, unread) = match dir.look_again(|| search(dir, note, before.as_ref(), session_saved))
+    {
+        Err(_) if session_saved => return Ok(true),
+        looked => looked?,
+    };
+    match plan(note, before.as_ref(), &found, session_saved) {
         Plan::AsUsual => Ok(false),
         Plan::LeaveUnloaded => Ok(true),
-        Plan::Reopen(stamp) => reopen(dir, stamp, &found, before.is_none(), write_session),
+        Plan::Reopen(stamp) => {
+            let all = [found.as_slice(), unread.as_slice()].concat();
+            reopen(dir, stamp, &all, before.is_none(), write_session)
+        }
     }
 }
 

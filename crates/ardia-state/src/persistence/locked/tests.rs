@@ -50,12 +50,10 @@ const HELD: fn(&io::Error) -> bool = platform::held_by_another_program;
 #[cfg(unix)]
 fn no_access(path: &Path) -> Release {
     use std::os::unix::fs::PermissionsExt;
-    let set = |path: &Path, mode| {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    };
-    set(path, 0o000);
+    let before = fs::metadata(path).unwrap().permissions();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
     let path = path.to_path_buf();
-    Box::new(move || set(&path, 0o600))
+    Box::new(move || fs::set_permissions(&path, before).unwrap())
 }
 
 #[cfg(unix)]
@@ -336,6 +334,72 @@ fn a_set_aside_session_is_read_again_before_a_backup_opens_instead() {
             if let Some(release) = release {
                 release();
             }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_search_for_the_set_aside_session_is_not_an_empty_one() {
+    if reads_anything() {
+        return;
+    }
+    let [older, newest, later] = ["20261221-081500", "20261222-081500", "20261223-081500"]
+        .map(|stamp| format!("{RECOVERY_FOLDER}/{stamp}"));
+    let sessions = [&older, &newest].map(|folder| format!("{folder}/{SESSION}"));
+    let texts = [session("older"), session("newest")];
+    let files = [
+        (sessions[0].as_str(), texts[0].as_str()),
+        (sessions[1].as_str(), texts[1].as_str()),
+    ];
+    for (folder, released_at, pauses, reopens) in [
+        (newest.as_str(), 1, 1, true),
+        (RECOVERY_FOLDER, 1, 1, true),
+        (newest.as_str(), usize::MAX, PAUSES, false),
+        (RECOVERY_FOLDER, usize::MAX, PAUSES, false),
+        (older.as_str(), usize::MAX, 0, true),
+    ] {
+        let locked = unreadable(&files, folder, LOCKS[0], released_at, Duration::ZERO);
+        let start = |set_aside| {
+            let note = GuardNote {
+                set_aside,
+                settled_before: false,
+            };
+            launch_rescue::open(locked.data.clone(), LoadOptions::default(), Some(note)).unwrap()
+        };
+        let opened = start(true);
+        assert_eq!(locked.pauses.lock().len(), pauses, "{folder}");
+        assert_eq!(opened.problem.is_none(), reopens, "{folder}");
+        assert_eq!(opened.tabs_unloaded, reopens, "{folder}");
+        assert_eq!(locked.data.exists(launch_rescue::TRIED), reopens);
+        let state = opened.store.snapshot();
+        let urls = state.tabs.values().map(|tab| tab.url.as_str());
+        let saved: Vec<&str> = urls.filter(|url| !url.is_empty()).collect();
+        let expected: &[&str] = if reopens {
+            &["https://newest.example/"]
+        } else {
+            &[]
+        };
+        assert_eq!(saved, expected, "{folder}");
+        drop(opened);
+        let release = locked.release.lock().take();
+        if let Some(release) = release {
+            release();
+        }
+        if !reopens {
+            continue;
+        }
+        fs::create_dir(locked.data.root().join(&later)).unwrap();
+        for (folder, pauses) in [
+            (older.as_str(), 0),
+            (later.as_str(), 0),
+            (RECOVERY_FOLDER, PAUSES),
+        ] {
+            locked.pauses.lock().clear();
+            let release = no_access(&locked.data.root().join(folder));
+            assert!(start(false).tabs_unloaded, "{folder}");
+            assert_eq!(locked.pauses.lock().len(), pauses, "{folder}");
+            release();
         }
     }
 }
