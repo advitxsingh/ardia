@@ -219,6 +219,27 @@ fn an_unreadable_dia_sidebar_refuses_pinned_tabs_only_when_dia_leaves_the_profil
 }
 
 #[test]
+fn an_unreadable_dia_sidebar_refuses_both_tab_kinds_when_dia_is_uninstalled() {
+    for (secret, unreadable, refused) in [
+        (&b"nope"[..], true, vec!["tabs", "pinnedTabs"]),
+        (&b"ardia-fixture-secret"[..], false, Vec::new()),
+    ] {
+        let key = crate::import_readers::chromium_secrets::derive_key(secret);
+        let read = read_plan_reading(
+            &dia_plan(&["tabs", "pinnedTabs"], false),
+            None,
+            &AtomicBool::new(false),
+            Some(key),
+            false,
+            &|| None,
+        )
+        .unwrap();
+        assert_eq!(read[0].dia.unreadable, unreadable);
+        assert_eq!(read[0].refused, refused);
+    }
+}
+
+#[test]
 fn dia_sidebar_spaces_become_profiles_with_nested_groups() {
     let key = crate::import_readers::chromium_secrets::derive_key(b"ardia-fixture-secret");
     let plan = dia_plan(&["tabs", "pinnedTabs", "favorites"], false);

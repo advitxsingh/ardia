@@ -156,6 +156,13 @@ pub(super) fn read_chromium(
         platform::read_dia_sidebar(plan, profile, tabs_key, asks, &app_kinds, &mut read);
     }
     read.dia.apple_script = !app_kinds.is_empty() && read.dia_spaces.is_none();
+    if plan.source_id == "dia" && app_kinds.is_empty() && (locked_tabs || read.dia.unreadable) {
+        read.refused.extend(
+            APP_TAB_KINDS
+                .into_iter()
+                .filter(|k| wants(plan, k) && (*k == "tabs" || profile.dia_sidebar)),
+        );
+    }
     if wants(plan, "bookmarks") {
         read.bookmarks = if_present(
             || has("bookmarks"),

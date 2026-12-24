@@ -591,6 +591,39 @@ fn dia_asks_dia_for_open_and_pinned_tabs_and_keeps_folderless_profiles() {
     assert!(refused[0].tabs.as_ref().unwrap().is_err());
 }
 
+#[test]
+fn skipping_the_key_refuses_the_tabs_an_uninstalled_dia_cannot_list() {
+    for (kinds, dia_sidebar, refused) in [
+        (vec!["tabs", "pinnedTabs"], true, vec!["tabs", "pinnedTabs"]),
+        (vec!["tabs"], true, vec!["tabs"]),
+        (vec!["pinnedTabs"], true, vec!["pinnedTabs"]),
+        (vec!["tabs", "pinnedTabs"], false, vec!["tabs"]),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let plan = ImportPlan {
+            source_id: "dia".into(),
+            source_name: "Dia".into(),
+            profiles: vec![ImportBrowserProfile {
+                id: "Default".into(),
+                name: "Personal".into(),
+                path: folder.path().display().to_string(),
+                dia_sidebar,
+                tabs_need_key: true,
+                ..Default::default()
+            }],
+            kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
+            without_key: true,
+            ..Default::default()
+        };
+        let read =
+            read_plan_reading(&plan, None, &AtomicBool::new(false), None, false, &|| None).unwrap();
+        assert_eq!(
+            read[0].refused, refused,
+            "{kinds:?} with a sidebar file: {dia_sidebar}"
+        );
+    }
+}
+
 fn dia_group(title: &str, urls: &[&str]) -> PinNode {
     PinNode {
         title: title.into(),
