@@ -3569,11 +3569,12 @@ mod macos {
         assert_eq!(presented.get(), 0);
         drop(hold);
         assert!(
-            run_main_queue_until(|| presented.get() == 1),
+            run_main_queue_until(|| presented.get() >= 1),
             "the landed drawable serves the first frame without input: requested {}, {}",
             requested.get(),
             window.debug_state()
         );
+        assert_eq!(presented.get(), 1);
         let served = requested.get();
         run_main_queue(0.25);
         assert_eq!(
