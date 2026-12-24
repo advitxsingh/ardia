@@ -353,12 +353,8 @@ pub fn applied_state(
     let merged = merged_state(state, profile, &plan.updates);
     let changed = merged.is_some();
     let mut next = merged.unwrap_or_else(|| state.clone());
-    let forgot = forget_removed_pages(
-        &mut next,
-        profile,
-        Removed::Pages(&plan.remove),
-        open_tabs_sync,
-    );
+    let deleted = Removed::Pages(&plan.remove);
+    let forgot = forget_removed_pages(&mut next, profile, deleted, open_tabs_sync);
     (changed || forgot).then_some(next)
 }
 

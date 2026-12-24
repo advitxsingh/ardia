@@ -520,10 +520,10 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
 
 pub(crate) fn open_tabs_sync(coordinator: &AppCoordinator) -> impl Fn(&ProfileId) -> bool {
     let status = status(coordinator);
-    let unread = running(coordinator).is_none() && !status.errors.is_empty();
-    let unsure = !status.loaded
-        || status.enabled && status.joining
-        || !status.enabled && (unread || status.engine.state != ardia_ui::sync_api::SyncState::Off);
+    let runs = running(coordinator).is_some();
+    let unread = !runs && (!status.loaded || !status.enabled && !status.errors.is_empty());
+    let failed = !status.enabled && status.engine.state != ardia_ui::sync_api::SyncState::Off;
+    let unsure = unread || failed || status.enabled && status.joining;
     let tabs = status.enabled && status.data_types.get("tabs") == Some(&true);
     move |profile| {
         let linked = |link: &SyncedProfile| link.enabled && link.profile_id == *profile;
@@ -811,6 +811,63 @@ mod deferred_choice_tests {
             })
             .unwrap();
         assert_eq!(history.strong_count(), 0);
+    }
+
+    #[test]
+    fn the_running_engine_says_whether_open_tabs_sync_before_the_settings_were_opened() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "open-tabs",
+        )));
+        let started_in = |data: &Path| {
+            let engine = SyncEngine::with_parts(
+                data,
+                true,
+                store.clone(),
+                None,
+                Box::new(FileKeyStore::new(data)),
+                Arc::new(ardia_sync::vault::PlainFolders),
+                "open-tabs".into(),
+                Default::default(),
+            );
+            engine.prepare();
+            engine
+        };
+        let engine = started_in(data.path());
+        let app = AppCoordinator::new(
+            store.clone(),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig::default(),
+        );
+        let profile = store.snapshot().last_active_profile();
+        assert!(!status(&app).loaded);
+        assert!(open_tabs_sync(&app)(&profile), "nothing is known yet");
+        app.bridge.lock().sync_engine = Some(engine.clone());
+        assert!(!status(&app).loaded);
+        assert!(!open_tabs_sync(&app)(&profile), "sync was never turned on");
+        engine.turn_on(folder.path().to_str().unwrap()).unwrap();
+        engine.run_cycle_now(false, false);
+        assert!(open_tabs_sync(&app)(&profile), "sync is on");
+        let away = folder.path().with_extension("away");
+        std::fs::rename(folder.path(), &away).unwrap();
+        engine.run_cycle_now(false, false);
+        let state = status(&app).engine.state;
+        assert_ne!(state, ardia_ui::sync_api::SyncState::Updated);
+        assert!(open_tabs_sync(&app)(&profile), "the folder is away");
+        std::fs::rename(&away, folder.path()).unwrap();
+        engine.stop_checked(false).unwrap();
+        assert!(!open_tabs_sync(&app)(&profile), "sync was turned off");
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("sync.json"), b"{\"v\":1,\"enab").unwrap();
+        app.bridge.lock().sync_engine = Some(started_in(broken.path()));
+        let state = status(&app).engine.state;
+        assert_eq!(state, ardia_ui::sync_api::SyncState::Stalled);
+        assert!(
+            open_tabs_sync(&app)(&profile),
+            "the saved choice can't be read"
+        );
     }
 
     #[test]
