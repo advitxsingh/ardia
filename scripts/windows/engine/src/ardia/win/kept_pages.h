@@ -15,6 +15,9 @@ extern bool (*g_ardia_keeps_page)(const PageNode* page_node);
 
 namespace ardia_win {
 
+inline constexpr int kAnswersForm =
+    ardia::desktop::kDesktopKeptByPostedDocument;
+inline constexpr int kRunsDownload = ardia::desktop::kDesktopKeptByDownload;
 inline constexpr int kOpensLivePage = ardia::desktop::kDesktopKeptByOpenedPage;
 inline constexpr int kUnsavedAfterUse =
     ardia::desktop::kDesktopKeptByBeforeUnload;

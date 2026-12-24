@@ -958,6 +958,8 @@ test("a number that says why a tab stays awake means the same to every engine an
       kLinuxKeptByIndexedDBLock: "IndexedDBLock",
     },
     "scripts/windows/engine/src/ardia/win/kept_pages.h": {
+      kAnswersForm: "PostedDocument",
+      kRunsDownload: "Download",
       kOpensLivePage: "OpenedPage",
       kUnsavedAfterUse: "BeforeUnload",
       kHoldsWebLock: "WebLock",

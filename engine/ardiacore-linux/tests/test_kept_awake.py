@@ -159,6 +159,7 @@ class KeptAwakeTests(unittest.TestCase):
             output = compile_and_run(self, 'kept-awake', [
                 LINUX / 'ac_linux_kept_awake.cc',
                 LINUX / 'ac_linux_tab_sleep.cc',
+                DESKTOP / 'ac_desktop_kept_awake.cc',
                 DESKTOP / 'ac_desktop_sleep_core.cc',
                 ROOT / 'tests/fixtures/kept_awake_scenarios.cc',
             ], extra_includes=[include])
@@ -182,6 +183,15 @@ class KeptAwakeTests(unittest.TestCase):
         asked = re.findall(r'SleepLinuxTabIf\w+\(contents, \*seconds, ([^;]*?)\)\)\);', host)
         self.assertEqual(asked, ['ardiacore::LinuxTabKeptAwakeNow(contents)'] * 2)
         self.assertNotIn('RunsDownload(', host)
+
+    def test_linux_and_windows_share_the_form_answer_and_the_download(self):
+        windows = ROOT.parent.parent / 'scripts/windows/engine/src/ardia/win/kept_pages.cc'
+        for source in (LINUX / 'ac_linux_kept_awake.cc', windows):
+            text = source.read_text()
+            self.assertIn('ardia::desktop::PageAnswersForm(contents', text)
+            self.assertIn('ardia::desktop::PageRunsDownload(contents', text)
+            for own in ('GetHasPostData', 'GetAllDownloads', 'DownloadItemUtils'):
+                self.assertNotIn(own, text)
 
 
 if __name__ == '__main__':

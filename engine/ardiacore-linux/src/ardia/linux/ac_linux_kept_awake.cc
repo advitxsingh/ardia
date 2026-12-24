@@ -2,18 +2,13 @@
 
 #include <optional>
 
+#include "ardia/desktop/ac_desktop_kept_awake.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/weak_ptr.h"
-#include "components/download/public/common/download_item.h"
 #include "components/performance_manager/public/graph/frame_node.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
 #include "content/public/browser/ardia_live_connection.h"
-#include "content/public/browser/browser_context.h"
-#include "content/public/browser/download_item_utils.h"
-#include "content/public/browser/download_manager.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 
@@ -23,23 +18,6 @@ namespace {
 
 using performance_manager::FrameNode;
 using performance_manager::PerformanceManager;
-
-bool RunsDownload(content::WebContents* contents) {
-  content::DownloadManager* manager =
-      contents->GetBrowserContext()->GetDownloadManager();
-  if (!manager) {
-    return false;
-  }
-  content::DownloadManager::DownloadVector items;
-  manager->GetAllDownloads(&items);
-  for (download::DownloadItem* item : items) {
-    if (item->GetState() == download::DownloadItem::IN_PROGRESS &&
-        content::DownloadItemUtils::GetOriginalWebContents(item) == contents) {
-      return true;
-    }
-  }
-  return false;
-}
 
 bool HasLiveConnection(content::WebContents* contents) {
   bool live = false;
@@ -90,14 +68,12 @@ LinuxTabKeptAwake LinuxTabKeptAwakeNow(content::WebContents* contents) {
   if (!contents || contents->WasDiscarded()) {
     return {};
   }
-  const content::NavigationEntry* entry =
-      contents->GetController().GetLastCommittedEntry();
   const std::optional<PageUse> use = PageUseOf(contents);
   return {
-      .posted_document = entry && entry->GetHasPostData(),
+      .posted_document = ardia::desktop::PageAnswersForm(contents),
       .before_unload =
           contents->NeedToFireBeforeUnload() && (!use || use->used),
-      .download = RunsDownload(contents),
+      .download = ardia::desktop::PageRunsDownload(contents),
       .live_connection = HasLiveConnection(contents),
       .web_lock = use && use->web_lock,
       .indexed_db_lock = use && use->indexed_db_lock,
