@@ -349,6 +349,8 @@ class ExpoSyncMigrationTest {
             listOf("replaced", "stopped") + full.take(14),
             SyncPairing.replacedIds(pairing("replaced", full), stopped, excluding = "new"),
         )
+        assertTrue(SyncStopping.record(pairing("later", listOf("newer")), native))
+        assertEquals(listOf("later", "stopped", "newer", deviceId, oldId) + full.take(12), SyncStopping.load(native)?.deviceIds)
     }
 
     @Test

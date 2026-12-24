@@ -177,7 +177,7 @@ data class SyncStopping(val pending: SyncPairing?, val ghosts: List<String>) {
 
         fun record(pairing: SyncPairing, directory: File): Boolean {
             val previous = load(directory)
-            return of(pairing, (previous?.deviceIds ?: emptyList()) + pairing.ghosts).save(directory)
+            return of(pairing, listOfNotNull(previous?.pending?.deviceId) + pairing.ghosts + previous?.ghosts.orEmpty()).save(directory)
         }
 
         fun ghost(ids: List<String>, directory: File): Boolean {

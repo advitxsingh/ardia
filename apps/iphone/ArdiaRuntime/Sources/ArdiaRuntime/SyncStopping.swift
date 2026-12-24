@@ -103,7 +103,8 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
 
   public static func record(_ pairing: SyncPairing, directory: URL) throws {
     let slots = read(directory: directory)
-    try slots.save(SyncStopping(pending: pairing, ghosts: (slots.list?.deviceIds ?? []) + pairing.ghosts))
+    let unfinished = slots.list?.pending.map { [$0.deviceId] } ?? []
+    try slots.save(SyncStopping(pending: pairing, ghosts: unfinished + pairing.ghosts + (slots.list?.ghosts ?? [])))
   }
 
   public static func ghost(_ ids: [String], directory: URL) throws {

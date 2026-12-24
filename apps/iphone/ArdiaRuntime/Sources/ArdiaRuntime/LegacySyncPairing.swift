@@ -121,7 +121,7 @@ nonisolated public enum LegacySyncPairing {
     guard let data = try readCapped(directory.appending(path: retireFile)),
       let list = try? JSONDecoder().decode(RetireList.self, from: data)
     else { return [] }
-    return list.deviceIds.filter(isDeviceId)
+    return list.deviceIds.filter(isDeviceId).reversed()
   }
 
   public static func clearRetiring(directory: URL) {
@@ -138,7 +138,7 @@ nonisolated public enum LegacySyncPairing {
     let all = SyncStopping.unique(deviceIds + known, excluding: nil)
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      try JSONEncoder().encode(RetireList(deviceIds: all))
+      try JSONEncoder().encode(RetireList(deviceIds: all.reversed()))
         .write(to: directory.appending(path: retireFile), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     } catch {
       return .later

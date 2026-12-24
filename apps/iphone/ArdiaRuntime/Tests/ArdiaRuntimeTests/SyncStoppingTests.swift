@@ -24,8 +24,12 @@ struct SyncStoppingTests {
     try SyncStopping.record(pairing("second", ghosts: ["older"]), directory: sync)
     let stopping = try #require(SyncStopping.load(directory: sync))
     #expect(stopping.pending?.deviceId == "second")
-    #expect(stopping.ghosts == ["first", "old", "older"])
-    #expect(stopping.deviceIds == ["second", "first", "old", "older"])
+    #expect(stopping.ghosts == ["first", "older", "old"])
+    #expect(stopping.deviceIds == ["second", "first", "older", "old"])
+    let full = (0..<SyncStopping.mostGhosts).map { "ghost\($0)" }
+    try SyncStopping.record(pairing("third", ghosts: full), directory: sync)
+    try SyncStopping.record(pairing("fourth", ghosts: ["newer"]), directory: sync)
+    #expect(SyncStopping.load(directory: sync)?.deviceIds == ["fourth", "third", "newer", "second"] + full.prefix(13))
   }
 
   @Test("Ghosts added later keep the pending stop")
