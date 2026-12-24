@@ -45,7 +45,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -110,7 +109,7 @@ fun BarSurface(modifier: Modifier = Modifier, content: @Composable RowScope.() -
         modifier = modifier.fillMaxWidth().height(Bar.height),
         shape = CircleShape,
         color = barFill(),
-        shadowElevation = 2.dp,
+        shadowElevation = liftOf(2.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxHeight().padding(horizontal = Bar.pad),
@@ -130,9 +129,9 @@ fun barPiece(): Modifier =
         Modifier
     } else {
         Modifier
-            .shadow(2.dp, CircleShape)
+            .lifted(2.dp, CircleShape)
+            .clip(CircleShape)
             .background(barFill())
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
     }
 
 @Composable
@@ -378,7 +377,8 @@ fun BarPill(
         modifier = modifier.height(Bar.pillHeight).widthIn(max = Bar.pillMaxWidth),
         shape = CircleShape,
         color = barFill(),
-        shadowElevation = 2.dp,
+        shadowElevation = liftOf(2.dp),
+        border = flatEdge(),
     ) {
         Box(
             Modifier
