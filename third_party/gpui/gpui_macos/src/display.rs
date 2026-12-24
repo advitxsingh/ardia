@@ -29,6 +29,32 @@ impl MacDisplay {
         Self::all().find(|screen| screen.id() == id)
     }
 
+    /// Get the screen with the given [`DisplayId`] from the list kept since the
+    /// last display change notification, listing again if it isn't there.
+    pub fn known(id: DisplayId) -> Option<Self> {
+        let generation = crate::window::display_generation();
+        let search = |listed: &[CGDirectDisplayID]| {
+            listed
+                .iter()
+                .copied()
+                .map(Self)
+                .find(|screen| screen.id() == id)
+        };
+        let kept = LISTED_DISPLAYS.with_borrow(|(listed_at, listed)| {
+            if *listed_at == generation {
+                search(listed)
+            } else {
+                None
+            }
+        });
+        kept.or_else(|| {
+            let listed: Vec<_> = Self::all().map(|screen| screen.0).collect();
+            let found = search(&listed);
+            LISTED_DISPLAYS.set((generation, listed));
+            found
+        })
+    }
+
     /// Get the primary screen - the one with the menu bar, and whose bottom left
     /// corner is at the origin of the AppKit coordinate system.
     pub fn primary() -> Self {
@@ -76,6 +102,11 @@ impl MacDisplay {
         }
         displays.into_iter().map(MacDisplay)
     }
+}
+
+thread_local! {
+    static LISTED_DISPLAYS: RefCell<(u64, Vec<CGDirectDisplayID>)> =
+        const { RefCell::new((0, Vec::new())) };
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
