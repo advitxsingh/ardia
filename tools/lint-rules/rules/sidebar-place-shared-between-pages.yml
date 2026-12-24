@@ -8,21 +8,39 @@ files:
 ignores:
   - crates/**/tests/**
   - crates/**/tests.rs
+utils:
+  the-windows-current-space:
+    all:
+      - kind: field_expression
+      - regex: \.window\.profile_id$
+      - not:
+          inside:
+            stopBy: end
+            kind: call_expression
+            has:
+              field: function
+              regex: (^|::)page_of$
+  one-fixed-row-id:
+    kind: call_expression
+    regex: ^([A-Za-z_]+::)*TabId::from\(\s*(([A-Za-z_]+::)*[A-Z][A-Z0-9_]*|"[^"]*")\s*\)$
 rule:
   kind: call_expression
-  has:
-    field: function
-    regex: ^(crate::sidebar::|super::)?(list_motion::)?(sliding|origin_probe|root_probe|section_edge_probe)$
-  any:
+  all:
+    - has:
+        field: function
+        regex: ^(crate::sidebar::|super::)?(list_motion::)?(sliding|origin_probe|root_probe|section_edge_probe)$
     - has:
         field: arguments
         has:
-          stopBy: end
-          kind: field_expression
-          regex: \.window\.profile_id$
-    - has:
-        field: arguments
-        has:
-          stopBy: end
-          kind: call_expression
-          regex: ^TabId::from\(\s*([A-Za-z_]+::)*[A-Z][A-Z0-9_]*\s*\)$|^TabId::from\(\s*"[^"]*"\s*\)$
+          all:
+            - any:
+                - nthChild: 2
+                - nthChild: 3
+            - any:
+                - matches: the-windows-current-space
+                - matches: one-fixed-row-id
+                - has:
+                    stopBy: end
+                    any:
+                      - matches: the-windows-current-space
+                      - matches: one-fixed-row-id
