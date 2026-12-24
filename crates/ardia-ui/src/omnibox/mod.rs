@@ -1,3 +1,4 @@
+mod active_tab_titles;
 pub mod chosen;
 pub mod enter_keys;
 pub mod frame;
@@ -422,6 +423,7 @@ impl CommandPanel {
                 if let Some((_, _, base)) = &self.base_actions {
                     self.actions.extend_from_slice(base);
                 }
+                active_tab_titles::retitle(&mut self.actions, state, window);
                 self.actions
                     .extend(window_actions(state, window).into_iter().map(prepare));
             });
@@ -2214,6 +2216,59 @@ mod tests {
                 );
             }
             assert!(actions.iter().any(|a| a.id == "copyLastFreeze"));
+        }
+    }
+
+    #[gpui::test]
+    fn engine_and_pinned_rows_name_what_they_do_to_the_active_tab(cx: &mut gpui::TestAppContext) {
+        use ardia_state::model::{PageEngine, TabPin};
+
+        let (mut state, _, _, window) = start_world();
+        let tab = state.active_tab(window.as_str()).unwrap().id.clone();
+        let mut panel = cx.update(CommandPanel::new);
+        panel.action_window = Some(window.clone());
+        for (engine, engine_title, pin, pinned_title) in [
+            (
+                PageEngine::Chromium,
+                "Open Page in WebKit",
+                None,
+                "Move to Pinned",
+            ),
+            (
+                PageEngine::Webkit,
+                "Open Page in Chromium",
+                Some(TabPin::Row),
+                "Move out of Pinned",
+            ),
+        ] {
+            let active = Arc::make_mut(Arc::make_mut(&mut state.tabs).get_mut(&tab).unwrap());
+            active.engine = Some(engine);
+            active.pin = pin;
+            let mut rows: Vec<_> = base_actions(Platform::Mac, false)
+                .into_iter()
+                .map(PreparedAction::new)
+                .collect();
+            active_tab_titles::retitle(&mut rows, &state, Some(window.as_str()));
+            let rows: Vec<_> = rows.iter().map(|row| row.action().clone()).collect();
+            let query = engine_title.to_lowercase();
+            let found = ardia_state::omnibox::suggest::match_actions(&query, &rows, 1);
+            assert_eq!(found[0].0.id, "togglePageEngine", "{query}");
+            assert_eq!(found[0].0.title, engine_title);
+
+            panel.actions.clear();
+            cx.update(|cx| panel.refresh_actions(&state, cx));
+            let pinned = panel
+                .actions
+                .iter()
+                .map(|row| row.action())
+                .find(|row| row.id == "togglePinnedRow")
+                .unwrap();
+            assert_eq!(pinned.title, pinned_title);
+            assert!(pinned.hint.is_some());
+            for title in [engine_title, pinned_title] {
+                let chinese = crate::i18n::lookup(crate::i18n::Locale::SimplifiedChinese, title);
+                assert!(chinese.is_some(), "{title}");
+            }
         }
     }
 
