@@ -41,7 +41,15 @@ pub enum DocRead {
 }
 
 pub fn read_versioned(dir: &DataDir, name: &str, field: &str, version: u64) -> DocRead {
-    let value = match dir.read_json(name, Limits::DOCUMENT) {
+    doc_read(dir.read_document(name), field, version)
+}
+
+fn read_saved_list(dir: &DataDir, name: &str, version: u64) -> Option<Fields> {
+    usable(doc_read(dir.read_document_again(name), "version", version))
+}
+
+fn doc_read(found: Result<Option<Value>, PersistError>, field: &str, version: u64) -> DocRead {
+    let value = match found {
         Ok(None) => return DocRead::Missing,
         Ok(Some(value)) => value,
         Err(PersistError::Json(problem)) => return DocRead::Unusable(problem.code()),
@@ -220,10 +228,10 @@ fn write_versioned_serializable<T: Serialize>(
 ) -> Result<Option<usize>, PersistError> {
     match check_versioned(dir, name, field, version) {
         VersionCheck::Newer => return Ok(None),
-        VersionCheck::Unusable => {
+        VersionCheck::Usable if !dir.unread.lock().contains(name) => {}
+        VersionCheck::Missing | VersionCheck::Usable | VersionCheck::Unusable => {
             dir.keep_aside(name, crate::store::now_ms())?;
         }
-        VersionCheck::Missing | VersionCheck::Usable => {}
     }
     let bytes = serde_json::to_vec(body).map_err(std::io::Error::other)?;
     dir.write_atomic(name, &bytes)?;
@@ -231,14 +239,9 @@ fn write_versioned_serializable<T: Serialize>(
 }
 
 pub fn load_typed_redirects(dir: &DataDir) -> TypedRedirects {
-    usable(read_versioned(
-        dir,
-        typed_redirects::DOCUMENT,
-        "version",
-        typed_redirects::VERSION,
-    ))
-    .map(|doc| TypedRedirects::from_value(&doc))
-    .unwrap_or_default()
+    read_saved_list(dir, typed_redirects::DOCUMENT, typed_redirects::VERSION)
+        .map(|doc| TypedRedirects::from_value(&doc))
+        .unwrap_or_default()
 }
 
 pub fn save_typed_redirects(dir: &DataDir, list: &TypedRedirects) -> Result<bool, PersistError> {
@@ -252,14 +255,9 @@ pub fn save_typed_redirects(dir: &DataDir, list: &TypedRedirects) -> Result<bool
 }
 
 pub fn load_air_traffic(dir: &DataDir) -> AirTrafficConfig {
-    usable(read_versioned(
-        dir,
-        air_traffic::DOCUMENT,
-        "version",
-        air_traffic::VERSION,
-    ))
-    .map(|doc| AirTrafficConfig::from_value(&Value::Object(doc)))
-    .unwrap_or_default()
+    read_saved_list(dir, air_traffic::DOCUMENT, air_traffic::VERSION)
+        .map(|doc| AirTrafficConfig::from_value(&Value::Object(doc)))
+        .unwrap_or_default()
 }
 
 pub fn save_air_traffic(dir: &DataDir, config: &AirTrafficConfig) -> Result<bool, PersistError> {
@@ -314,12 +312,7 @@ pub fn save_recent_apps(dir: &DataDir, apps: &[SourceApp]) -> Result<bool, Persi
 }
 
 pub fn load_bookmarks(dir: &DataDir, now: Millis) -> IndexMap<String, BookmarkTree> {
-    let Some(doc) = usable(read_versioned(
-        dir,
-        BOOKMARKS_CACHE,
-        "version",
-        BOOKMARKS_CACHE_VERSION,
-    )) else {
+    let Some(doc) = read_saved_list(dir, BOOKMARKS_CACHE, BOOKMARKS_CACHE_VERSION) else {
         return IndexMap::new();
     };
     let pending_map = doc.get("pending").and_then(Value::as_object);

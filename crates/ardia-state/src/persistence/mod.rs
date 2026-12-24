@@ -147,6 +147,7 @@ pub struct DataDir {
     root: PathBuf,
     fence: std::sync::Arc<WriteFence>,
     locks: locked::LockWait,
+    unread: std::sync::Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl PartialEq for DataDir {
@@ -247,12 +248,19 @@ fn within(found: Option<Vec<u8>>, max_bytes: usize) -> Result<Option<Vec<u8>>, P
     }
 }
 
+fn parsed_json(found: Option<Vec<u8>>, limits: Limits) -> Result<Option<Value>, PersistError> {
+    found
+        .map(|bytes| guard::parse(&bytes, limits).map_err(PersistError::Json))
+        .transpose()
+}
+
 impl DataDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         DataDir {
             root: root.into(),
             fence: std::sync::Arc::default(),
             locks: Default::default(),
+            unread: Default::default(),
         }
     }
 
@@ -295,12 +303,28 @@ impl DataDir {
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn read_json(&self, name: &str, limits: Limits) -> Result<Option<Value>, PersistError> {
-        match self.read(name, limits.max_bytes)? {
-            Some(bytes) => guard::parse(&bytes, limits)
-                .map(Some)
-                .map_err(PersistError::Json),
-            None => Ok(None),
+        parsed_json(self.read(name, limits.max_bytes)?, limits)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_document(&self, name: &str) -> Result<Option<Value>, PersistError> {
+        self.note_unread(name, self.read(name, Limits::DOCUMENT.max_bytes))
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_document_again(&self, name: &str) -> Result<Option<Value>, PersistError> {
+        self.note_unread(name, self.read_again(name, Limits::DOCUMENT.max_bytes))
+    }
+
+    fn note_unread(
+        &self,
+        name: &str,
+        found: Result<Option<Vec<u8>>, PersistError>,
+    ) -> Result<Option<Value>, PersistError> {
+        if !matches!(found, Ok(_) | Err(PersistError::Json(_))) {
+            self.unread.lock().insert(name.to_owned());
         }
+        parsed_json(found?, Limits::DOCUMENT)
     }
 
     pub fn exists(&self, name: &str) -> bool {
@@ -443,7 +467,9 @@ impl DataDir {
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn keep_aside(&self, name: &str, now: i64) -> Result<Option<String>, PersistError> {
-        self.keep_aside_with(name, now, keep_aside_link, keep_aside_rename)
+        let kept = self.keep_aside_with(name, now, keep_aside_link, keep_aside_rename)?;
+        self.unread.lock().remove(name);
+        Ok(kept)
     }
 
     #[cfg_attr(debug_assertions, track_caller)]

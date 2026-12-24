@@ -1,4 +1,4 @@
-use super::{DOWNLOADS, DOWNLOADS_VERSION, read_versioned, usable, write_versioned_serializable};
+use super::{DOWNLOADS, DOWNLOADS_VERSION, read_saved_list, write_versioned_serializable};
 use crate::downloads::{Download, DownloadList};
 use crate::json;
 use crate::persistence::{DataDir, PersistError};
@@ -27,7 +27,7 @@ const ROW_FIELDS: [&str; 17] = [
 ];
 
 pub fn load_downloads(dir: &DataDir) -> (DownloadList, bool) {
-    let found = usable(read_versioned(dir, DOWNLOADS, "version", DOWNLOADS_VERSION));
+    let found = read_saved_list(dir, DOWNLOADS, DOWNLOADS_VERSION);
     let whole = found
         .as_ref()
         .is_none_or(|doc| doc.get("downloads").is_some_and(Value::is_array));

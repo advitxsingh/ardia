@@ -1,9 +1,12 @@
 use super::*;
-use crate::persistence::DataDir;
+use crate::air_traffic;
+use crate::omnibox::typed_redirects;
+use crate::persistence::documents::{self, BOOKMARKS_CACHE, DOWNLOADS};
 use crate::persistence::session::{
     BACKUP_EVERY_MS, LoadOptions, Loaded, SESSION, SessionData, SessionSource, load,
     older_build_document,
 };
+use crate::persistence::{DataDir, PersistError};
 use parking_lot::Mutex;
 use serde_json::json;
 use std::cell::RefCell;
@@ -25,6 +28,8 @@ pub(super) fn tried(path: &Path) {
 type Release = Box<dyn FnOnce() + Send>;
 type Lock = fn(&Path) -> Release;
 type Place = fn(&Path);
+type Save = Box<dyn Fn(&DataDir) -> Result<bool, PersistError>>;
+type OpenList = fn(&DataDir) -> (usize, Save);
 
 #[cfg(windows)]
 fn whole_file(path: &Path) -> Release {
@@ -292,6 +297,85 @@ fn a_session_that_never_reads_is_not_tried_past_the_limit() {
             assert_eq!(tried, tries, "{slow:?}");
             assert_eq!(*locked.pauses.lock(), vec![PAUSE; tries - 1]);
             locked.release.lock().take().unwrap()();
+        }
+    }
+}
+
+#[test]
+fn a_saved_list_that_fails_to_read_opens_after_a_pause_or_is_kept_aside_once() {
+    if reads_anything() {
+        return;
+    }
+    let downloads = json!({
+        "version": 3,
+        "downloads": [{"id": "a", "state": "finished", "url": "https://x.example/a"}],
+    });
+    let rules = json!({
+        "version": 2,
+        "rules": [{
+            "id": "r1",
+            "enabled": true,
+            "from": null,
+            "when": {"kind": "any"},
+            "profileId": "default",
+            "open": "tab",
+        }],
+    });
+    let redirects = json!({
+        "version": 1,
+        "profiles": {"default": [{"url": "https://a.example/", "targetUrl": "https://b.example/"}]},
+    });
+    let bookmarks = json!({"version": 1, "trees": {"default": []}});
+    let lists: [(&str, String, OpenList); 4] = [
+        (DOWNLOADS, downloads.to_string(), |data| {
+            let (list, _) = documents::load_downloads(data);
+            let found = list.len();
+            let save = move |data: &DataDir| {
+                documents::save_downloads(data, &list).map(|written| written.is_some())
+            };
+            (found, Box::new(save))
+        }),
+        (air_traffic::DOCUMENT, rules.to_string(), |data| {
+            let list = documents::load_air_traffic(data);
+            let found = list.rules.len();
+            let save = move |data: &DataDir| documents::save_air_traffic(data, &list);
+            (found, Box::new(save))
+        }),
+        (typed_redirects::DOCUMENT, redirects.to_string(), |data| {
+            let list = documents::load_typed_redirects(data);
+            let found = list.profiles().count();
+            let save = move |data: &DataDir| documents::save_typed_redirects(data, &list);
+            (found, Box::new(save))
+        }),
+        (BOOKMARKS_CACHE, bookmarks.to_string(), |data| {
+            let list = documents::load_bookmarks(data, NOW);
+            let found = list.len();
+            let save = move |data: &DataDir| documents::save_bookmarks(data, &list);
+            (found, Box::new(save))
+        }),
+    ];
+    for (name, text, open_list) in &lists {
+        let files = [(*name, text.as_str())];
+        let kept = format!("{}-unreadable-", name.trim_end_matches(".json"));
+        for lock in LOCKS {
+            let locked = unreadable(&files, name, lock, 1, Duration::ZERO);
+            let (found, save) = open_list(&locked.data);
+            assert_eq!((found, locked.pauses.lock().len()), (1, 1), "{name}");
+            assert!(save(&locked.data).unwrap());
+            assert!(locked.data.list(&kept).is_empty(), "{name}");
+
+            let locked = unreadable(&files, name, lock, usize::MAX, Duration::ZERO);
+            let (found, save) = open_list(&locked.data);
+            assert_eq!((found, locked.pauses.lock().len()), (0, PAUSES), "{name}");
+            assert!(save(&locked.data).is_err(), "{name}");
+            locked.release.lock().take().unwrap()();
+            for _ in 0..2 {
+                assert!(save(&locked.data).unwrap());
+                let aside = locked.data.list(&kept);
+                assert_eq!(aside.len(), 1, "{name}");
+                let copy = locked.data.read(&aside[0], text.len()).unwrap();
+                assert_eq!(copy.as_deref(), Some(text.as_bytes()), "{name}");
+            }
         }
     }
 }

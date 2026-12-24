@@ -69,7 +69,8 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
   `session-premigration-<n>.json` before migrations from source versions below `WRITTEN_SESSION_VERSION` (11), per
   `crates/ardia-state/src/persistence/session.rs`), keeping the 7 newest daily backups and 3 newest pre-migration
   snapshots without pruning during recovery. A session file that fails to read is tried again for up to 1 s before an
-  older one is opened.
+  older one is opened, and so are the downloads, Air Traffic, typed-redirect and bookmark-cache files before their lists
+  open empty.
 - **Rollback safety**: a `session.json` newer than the running build is never overwritten; the older build writes
   `session-older-build-v<version>.json` instead (#3309). The GPUI app stamps `session.json` with
   `WRITTEN_SESSION_VERSION` (11, the newest version the legacy React Native app reads), keeping new fields additive so
