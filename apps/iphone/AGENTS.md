@@ -203,6 +203,9 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
+- After Back to a page that now needs its own process (COOP), WebKit keeps the history request pending, so
+  `isLoading` stays true and `url` stays old. `WebTab` ends that load itself and reads the page's address from
+  `shownURL` (WebKit SPI `_committedURL`), not `webView.url` (#15758).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar

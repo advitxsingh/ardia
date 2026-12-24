@@ -23,11 +23,11 @@ extension WebTab {
   }
 
   func findPageApp() {
-    guard let webView, let url = webView.url, NavigationPolicy.isWebPage(url) else { return }
+    guard let webView, let url = shownURL, NavigationPolicy.isWebPage(url) else { return }
     Task { [weak self, weak webView] in
       guard let webView else { return }
       let content = try? await webView.callAsyncJavaScript(PageApp.script, arguments: [:], in: nil, contentWorld: .defaultClient) as? String
-      guard let self, webView === self.webView, webView.url == url else { return }
+      guard let self, webView === self.webView, self.shownURL == url else { return }
       self.state.app = content.flatMap { PageApp(meta: $0, page: url) }
     }
   }
