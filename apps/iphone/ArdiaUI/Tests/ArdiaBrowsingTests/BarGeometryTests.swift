@@ -100,6 +100,12 @@ import Testing
     #expect(closed.navButton(forward: false) == CGRect(x: 24, y: 547, width: 48, height: 48))
   }
 
+  @Test func `the save password banner stays out of the closed Duo's strip on either side`() {
+    #expect(cover(trailing: 84).bannerSides == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 84))
+    #expect(cover(leading: 84).bannerSides == EdgeInsets(top: 0, leading: 84, bottom: 0, trailing: 0))
+    #expect(cover(.fullyOpen, trailing: 84).bannerSides == EdgeInsets())
+  }
+
   @Test func `the largest text keeps the strip's buttons below the status area and clear of the row`() {
     let closed = cover(trailing: 84, fontScale: 3.1)
     let nav = closed.navButton(forward: true)
@@ -115,9 +121,11 @@ import Testing
     let deckRow = closed.screen.height - closed.insets.barTopFromBottom
     let deckButton = deckRow - BarStrip.buttonGap - BarInsets.control / 2
     #expect(closed.pullGhostDrop == drop)
+    #expect(closed.deckRaisedButton == CGRect(x: 394, y: deckButton - 24, width: 48, height: 48))
     #expect(closed.navButton(forward: false).midY + closed.pullGhostDrop == deckButton)
     #expect(closed.navButton(forward: true).maxY - closed.control / 2 + closed.pullGhostDrop == deckButton)
     #expect(cover(.none, trailing: 84, fontScale: fontScale).pullGhostDrop == 0)
+    #expect(cover(.none, trailing: 84, fontScale: fontScale).deckRaisedButton == nil)
   }
 
   @Test(arguments: [ScreenSpace.Hinge.partiallyOpen, .fullyOpen])

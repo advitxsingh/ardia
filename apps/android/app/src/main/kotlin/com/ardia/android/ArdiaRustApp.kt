@@ -62,7 +62,7 @@ class ArdiaRustApp : Application(), SyncOwner {
         if (launchSearchDecided) return false
         launchSearchDecided = true
         val action = pendingIntent.value?.action
-        return (action == null || action == Intent.ACTION_MAIN) && browser.search.value == null &&
+        return (action == null || action == Intent.ACTION_MAIN) && !browser.hasSomethingOpen &&
             browser.store.flag(SettingKey.AUTO_OPEN_KEYBOARD) && browser.store.flag(SettingKey.FINISHED_ONBOARDING)
     }
 
@@ -141,7 +141,7 @@ class ArdiaRustApp : Application(), SyncOwner {
         val store = browser.store
         NativeTelemetry.start(this, store, scope)
         browser.blocking.startBackgroundWork()
-        browser.reading.warmUp(this)
+        browser.reading.warmUp(this, store)
         if (store.expoUpgrade.expoDataLeftBehind) {
             browser.notice("Ardia couldn’t import your previous browser data. The original files are still on this phone.")
         }
