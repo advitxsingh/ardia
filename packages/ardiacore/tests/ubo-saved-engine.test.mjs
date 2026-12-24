@@ -420,3 +420,35 @@ test("a Hide Element rule undone while the lists load again is gone, at the next
   const cut = await nextStart(source, first.disk, { stored: first.stored });
   assert.deepEqual(plain(cut.extended.active).toSorted(), [...lists, OLD].toSorted(), "an undo just before uBlock Origin ends holds too");
 });
+
+test("a reload asked for while another runs applies every later change, also after one that failed", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const arrives = {};
+  const { µb, time, extended } = start(source, { arrives, stored: { "user-filters": OLD } });
+  void µb.start();
+  await time.runTo(10_000);
+  arrives.easylist = { ms: 10_000 };
+  const settlesWith = async (change, expected) => {
+    void µb.loadFilterLists();
+    await time.runTo(time.now() + 1_000);
+    await change();
+    void µb.loadFilterLists();
+    await time.runTo(time.now() + 40_000);
+    assert.deepEqual(plain(extended.active).toSorted(), expected.toSorted());
+  };
+  const undo = async () => {
+    await µb.appendUserFilters(NEW, {});
+    await µb.saveUserFilters(OLD);
+  };
+  await settlesWith(undo, [...lists, OLD]);
+  await settlesWith(undo, [...lists, OLD]);
+  await settlesWith(() => (µb.selectedFilterLists = ["user-filters", "easylist"]), ["easylist", OLD]);
+  const { loadRedirectResources } = µb;
+  µb.loadRedirectResources = async () => {
+    throw new Error("can't be read");
+  };
+  await assert.rejects(µb.loadFilterLists(), /can't be read/);
+  µb.loadRedirectResources = loadRedirectResources;
+  await settlesWith(undo, ["easylist", OLD]);
+});
