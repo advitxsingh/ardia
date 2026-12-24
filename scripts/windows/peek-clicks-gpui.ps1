@@ -5,6 +5,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "first-frame.ps1")
 
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "'$App' has no Ardia.exe" }
@@ -405,6 +406,7 @@ try {
     Wait-Pumping 100
   }
   if (-not $status.started) { throw "status did not report a started window" }
+  $results.Add((Wait-FirstFrame $script:proc { Invoke-Control "debug.windows" @{} }))
 
   Run-Case "shift" @() "navigate"
   Run-Case "shift" @("shift") "peek"

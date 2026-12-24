@@ -9,6 +9,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot "first-frame.ps1")
 
 $exe = Join-Path (Resolve-Path -LiteralPath $App).Path "Ardia.exe"
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "'$App' has no Ardia.exe" }
@@ -214,12 +215,14 @@ try {
   }
   $results.Add("PASS  status -> started=$($status.started), windows=$($status.windows), engine=$($status.engine)")
 
-  $opened = Invoke-PipeRequest $writer $reader 3 "new_tab" @{ url = $smokeUrl }
+  $results.Add((Wait-FirstFrame $proc { Invoke-PipeRequest $writer $reader 3 "debug.windows" @{} }))
+
+  $opened = Invoke-PipeRequest $writer $reader 4 "new_tab" @{ url = $smokeUrl }
   if (-not $opened.tab) { throw "new_tab returned no tab id" }
   $loadDeadline = (Get-Date).AddSeconds(30)
   $loadedTab = $null
   $tabs = @()
-  $reqId = 4
+  $reqId = 5
   while ((Get-Date) -lt $loadDeadline) {
     Pump-Http
     if ($proc.HasExited) { throw "Ardia.exe exited early with code $($proc.ExitCode) while waiting for $smokeUrl to load" }

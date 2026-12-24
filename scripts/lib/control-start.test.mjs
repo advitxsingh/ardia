@@ -106,3 +106,25 @@ test("no script asks a starting Ardia for hello only once", () => {
     .map((path) => relative(root, join(root, path)).replaceAll("\\", "/"));
   assert.deepEqual(asking.sort(), [...waits].sort());
 });
+
+test("every Windows script waits for the first frame before it opens a tab", () => {
+  const folder = join(dirname(fileURLToPath(import.meta.url)), "..", "windows");
+  const definition = /^function ([\w-]+).*(?:\}|\n[\s\S]*?\n\})$/gm;
+  const opensTooEarly = (source) => {
+    const main = source.replace(definition, "");
+    const openers = ["[\"']new_tab[\"']"];
+    for (const opener of openers) {
+      for (const [text, name] of source.matchAll(definition)) {
+        if (new RegExp(opener).test(text) && !openers.includes(`\\b${name}\\b`)) openers.push(`\\b${name}\\b`);
+      }
+    }
+    const waits = main.search(/\bWait-FirstFrame \$/);
+    return !main.includes('. (Join-Path $PSScriptRoot "first-frame.ps1")') || waits < 0 || waits > main.search(new RegExp(openers.join("|")));
+  };
+  const early = readdirSync(folder)
+    .filter((name) => name.endsWith(".ps1") && !name.endsWith(".test.ps1"))
+    .map((name) => [name, readFileSync(join(folder, name), "utf8")])
+    .filter(([, source]) => /["']new_tab["']/.test(source) && opensTooEarly(source))
+    .map(([name]) => name);
+  assert.deepEqual(early, ["film-gpui.ps1"], "only film-gpui.ps1 may still open a tab without waiting; once it waits, drop it from this list");
+});
