@@ -19,18 +19,19 @@ impl Tx<'_> {
             .collect()
     }
 
-    fn leaving_with_copies(&self, tabs: &[TabId]) -> (Vec<TabId>, Vec<TabId>) {
+    fn leaving_with_copies(&self, tabs: &[TabId], joining: bool) -> (Vec<TabId>, Vec<TabId>) {
         let mut released = Vec::new();
         let mut apart = Vec::new();
         for id in tabs {
             let root = self.s.group_of(id.as_str());
-            let root = root.filter(|g| g.parent_id.is_none());
+            let root = root.filter(|g| joining || g.parent_id.is_none());
             let (Some(t), Some(g)) = (self.s.tabs.get(id), root) else {
                 continue;
             };
             let groups = self.shared_copies(g);
             let copies = groups.iter().flat_map(|x| &x.tab_ids);
             let copies = copies.filter_map(|id| self.s.tabs.get(id));
+            let copies = copies.filter(|c| !joining || self.s.split_of(c.id.as_str()).is_none());
             let mut family = vec![t];
             family.extend(copies.filter(|c| c.id != t.id && c.pin_key() == t.pin_key()));
             if family.len() < 2 {
@@ -65,7 +66,7 @@ impl Tx<'_> {
         tabs: Vec<TabId>,
     ) -> Result<(), ActionError> {
         let mut leaving = self.with_split_partners(tabs);
-        let (released, apart) = self.leaving_with_copies(&leaving);
+        let (released, apart) = self.leaving_with_copies(&leaving, false);
         let home = released
             .first()
             .and_then(|id| self.s.tabs.get(id))
@@ -75,6 +76,33 @@ impl Tx<'_> {
         self.leave_innermost_groups(leaving);
         if let Some(home) = home {
             self.keep_ungrouped_tabs(&home, &released);
+        }
+        Ok(())
+    }
+
+    pub(in crate::actions) fn join_group_with_copies(
+        &mut self,
+        g: &TabGroup,
+        joining: &[TabId],
+    ) -> Result<(), ActionError> {
+        let (released, apart) = self.leaving_with_copies(joining, true);
+        self.with_own_keys(&apart);
+        self.join_group(g, joining)?;
+        let mut elsewhere: IndexMap<WindowId, Vec<TabId>> = IndexMap::new();
+        for id in released.iter().filter(|id| !joining.contains(id)) {
+            if let Some(t) = self.s.tabs.get(id) {
+                let copies = elsewhere.entry(t.window_id.clone()).or_default();
+                copies.push(id.clone());
+            }
+        }
+        for (window, copies) in elsewhere {
+            let there = self.counterpart(g, &window);
+            if let Some(there) = there.and_then(|id| self.s.groups.get(&id).cloned()) {
+                self.join_group(&there, &copies)?;
+            }
+        }
+        if !released.is_empty() {
+            self.keep_ungrouped_tabs(&g.window_id, &released);
         }
         Ok(())
     }

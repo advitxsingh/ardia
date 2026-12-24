@@ -800,15 +800,18 @@ impl Tx<'_> {
         }
         if g.pinned {
             self.home_pinned_members(&joining);
+            return self.join_group(&g, &joining);
         }
-        let mut next = groups::leave_groups(&self.s.groups, &joining.iter().cloned().collect());
-        let Some(target) = next.get_mut(&group) else {
-            return Err(ActionError::NoGroup(group.to_string()));
+        self.join_group_with_copies(&g, &joining)
+    }
+
+    pub(super) fn join_group(&mut self, g: &TabGroup, tabs: &[TabId]) -> Result<(), ActionError> {
+        let mut next = groups::leave_groups(&self.s.groups, &tabs.iter().cloned().collect());
+        let Some(target) = next.get_mut(&g.id) else {
+            return Err(ActionError::NoGroup(g.id.to_string()));
         };
-        Arc::make_mut(target)
-            .tab_ids
-            .extend(joining.iter().cloned());
-        groups::hold_in_ancestors(&mut next, &group, &joining);
+        Arc::make_mut(target).tab_ids.extend_from_slice(tabs);
+        groups::hold_in_ancestors(&mut next, &g.id, tabs);
         self.set_groups(next);
         let order = self
             .s
@@ -819,7 +822,7 @@ impl Tx<'_> {
         let block: Vec<TabId> = g
             .tab_ids
             .iter()
-            .chain(joining.iter())
+            .chain(tabs.iter())
             .filter(|t| order.contains(t))
             .cloned()
             .collect();
