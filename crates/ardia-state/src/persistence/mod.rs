@@ -273,8 +273,23 @@ impl DataDir {
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn read(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, PersistError> {
+        self.read_with(name, max_bytes, locked::LockWait::read)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_again(&self, name: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, PersistError> {
+        self.read_with(name, max_bytes, locked::LockWait::read_again)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn read_with(
+        &self,
+        name: &str,
+        max_bytes: usize,
+        read: impl Fn(&locked::LockWait, &Path, u64) -> io::Result<Option<Vec<u8>>>,
+    ) -> Result<Option<Vec<u8>>, PersistError> {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
-        let Some(bytes) = self.locks.read(&self.path(name)?, max_bytes as u64 + 1)? else {
+        let Some(bytes) = read(&self.locks, &self.path(name)?, max_bytes as u64 + 1)? else {
             return Ok(None);
         };
         if bytes.len() > max_bytes {
