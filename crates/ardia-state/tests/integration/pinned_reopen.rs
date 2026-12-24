@@ -541,29 +541,42 @@ fn another_windows_copy_of_a_pin_is_named_after_the_page_it_opens() {
     let inbox = "https://mail.google.com/mail/u/0/#inbox";
     let message = "https://mail.google.com/mail/u/0/#inbox/FMfcgzQZT";
     let anchor = "https://app.example.com/home#team";
+    let diet = "https://en.wikipedia.org/wiki/Cat#Diet";
+    let behavior = "https://en.wikipedia.org/wiki/Cat#Behavior";
     let cases = [
-        (plain, plain_away, true, true, plain, "Home"),
-        (plain, plain_away, true, false, plain, ""),
-        (plain, plain_away, false, true, plain_away, "Settings"),
-        (plain, plain, true, true, plain, "Settings"),
-        (plain, anchor, true, false, plain, "Settings"),
-        (HOME, AWAY, true, true, HOME, "Home"),
-        (HOME, AWAY, true, false, HOME, ""),
-        (inbox, message, true, true, inbox, ""),
+        (plain, plain_away, true, plain, plain, "Home"),
+        (plain, plain_away, true, "", plain, ""),
+        (plain, plain_away, false, plain, plain_away, "Settings"),
+        (plain, plain, true, plain, plain, "Settings"),
+        (plain, anchor, true, "", plain, "Settings"),
+        (HOME, AWAY, true, HOME, HOME, "Home"),
+        (HOME, AWAY, true, "", HOME, ""),
+        (inbox, message, true, inbox, inbox, "Settings"),
+        (diet, behavior, true, diet, diet, "Settings"),
+        (diet, behavior, true, "", diet, "Settings"),
+        (diet, plain_away, true, behavior, diet, "Home"),
+        (diet, plain_away, true, "", diet, ""),
     ];
     for pin in [TabPin::Row, TabPin::TILE] {
-        for (home, now, reopens, home_visited, url, title) in cases {
-            let case = format!("{pin:?} pinned at {home}, now at {now}, {home_visited}");
+        for (home, now, reopens, visited, url, title) in cases {
+            let case = format!("{pin:?} pinned at {home}, now at {now}, visited {visited}");
             let mut w = World::new();
             reopen_setting(&mut w, reopens);
             let win = window_at(&mut w, "https://a.com/");
             let p = w.open_tab(&win, home);
             w.set_pin(&p, Some(pin.clone()));
             w.act(Action::ActivateTab { tab: p.clone() });
-            if home_visited {
-                visit(&mut w, home, "Home");
+            if !visited.is_empty() {
+                visit(&mut w, visited, "Home");
             }
             move_to(&mut w, &p, now);
+            w.act(Action::UpdatePage {
+                tab: p.clone(),
+                update: PageUpdate {
+                    favicon: Some(Some("https://icons.example/Settings.png".into())),
+                    ..PageUpdate::default()
+                },
+            });
             if now != home {
                 visit(&mut w, now, "Settings");
             }
@@ -572,10 +585,8 @@ fn another_windows_copy_of_a_pin_is_named_after_the_page_it_opens() {
             let copy = &w.state.tabs[&copy];
             assert_eq!(copy.url, url, "{case}");
             assert_eq!(copy.title, title, "{case}");
-            if title != "Settings" {
-                let icon = (title == "Home").then_some("https://icons.example/Home.png");
-                assert_eq!(copy.favicon.as_deref(), icon, "{case}");
-            }
+            let icon = (!title.is_empty()).then(|| format!("https://icons.example/{title}.png"));
+            assert_eq!(copy.favicon, icon, "{case}");
             check_invariants(&w.state);
         }
     }
