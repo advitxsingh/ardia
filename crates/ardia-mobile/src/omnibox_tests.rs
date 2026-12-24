@@ -173,3 +173,57 @@ async fn typing_shares_one_copy_of_the_tabs_until_they_change() {
     assert_eq!(copied(&core).len(), 2);
     core.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switch_to_open_tab_setting_controls_default_tab_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    assert_eq!(
+        core.settings()
+            .get(ardia_mobile_store::SettingKey::SwitchToOpenTab),
+        ardia_mobile_store::SettingValue::Bool(true)
+    );
+    let tab = core
+        .tabs()
+        .apply(opening("https://example.com/", false), 1)
+        .unwrap()
+        .opened
+        .unwrap();
+    let omnibox = core.omnibox();
+    omnibox.configure(google()).unwrap();
+    let on = omnibox
+        .suggest("example.com".to_owned(), typed(8), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        on.items.first(),
+        Some(Suggestion::Page { tab_id: Some(id), .. }) if id == &tab.id
+    ));
+
+    core.settings()
+        .set(
+            ardia_mobile_store::SettingKey::SwitchToOpenTab,
+            ardia_mobile_store::SettingValue::Bool(false),
+        )
+        .unwrap();
+    assert_eq!(
+        core.settings()
+            .get(ardia_mobile_store::SettingKey::SwitchToOpenTab),
+        ardia_mobile_store::SettingValue::Bool(false)
+    );
+    omnibox
+        .configure(SearchConfig {
+            switch_to_open_tab: false,
+            ..google()
+        })
+        .unwrap();
+    let off = omnibox
+        .suggest("example.com".to_owned(), typed(8), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        off.items.first(),
+        Some(Suggestion::Page { tab_id: None, .. })
+    ));
+    core.close().await.unwrap();
+}

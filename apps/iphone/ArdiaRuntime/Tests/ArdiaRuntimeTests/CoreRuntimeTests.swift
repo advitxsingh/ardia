@@ -186,6 +186,24 @@ struct CoreRuntimeTests {
     #expect(omnibox.suggestWarm("swif", options: options) == nil)
   }
 
+  @Test("Switch to open tabs defaults on and reconfigures the omnibox when turned off")
+  func switchToOpenTabSetting() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    #expect(client.settings.get(key: .switchToOpenTab) == .bool(true))
+    try client.settings.set(key: .switchToOpenTab, value: .bool(false))
+    #expect(client.settings.get(key: .switchToOpenTab) == .bool(false))
+    runtime.configureOmnibox(client, customEngines: [])
+    await runtime.close()
+    let (reopened, report) = await scratch.openRuntime()
+    try #require(report.phase == .open)
+    let reopenedClient = try #require(reopened.client)
+    #expect(reopenedClient.settings.get(key: .switchToOpenTab) == .bool(false))
+    await reopened.close()
+  }
+
   @Test("Typed tab deltas keep the cached snapshot identical to the store across mutations")
   func typedDeltasMatchSnapshot() async throws {
     let scratch = try Scratch()
