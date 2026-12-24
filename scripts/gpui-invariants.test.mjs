@@ -1752,9 +1752,9 @@ test("a Stop on a WebKit tab whose restored load hasn't started waits for that s
 test("a WebKit history repair is refused before anything else decides, by its own navigation and only as a history move", () => {
   const folder = "crates/ardia-webkit/src/page/macos";
   const body = (file, name) => functionBody(maskLiterals(production(read(`${folder}/${file}`))), name);
-  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*let\s+names_repair\s*=\s*names_list_repair\s*\([^;]*;\s*if\s+names_repair\s*&&\s*unsafe\s*\{\s*action\s*\.\s*navigationType\s*\(\s*\)\s*\}\s*==\s*WKNavigationType::BackForward\s*\{\s*handler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Cancel\b/,
-    "WebKit hands the repair's navigation to a link that gets in first, so refuse only a Back or Forward that carries it, before a hold, policy or gate sees it");
-  assert.match(body("gate.rs", "names_list_repair"), /\bnavigation_of\s*\([^]*\bptr::eq\s*\(/,
+  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*let\s+repair\s*=\s*repair_named_by\s*\([^;]*;\s*if\s+repair\s*==\s*Some\s*\(\s*current_item\s*\(\s*web\s*\)\s*\)\s*&&\s*unsafe\s*\{\s*action\s*\.\s*navigationType\s*\(\s*\)\s*\}\s*==\s*WKNavigationType::BackForward\s*\{\s*handler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Cancel\b/,
+    "WebKit hands the repair's navigation to a link that gets in first, so refuse only a move to the entry the repair names, before a hold, policy or gate sees it");
+  assert.match(body("gate.rs", "repair_named_by"), /\bnavigation_of\s*\([^]*\bptr::eq\s*\(/,
     "recognise the repair by the WKNavigation it returned, never by its URL or by being the next Back or Forward");
 });
 

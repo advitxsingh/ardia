@@ -173,6 +173,8 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     delegate.queue_navigation();
 }
 
+const ANSWERS_UNTIL_SETTLED: u8 = 3;
+
 pub(super) fn repair_list(delegate: &PageDelegate, web: &WKWebView) {
     let refusable = [sel!(mainFrameNavigation), sel!(_mainFrameNavigation)]
         .into_iter()
@@ -185,11 +187,13 @@ pub(super) fn repair_list(delegate: &PageDelegate, web: &WKWebView) {
         return;
     };
     delegate.ivars().kept_address.replace(Some(shown));
-    let sent = unsafe { web.goToBackForwardListItem(&item) };
-    if sent.is_none() {
+    let Some(sent) = (unsafe { web.goToBackForwardListItem(&item) }) else {
         delegate.ivars().kept_address.take();
-    }
-    delegate.ivars().list_repair.replace(sent);
+        return;
+    };
+    let repair = (sent.clone(), current_item(web));
+    delegate.ivars().list_repair.replace(Some(repair));
+    end_list_repair_after(ANSWERS_UNTIL_SETTLED, delegate.retain(), sent);
 }
 
 pub(super) fn navigation_of(action: &WKNavigationAction) -> Option<Retained<WKNavigation>> {
@@ -202,26 +206,36 @@ pub(super) fn navigation_of(action: &WKNavigationAction) -> Option<Retained<WKNa
     }
 }
 
-pub(super) fn names_list_repair(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+pub(super) fn repair_named_by(
+    delegate: &PageDelegate,
+    action: &WKNavigationAction,
+) -> Option<usize> {
     let repair = delegate.ivars().list_repair.borrow();
-    let named = repair.as_ref().zip(navigation_of(action));
-    named.is_some_and(|(repair, asked)| std::ptr::eq(&**repair, &*asked))
+    let ((sent, item), asked) = repair.as_ref().zip(navigation_of(action))?;
+    std::ptr::eq(&**sent, &*asked).then_some(*item)
 }
 
-pub(super) fn end_list_repair_once_settled(delegate: &PageDelegate) {
-    let repair = delegate.ivars().list_repair.borrow().clone();
-    let Some((tab, repair)) = delegate.ivars().tab.borrow().clone().zip(repair) else {
+fn end_list_repair_after(
+    answers: u8,
+    delegate: Retained<PageDelegate>,
+    repair: Retained<WKNavigation>,
+) {
+    let Some(tab) = delegate.ivars().tab.borrow().clone() else {
         return;
     };
-    let delegate = delegate.retain();
-    let settled = Box::new(move |_: Option<serde_json::Value>| {
-        let mut latest = delegate.ivars().list_repair.borrow_mut();
-        let ours = latest.take_if(|latest| std::ptr::eq(&**latest, &*repair));
-        if ours.is_some() && delegate.ivars().kept_address.take().is_some() {
-            delegate.queue_navigation();
+    let answered = Box::new(move |_: Option<serde_json::Value>| {
+        let latest = delegate.ivars().list_repair.borrow().clone();
+        let ours = latest.is_some_and(|(latest, _)| std::ptr::eq(&*latest, &*repair));
+        if !ours || delegate.ivars().kept_address.borrow().is_none() {
+            return;
         }
+        if answers > 1 {
+            return end_list_repair_after(answers - 1, delegate, repair);
+        }
+        delegate.ivars().kept_address.take();
+        delegate.queue_navigation();
     });
-    crate::services::run(&tab, None, "", Some(settled));
+    crate::services::run(&tab, None, "", Some(answered));
 }
 
 pub(super) fn can_step(web: &WKWebView, by: isize) -> bool {

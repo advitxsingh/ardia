@@ -1376,6 +1376,61 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         page::close(&busy.tab);
 
+        let link = "const l = document.createElement('a'); l.href = '#s'; document.body.append(l); l.click(); true";
+        let push = "history.pushState(1, '', '?pushed'); true";
+        for (name, what, code, address, busy) in [
+            (
+                "stop-hash",
+                "a link within the page clicked right after Stop",
+                link,
+                "/stop-b#s",
+                false,
+            ),
+            (
+                "stop-hash-busy",
+                "a link within a busy page clicked after Stop",
+                link,
+                "/stop-b#s",
+                true,
+            ),
+            (
+                "stop-push",
+                "an address the page sets right after Stop",
+                push,
+                "/stop-b?pushed",
+                false,
+            ),
+            (
+                "stop-push-busy",
+                "an address a busy page sets after Stop",
+                push,
+                "/stop-b?pushed",
+                true,
+            ),
+        ] {
+            let moved = StoppedMove::after(server, name, &between, page::go_back, |tab| {
+                if busy {
+                    keep_busy(tab);
+                }
+                if let Ok(mut requests) = server.requests.lock() {
+                    requests.remove("/stop-unreached");
+                }
+            });
+            services::run(&moved.tab, None, code, None);
+            let told = wait(6, || {
+                moved.told_after_stop(|nav| !nav.loading && nav.url.ends_with(address))
+            });
+            run.check(
+                &format!("{what} is shown and loads nothing"),
+                moved.ready
+                    && told
+                    && moved.stayed_quiet()
+                    && !requested(server, "/stop-unreached"),
+            );
+            eprintln!("list after {what}: {}", trail(&moved.tab));
+            page::close(&moved.tab);
+        }
+
         let busy_back =
             StoppedMove::after(server, "stop-busy-back", &between, page::go_back, keep_busy);
         run.check(

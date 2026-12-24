@@ -168,12 +168,14 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
-    let names_repair = names_list_repair(delegate, action);
-    if names_repair && unsafe { action.navigationType() } == WKNavigationType::BackForward {
+    let repair = repair_named_by(delegate, action);
+    if repair == Some(current_item(web))
+        && unsafe { action.navigationType() } == WKNavigationType::BackForward
+    {
         handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
-        return end_list_repair_once_settled(delegate);
+        return;
     }
-    if names_repair {
+    if repair.is_some() {
         delegate.ivars().list_repair.take();
         delegate.ivars().kept_address.take();
     }
@@ -196,7 +198,7 @@ pub(super) fn decide_navigation(
     let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
     else {
         handler.call((policy, NonNull::from(preferences)));
-        if names_repair {
+        if repair.is_some() {
             repair_list(delegate, web);
         }
         return;
