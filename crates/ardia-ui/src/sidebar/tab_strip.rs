@@ -3989,8 +3989,9 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         } else {
             shown.get(&key).copied().unwrap_or(1.0)
         };
-        let offset = offsets.get(&key).copied().unwrap_or(0.0)
-            + crate::sidebar::strip_drag::slot_offset(&c.window.id, current_slot, now);
+        let slide = offsets.get(&key).copied().unwrap_or(0.0);
+        let offset =
+            slide + crate::sidebar::strip_drag::slot_offset(&c.window.id, current_slot, now);
         items.push(
             div()
                 .flex_none()
@@ -4001,7 +4002,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                     opacity < 0.999 && local_hidden != Some(current_slot),
                     |this| this.scale(0.95 + 0.05 * opacity),
                 )
-                .child(element)
+                .child(crate::sidebar::list_motion::hits_at_rest(slide, element))
                 .into_any_element(),
         );
     }

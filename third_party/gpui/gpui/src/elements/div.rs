@@ -6110,7 +6110,13 @@ impl Interactivity {
                 .as_ref()
                 .and_then(|state| state.hover_state.clone())
         });
-        crate::fast::pointer::note_painted_hover(&hover_state, false, &hitbox.id, window);
+        crate::fast::pointer::note_painted_hover(
+            &hover_state,
+            self.hover_style.as_deref(),
+            false,
+            &hitbox.id,
+            window,
+        );
         if let Some(hover_state) = hover_state {
             let hitbox_id = hitbox.id;
             let current_view = window.current_view();
@@ -6137,6 +6143,7 @@ impl Interactivity {
                     .cloned();
                 crate::fast::pointer::note_painted_hover(
                     &hover_state,
+                    Some(&group_hover.style),
                     true,
                     &group_hitbox_id,
                     window,
@@ -7069,6 +7076,9 @@ pub struct ElementHoverState {
 
     /// True if this element is hovered, false otherwise
     pub element: bool,
+
+    pub(crate) group_flips: crate::fast::pointer::HoverFlips,
+    pub(crate) element_flips: crate::fast::pointer::HoverFlips,
 }
 
 pub(crate) enum ActiveTooltip {
