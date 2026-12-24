@@ -136,6 +136,7 @@ Storage
   it is, and the next launch adds the old device ids unless sync was connected again before that.
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
+  Before a changed Expo `sync.json` replaces or drops a pairing, its ids are saved here. If that fails, nothing changes.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
   again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and

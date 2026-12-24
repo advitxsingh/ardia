@@ -214,6 +214,7 @@ public final class SyncCoordinator {
   private func adoptExpo(replacing current: SyncPairing) -> SyncPairing? {
     let outcome: LegacySyncPairing.Outcome
     do {
+      try SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
       outcome = try migrateLegacy()
     } catch {
       logUnread(error)
@@ -227,8 +228,6 @@ public final class SyncCoordinator {
       if adopted.deviceId == current.deviceId {
         adopted.ghosts = SyncStopping.unique(current.ghosts + adopted.ghosts, excluding: adopted.deviceId)
         try? pairingStore.save(adopted)
-      } else {
-        try? SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
       }
       return adopted
     case .lost(let lost) where lost.contains(current.deviceId):
@@ -236,7 +235,6 @@ public final class SyncCoordinator {
       health = .pairingLost
       return nil
     case .stopping(let stopped) where stopped.deviceId == current.deviceId:
-      try? SyncStopping.ghost(current.ghosts, directory: paths.sync)
       pairingStore.remove()
       health = .off
       return nil
@@ -250,7 +248,6 @@ public final class SyncCoordinator {
         try? pairingStore.save(kept)
         return kept
       }
-      try? SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
       pairingStore.remove()
       if case .lost = outcome { health = .pairingLost } else { health = .off }
       return nil
