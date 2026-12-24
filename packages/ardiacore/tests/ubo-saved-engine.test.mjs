@@ -151,6 +151,7 @@ function start(source, { disk = {}, stored = { "user-filters": "" }, outage = fa
     },
   };
   const context = vm.createContext({
+    Promise,
     µb,
     vAPI: {
       alarms: { clear() {}, create() {} },
@@ -374,4 +375,48 @@ test("a Hide Element rule keeps the next start fast, unless My filters had chang
     assert.equal(next.µb.usedSaved, changed ? undefined : true);
     assert.deepEqual(plain(next.network.active).toSorted(), [...lists, ...(changed ? [text] : [OLD, NEW])].toSorted());
   }
+});
+
+test("a Hide Element rule undone while the lists load again is gone, at the next start too", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const arrives = {};
+  const first = start(source, { arrives, stored: { "user-filters": OLD } });
+  let reloads = 0;
+  first.µb.loadRedirectResources = async () => {
+    reloads++;
+  };
+  void first.µb.start();
+  await first.time.runTo(10_000);
+  reloads = 0;
+  arrives.easylist = { ms: 10_000 };
+  const running = first.µb.loadFilterLists();
+  await first.time.runTo(11_000);
+  assert.equal(first.µb.loadFilterLists(), running, "a call with nothing changed shares the running reload");
+  await first.µb.appendUserFilters(NEW, {});
+  await first.µb.saveUserFilters(OLD);
+  const undone = first.µb.loadFilterLists();
+  assert.equal(first.µb.loadFilterLists(), undone, "calls during one reload share the next one");
+  let finished = false;
+  void undone.then(() => {
+    finished = true;
+  });
+  await first.time.runTo(25_000);
+  assert.equal(finished, false, "the undo waits for a reload that reads it");
+  assert.deepEqual(Object.keys(first.disk), [], "the engine that still has the rule is never saved");
+  await first.time.runTo(60_000);
+  assert.equal(finished, true);
+  assert.equal(reloads, 2);
+  assert.deepEqual(plain(first.extended.active).toSorted(), [...lists, OLD].toSorted());
+  const next = await nextStart(source, first.disk, { stored: first.stored });
+  assert.equal(next.µb.usedSaved, true);
+  assert.deepEqual(plain(next.extended.active).toSorted(), [...lists, OLD].toSorted());
+  void first.µb.loadFilterLists();
+  await first.time.runTo(61_000);
+  await first.µb.appendUserFilters(NEW, {});
+  await first.time.runTo(90_000);
+  assert.deepEqual(Object.keys(first.disk).toSorted(), KEYS.toSorted());
+  await first.µb.saveUserFilters(OLD);
+  const cut = await nextStart(source, first.disk, { stored: first.stored });
+  assert.deepEqual(plain(cut.extended.active).toSorted(), [...lists, OLD].toSorted(), "an undo just before uBlock Origin ends holds too");
 });

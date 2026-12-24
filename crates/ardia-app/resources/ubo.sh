@@ -8,7 +8,7 @@ UBO_VERSION="1.77.4-5"
 UBO_ASSET_ID="850907705"
 UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
-UBO_PATCH="53"
+UBO_PATCH="55"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 py="$(command -v python3 || command -v python)"
@@ -1385,6 +1385,54 @@ patch("js/storage.js",
       "    if ( this.ardiaBuiltFrom?.userFilters === details.content ) {\n"
       "        this.ardiaBuiltFrom = { ...this.ardiaBuiltFrom, userFilters: saved.content };\n"
       "    }\n")
+patch("js/storage.js",
+      "    return io.put(this.userFiltersPath, content);\n",
+      "    const saved = await io.put(this.userFiltersPath, content);\n"
+      "    this.ardiaUserFiltersSaves = (this.ardiaUserFiltersSaves ?? 0) + 1;\n"
+      "    return saved;\n")
+patch("js/storage.js",
+      "    let loadingPromise;\n"
+      "    let t0 = 0;\n",
+      "    let userFiltersSaves;\n"
+      "    let loadingPromise;\n"
+      "    let loadingAgain;\n"
+      "    let t0 = 0;\n")
+patch("js/storage.js",
+      "        µb.ardiaBuiltFrom = { chosen: chosenListKeys, missing: missingListKeys, userFilters };\n",
+      "        if ( userFiltersSaves !== µb.ardiaUserFiltersSaves ) { userFilters = undefined; }\n"
+      "        µb.ardiaBuiltFrom = { chosen: chosenListKeys, missing: missingListKeys, userFilters };\n")
+patch("js/storage.js",
+      "    µb.loadFilterLists = function() {\n"
+      "        if ( loadingPromise instanceof Promise ) { return loadingPromise; }\n",
+      "    const loadsCurrentChoice = ( ) =>\n"
+      "        userFiltersSaves === µb.ardiaUserFiltersSaves &&\n"
+      "        chosenListKeys.toSorted().join('\\n') === µb.selectedFilterLists.toSorted().join('\\n');\n"
+      "\n"
+      "    const loadAgain = ( ) => {\n"
+      "        loadingAgain = undefined;\n"
+      "        return µb.loadFilterLists();\n"
+      "    };\n"
+      "\n"
+      "    µb.loadFilterLists = function() {\n"
+      "        if ( loadingPromise instanceof Promise ) {\n"
+      "            if ( loadsCurrentChoice() ) { return loadingPromise; }\n"
+      "            loadingAgain ??= loadingPromise.then(loadAgain, loadAgain);\n"
+      "            return loadingAgain;\n"
+      "        }\n"
+      "        userFiltersSaves = µb.ardiaUserFiltersSaves;\n"
+      "        chosenListKeys = µb.selectedFilterLists.slice();\n")
+patch("js/storage.js",
+      "        }).then(( ) => {\n"
+      "            onDone();\n"
+      "        });\n"
+      "        return loadingPromise;\n",
+      "        }).then(( ) => {\n"
+      "            onDone();\n"
+      "        }).catch(reason => {\n"
+      "            loadingPromise = undefined;\n"
+      "            throw reason;\n"
+      "        });\n"
+      "        return loadingPromise;\n")
 PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"
