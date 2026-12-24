@@ -17,6 +17,7 @@ import com.ardia.mobile.DownloadState
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -115,16 +116,21 @@ class IncognitoDownloadListTest {
     @Test
     fun retrySendsAFailedFormAgainUntilItSucceedsOrItsRowGoes() {
         val opens = AtomicLong()
+        val returned = Semaphore(0)
         val source = DownloadSource {
+            returned.tryAcquire(20, TimeUnit.SECONDS)
             if (opens.incrementAndGet() != 2L) throw java.io.IOException("offline")
             DownloadResponse(200, mapOf("content-length" to listOf("5")), "hello".byteInputStream())
         }
         assertTrue(downloads.start(posted("report.txt", source = source)))
+        returned.release()
         val failed = awaitSaved(DownloadState.FAILED, 1).single()
         assertTrue(downloads.retry(failed.id))
+        returned.release()
         assertFalse(downloads.retry(failed.id))
         assertFalse(downloads.retry(awaitSaved(DownloadState.FINISHED, 1).single().id))
         assertTrue(downloads.start(posted("report.txt", source = source)))
+        returned.release()
         val removed = awaitSaved(DownloadState.FAILED, 2).last()
         downloads.forget(listOf(removed.id))
         assertFalse(downloads.retry(removed.id))

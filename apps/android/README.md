@@ -95,8 +95,8 @@ never carries cookies across sites (`DownloadRules.isSameSite`, #15314).
 Two form downloads are asked for again without the form, so a site that needs it shows "The site didn’t send the file.":
 
 - A form in a sandboxed frame, because its origin is opaque and can't be matched to a site (#15455).
-- A form whose POST is redirected to another address with 307 or 308, because WebView doesn't report that redirect and
-  the app would have to guess which form to send (#15455).
+- A form whose POST is redirected to another address with 307 or 308, because Ardia doesn't yet match a redirected POST
+  to its form (#15455).
 
 ## System entry points
 

@@ -9,8 +9,11 @@ class PostedForm(val body: ByteArray, val contentType: String, val origin: Strin
     override fun hashCode(): Int = body.contentHashCode()
 }
 
-internal class PageForms(private val takesBytes: () -> Boolean = { true }, private val later: (Long, Runnable) -> Unit) {
-    private class Frame(val key: Any, val origin: String?, val url: String, val hasFiles: Boolean, val send: (String) -> Unit)
+internal class PageForms(private val takesBytes: () -> Boolean = { true }, private val opener: () -> PageForms? = { null }, private val later: (Long, Runnable) -> Unit) {
+    private class Frame(val key: Any, val origin: String?, val url: String, val hasFiles: Boolean, val send: (String) -> Unit) {
+        var claimant: PageForms? = null
+        var isContested = false
+    }
 
     private class Ask(val frame: Frame, val page: String, val boundary: String, val answer: (PostedForm?) -> Unit)
 
@@ -27,6 +30,15 @@ internal class PageForms(private val takesBytes: () -> Boolean = { true }, priva
             posted.add(address)
             if (posted.size > MOST_POSTED) posted.remove(posted.first())
         }
+        claim(address, this)
+        opener()?.claim(address, this)
+    }
+
+    private fun claim(address: String, page: PageForms) = synchronized(frames) {
+        for (frame in frames.values.filter { it.url == address }) {
+            frame.isContested = frame.isContested || (frame.claimant != null && (frame.claimant !== page || page !== this))
+            frame.claimant = page
+        }
     }
 
     fun heard(text: String?, sourceOrigin: String, key: Any, send: (String) -> Unit): Boolean {
@@ -38,11 +50,13 @@ internal class PageForms(private val takesBytes: () -> Boolean = { true }, priva
             "posts" -> parts.getOrNull(1)?.takeIf { it.length <= MAX_URL_CHARS && BrowserUrl.isWeb(it) }?.let { url ->
                 val hasFiles = parts.size == 3 && parts[2] == "files"
                 if (parts.size != 2 && !hasFiles) return true
-                frames.remove(key)
-                frames[key] = Frame(key, origin, url, hasFiles, send)
-                if (frames.size > MOST_FRAMES) frames.remove(frames.keys.first())
+                synchronized(frames) {
+                    frames.remove(key)
+                    frames[key] = Frame(key, origin, url, hasFiles, send)
+                    if (frames.size > MOST_FRAMES) frames.remove(frames.keys.first())
+                }
             }
-            "bye" -> frames.remove(key)
+            "bye" -> synchronized(frames) { frames.remove(key) }
             "form" -> answered(parts.getOrNull(1), parts.getOrNull(2), origin, key) {
                 parts.getOrNull(3)?.takeIf { it.length <= MAX_BODY_CHARS }?.toByteArray()
             }
@@ -66,30 +80,29 @@ internal class PageForms(private val takesBytes: () -> Boolean = { true }, priva
         ask.answer(if (contentType == null || bytes == null) null else PostedForm(bytes, contentType, origin, ask.page))
     }
 
-    fun formFor(url: String, page: String?, opener: Pair<PageForms, String?>? = null, answer: (PostedForm?) -> Unit) {
+    fun formFor(url: String, page: String?, openerPage: String? = null, live: List<PageForms> = emptyList(), answer: (PostedForm?) -> Unit) {
         val address = BrowserUrl.withoutFragment(url)
         val wasPosted = synchronized(posted) { posted.remove(address) }
-        val own = framesNaming(address)
-        val frame = (own + opener?.first?.framesNaming(address).orEmpty()).singleOrNull()
-        if (!wasPosted || frame?.origin == null) return answer(null)
-        val (holder, holderPage) = opener?.takeIf { own.isEmpty() } ?: (this to page)
-        holder.ask(frame, holderPage, address, answer)
+        val named = (live + this).distinct().flatMap { forms -> forms.framesNaming(address).map { forms to it } }
+        val (holder, frame) = named.singleOrNull() ?: return answer(null)
+        if (!wasPosted || (frame.claimant ?: holder) !== this || frame.isContested || frame.origin == null) return answer(null)
+        holder.ask(frame, if (holder === this) page else openerPage, address, answer)
     }
 
-    private fun framesNaming(address: String): List<Frame> = frames.values.filter { it.url == address }
+    private fun framesNaming(address: String): List<Frame> = synchronized(frames) { frames.values.filter { it.url == address } }
 
     private fun ask(frame: Frame, page: String?, address: String, answer: (PostedForm?) -> Unit) {
         val token = PageMadeDownloads.newToken()
         val boundary = BOUNDARY + UUID.nameUUIDFromBytes("$boundarySecret ${frame.origin} $address".toByteArray())
         asks[token] = Ask(frame, page.orEmpty(), boundary, answer)
-        frames.remove(frame.key)
+        synchronized(frames) { frames.remove(frame.key) }
         later(if (frame.hasFiles) FILES_ANSWER_MILLIS else ANSWER_MILLIS, Runnable { asks.remove(token)?.answer?.invoke(null) })
         runCatching { frame.send("${PREFIX}ask $token $address $boundary ${if (takesBytes()) MAX_FILES_BODY_BYTES else 0}") }
     }
 
     fun reset() {
         synchronized(posted) { posted.clear() }
-        frames.clear()
+        synchronized(frames) { frames.clear() }
         val waiting = asks.values.toList()
         asks.clear()
         waiting.forEach { it.answer(null) }
@@ -194,7 +207,7 @@ internal class PageForms(private val takesBytes: () -> Boolean = { true }, priva
       post.type = (by && by.formEnctype) || read(form, "enctype");
       post.target = by && by.hasAttribute("formtarget") ? by.formTarget : read(form, "target");
       post.charset = read(form, "acceptCharset") || document.characterSet;
-      post.unsure = Boolean(before && before.url === post.url && (before.unsure || before.target !== post.target || /^_blank$/i.test(post.target)));
+      post.unsure = Boolean(before && before.url === post.url && (before.unsure || before.target !== post.target));
       last = post;
       event.currentTarget.addEventListener("formdata", (later) => { if (later === event) post.seen = copy(post.data); }, { once: true });
       setTimeout(() => settle(post), 0);

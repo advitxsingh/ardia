@@ -108,26 +108,85 @@ class PageFormsTest {
         assertEquals(1, told.size)
     }
 
+    private fun newTab(isOpened: () -> Boolean = { true }) = PageForms(opener = { forms.takeIf { isOpened() } }) { _, task -> timers += task }
+
+    private fun PageForms.posts() = requested(target, "POST")
+
+    private fun PageForms.getsForm(vararg others: PageForms): Boolean {
+        val asked = told.size
+        formFor(target, null, "https://shop.example/orders", listOf(forms, *others)) { answers += it }
+        if (told.size > asked) say("form ${told.last().split(' ')[1]} $urlencoded a=1")
+        return answers.last()?.also { assertEquals("https://shop.example/orders", it.page) } != null
+    }
+
     @Test
-    fun aNewTabsFormComesFromTheOneFrameOfEitherPageThatNamedIt() {
-        val tab = PageForms { _, task -> timers += task }
-        val opener = forms to "https://shop.example/orders"
-        fun download() {
-            tab.requested(target, "POST")
-            tab.formFor(target, null, opener) { answers += it }
+    fun aNewTabGetsOnlyTheFormItsOwnPostFollowed() {
+        for (isLaterFirst in listOf(false, true)) {
+            val first = newTab()
+            val second = newTab()
+            say("posts $target")
+            first.posts()
+            say("bye")
+            say("posts $target")
+            second.posts()
+            val got = (if (isLaterFirst) listOf(second, first) else listOf(first, second)).associateWith { it.getsForm() }
+            assertEquals(mapOf(first to false, second to true), got)
         }
+    }
+
+    @Test
+    fun twoPostsAfterOneNamingGiveNeitherTheForm() {
+        for (isLaterFirst in listOf(false, true)) {
+            for (other in listOf(newTab(), forms)) {
+                val tab = newTab()
+                say("posts $target")
+                for (page in if (isLaterFirst) listOf(other, tab) else listOf(tab, other)) page.posts()
+                assertEquals(false, tab.getsForm())
+                assertEquals(false, other.getsForm())
+            }
+            forms.posts()
+            say("posts $target")
+            val claimer = newTab()
+            claimer.posts()
+            assertEquals(false, forms.getsForm())
+            assertEquals(true, claimer.getsForm())
+            val closed = newTab()
+            val tab = newTab()
+            say("posts $target")
+            closed.posts()
+            say("posts $target", frame = "inner")
+            tab.posts()
+            say("bye", frame = "inner")
+            assertEquals(false, tab.getsForm())
+        }
+    }
+
+    @Test
+    fun aThirdWindowOrALateMessageLeavesTheNewTabWithoutAForm() {
+        val tab = newTab()
+        val third = PageForms { _, task -> timers += task }
         say("posts $target")
-        download()
-        say("form ${told.last().split(' ')[1]} $urlencoded a=1")
-        assertEquals("https://shop.example/orders", answers.single()!!.page)
+        third.heard("${PageForms.PREFIX}posts $target", "https://shop.example", "third") {}
+        tab.posts()
+        assertEquals(false, tab.getsForm(third))
+        tab.posts()
         say("posts $target")
-        tab.heard("${PageForms.PREFIX}posts $target", "https://ad.example", "popup") { told += it }
-        download()
-        assertNull(answers.last())
-        assertEquals(1, told.size)
-        tab.heard("${PageForms.PREFIX}bye", "https://ad.example", "popup") {}
-        download()
-        assertEquals(2, told.size)
+        assertEquals(false, tab.getsForm())
+    }
+
+    @Test
+    fun aTabThatShowedAPageLeavesTheNextOneItsForm() {
+        var isOpened = true
+        val preview = newTab { isOpened }
+        say("posts $target")
+        preview.posts()
+        isOpened = false
+        say("posts $target")
+        val tab = newTab()
+        tab.posts()
+        preview.posts()
+        assertEquals(false, preview.getsForm())
+        assertEquals(true, tab.getsForm())
     }
 
     @Test
@@ -195,7 +254,7 @@ class PageFormsTest {
             assertEquals("", seen.getString("unreadable"))
             assertEquals("$urlencoded month=1", seen.getString("shadowClicked"))
             assertEquals("$urlencoded month=1", seen.getString("shadowScripted"))
-            assertEquals("", seen.getString("newTabTwice"))
+            assertEquals("$urlencoded month=2", seen.getString("newTabTwice"))
             assertEquals(
                 "ardiaForm:form tok --edge\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x%22.bin\"\r\nContent-Type: image/png\r\n\r\n\u0000\u00ff\r\n--edge--\r\n",
                 seen.getString("withFile"),
@@ -317,7 +376,7 @@ seen.shadowClicked = ask();
 form({ root: new ShadowRoot() }).submit();
 seen.shadowScripted = ask();
 click(form({ target: "_blank" }));
-click(form({ target: "_blank" }));
+click(form({ target: "_blank", entries: [["month", "2"]] }));
 seen.newTabTwice = ask();
 form({}).submit();
 fire({ type: "pagehide" });

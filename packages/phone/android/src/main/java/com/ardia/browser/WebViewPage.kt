@@ -109,7 +109,7 @@ internal class WebViewPage(
     internal var filterReadyTimeoutMs: Long = PageFilter.DEFAULT_READY_TIMEOUT_MS
     internal var webViewFactory: ((android.content.Context) -> WebView)? = null
     private val blobs = PageBlobs({ mainHandler.post(it) })
-    internal val forms = PageForms({ engine.supportsMessageBytes }) { delay, task -> mainHandler.postDelayed(task, delay) }
+    internal val forms: PageForms = PageForms({ engine.supportsMessageBytes }, { opener?.forms }) { delay, task -> mainHandler.postDelayed(task, delay) }
     private var mediaDocument: PageMediaDocument<JavaScriptReplyProxy>? = null
     private fun isCurrentMediaFrame(reply: JavaScriptReplyProxy): Boolean = mediaDocument?.admits(reply) == true
     internal val media = PageMedia(id, isPrivate, mainHandler, engine::mediaHeard, engine::mediaEvent, engine::mediaKeepsPlaying, ::isCurrentMediaFrame) {
@@ -190,7 +190,9 @@ internal class WebViewPage(
     internal var visibleDocument = 0L
         private set
     private var lastCommittedUrl: String? = null
-    private var openerId: String? = popup?.openerId
+
+    @Volatile
+    private var opener: WebViewPage? = popup?.let { engine.roster.page(it.openerId) }
     internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
     private var failedUrl: String? = null
     private var pageTitle = PageTitle(setup.title, setup.url)
@@ -780,8 +782,11 @@ internal class WebViewPage(
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (web === webView) coverNavigation.legacyDownload(url)
             val download = pageDownload(url, userAgent, contentDisposition, mimeType, contentLength)
-            val opener = openerId?.let(engine.roster::page)
-            forms.formFor(url, lastCommittedUrl, opener?.let { it.forms to it.lastCommittedUrl }) { form -> emit(PageEvent.Download(download.copy(form = form))) }
+            val opener = opener
+            val live = if (opener == null) emptyList() else engine.roster.allPages.filter { it.isPrivate == isPrivate }.map { it.forms }
+            forms.formFor(url, lastCommittedUrl, opener?.lastCommittedUrl, live) { form ->
+                (opener?.takeIf { released } ?: this).emit(PageEvent.Download(download.copy(form = form)))
+            }
         }
         web.setFindListener { ordinal, count, isDone ->
             if (findQuery.isNotEmpty()) mutableFind.value = FindResult(findQuery, if (count == 0) -1 else ordinal, count, isDone)
@@ -1211,7 +1216,7 @@ internal class WebViewPage(
         viewMoved()
         val previous = lastCommittedUrl
         lastCommittedUrl = url
-        if (BrowserUrl.withoutFragment(url) != "about:blank") openerId = null
+        if (BrowserUrl.withoutFragment(url) != "about:blank") opener = null
         if (previous == null || BrowserUrl.withoutFragment(previous) != BrowserUrl.withoutFragment(url)) logins.navigated()
         val kind = pendingVisit
         pendingVisit = null
