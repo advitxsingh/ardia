@@ -132,7 +132,9 @@ public final class SyncCoordinator {
     }
     self.pairing = pairing
     health = .connecting
-    _ = await secrets.migrate(deviceId: pairing.deviceId)
+    if LegacySyncPairing.expoSettled(for: pairing, directory: paths.sync) {
+      _ = await secrets.migrate(deviceId: pairing.deviceId)
+    }
     guard canStart(pairing) else { return }
     let secret: Data
     do {
@@ -845,6 +847,7 @@ public final class SyncCoordinator {
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,
         folderIdentity: SyncPairing.identity(of: url), ghosts: ghosts, expoSeen: try? LegacySyncPairing.expoStamp(directory: paths.sync))
       try pairingStore.save(pairing)
+      secrets.pruneMatchingExpo(deviceId: deviceId)
       pairingUnread = false
       for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
       stopping.clear()

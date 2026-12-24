@@ -134,6 +134,8 @@ Storage
   `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
   launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
   it is, and the next launch adds the old device ids unless sync was connected again before that.
+- Expo's sync keys are deleted at launch only once its files were read and dealt with, and on connect only after the new
+  pairing is saved. Until then the phrase stays readable in the Keychain.
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
