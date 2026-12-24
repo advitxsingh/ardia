@@ -1,3 +1,5 @@
+use super::pin_homes::same_address;
+use super::pin_mirror::dropped_copies::{holds_address, was_opened};
 use super::pin_mirror::{is_regular, key_field};
 use super::*;
 use crate::pin_share::holder_of_page;
@@ -10,14 +12,23 @@ fn owns_page(t: &Tab) -> bool {
     t.page.has_page() || t.page.wake.is_some()
 }
 
+fn opened_but_unloaded(t: &Tab) -> bool {
+    let opened_where_created = t.pin_key.is_none() && !t.unseen;
+    !owns_page(t)
+        && holder_of_page(Some(t)).is_none()
+        && holds_address(t)
+        && (was_opened(t) || opened_where_created)
+}
+
 fn rank(home: &WindowId, t: &Tab) -> u8 {
-    let page = if t.page.has_page() { 4 } else { 0 };
+    let page = if t.page.has_page() { 8 } else { 0 };
     let restore = if t.page.wake.is_some() || t.page.kind == PageKind::Adopted {
-        2
+        4
     } else {
         0
     };
-    page + restore + u8::from(&t.window_id == home)
+    let opened = if opened_but_unloaded(t) { 2 } else { 0 };
+    page + restore + opened + u8::from(&t.window_id == home)
 }
 
 fn best<'t>(home: &WindowId, tabs: impl IntoIterator<Item = &'t Arc<Tab>>) -> Option<&'t Arc<Tab>> {
@@ -55,6 +66,22 @@ fn shared_row(s: &BrowserState, t: &Tab, paired: &HashSet<TabId>, pinned: &Pinne
 
 fn family_of(t: &Tab) -> (ProfileId, String) {
     (t.profile_id.clone(), t.pin_key().to_owned())
+}
+
+fn unloaded_at_own_address<'t>(
+    kept: impl Iterator<Item = &'t Arc<Tab>>,
+    copies: &'t [Arc<Tab>],
+) -> Vec<TabId> {
+    let mut kept: Vec<&Arc<Tab>> = kept.collect();
+    let mut apart = Vec::new();
+    for t in copies.iter().filter(|t| opened_but_unloaded(t)) {
+        let is_open = |k: &&Arc<Tab>| family_of(k) == family_of(t) && same_address(&k.url, &t.url);
+        if !kept.iter().any(is_open) {
+            kept.push(t);
+            apart.push(t.id.clone());
+        }
+    }
+    apart
 }
 
 fn unique(ids: impl IntoIterator<Item = TabId>) -> Vec<TabId> {
@@ -363,11 +390,13 @@ impl Tx<'_> {
             let Some(primary) = best(home, family) else {
                 continue;
             };
+            let kept = family.iter().filter(|t| t.id == primary.id || owns_page(t));
+            let unloaded = unloaded_at_own_address(kept, family);
             for t in family {
                 if t.id == primary.id || t.url == primary.url {
                     continue;
                 }
-                if owns_page(t) {
+                if owns_page(t) || unloaded.contains(&t.id) {
                     apart.push(t.id.clone());
                 } else if holder_of_page(Some(t)).is_none() {
                     follow.push((t.id.clone(), Arc::clone(primary)));
@@ -578,12 +607,15 @@ impl Tx<'_> {
             })
             .cloned()
             .collect();
-        let owning: Vec<TabId> = copies
+        let mut leaving: Vec<TabId> = copies
             .iter()
             .filter(|t| owns_page(t))
             .map(|t| t.id.clone())
             .collect();
-        self.with_own_keys(&owning);
+        let open = self.s.tabs.values();
+        let kept = open.filter(|t| paired.contains(&t.id) || owns_page(t));
+        leaving.extend(unloaded_at_own_address(kept, &copies));
+        self.with_own_keys(&leaving);
         let gone: Vec<TabId> = copies
             .iter()
             .filter(|t| {
