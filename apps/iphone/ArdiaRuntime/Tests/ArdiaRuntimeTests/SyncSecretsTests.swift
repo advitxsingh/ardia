@@ -458,6 +458,35 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("A pairing that works again stays when the Expo app later leaves another device without its key")
+  func laterLostExpoDeviceKeepsPairing() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let other = "phoneoldexpo00000000000000"
+    let directory = scratch.paths.sync
+    let expoFile = directory.appending(path: LegacySyncPairing.expoFile)
+    let expo = try writeExpo(scratch)
+    let first = try LegacySyncPairing.migrate(directory: directory, defaultDeviceName: "iPhone") { _ throws(KeychainProblem) in throw .missing }
+    #expect(first == .lost(retiring: [device]))
+    try (expo + Data("\n".utf8)).write(to: expoFile)
+    let second = try LegacySyncPairing.migrate(directory: directory, defaultDeviceName: "iPhone") { _ throws(KeychainProblem) in entropy }
+    let carried = try #require(try SyncPairingStore(directory: directory).load())
+    #expect(second == .migrated(carried))
+    #expect(carried.deviceId == device)
+    let lost = Data(String(decoding: expo, as: UTF8.self).replacingOccurrences(of: device, with: other).utf8)
+    try lost.write(to: expoFile)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.session != nil)
+    #expect(sync.health != .pairingLost)
+    let kept = try SyncPairingStore(directory: directory).load()
+    #expect(kept?.deviceId == device)
+    #expect(kept?.expoSeen == LegacySyncPairing.fingerprint(lost))
+    await runtime.close()
+  }
+
   @Test("An Expo pairing that was already handled isn't carried over again when its marker can't be read")
   func unreadHandledMarker() async throws {
     let scratch = try Scratch()
