@@ -312,7 +312,6 @@ impl AppCoordinator {
                     }
                 }
                 batch.tallies.entry("favorites").or_default().done += essentials;
-                batch.tallies.entry("tabs").or_default().done += essentials;
                 ardia_telemetry::counts::add("imported_essentials", essentials as u64);
             }
             if let Some((dia_spaces, primary)) = profile.dia_spaces.take() {

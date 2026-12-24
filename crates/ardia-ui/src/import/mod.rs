@@ -1397,9 +1397,6 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
             .stage("cards")
             .filter(|stage| stage.state != StageState::Waiting)
             .map_or(0, |stage| stage.done);
-    let tabs = counted("tabs", "tab").or_else(|| counted("pinnedTabs", "pinned tab"));
-    let tabs_include_favorites = tabs.is_some() && progress.stage("spaces").is_some();
-    let favorites = counted("favorites", "favorite").filter(|_| !tabs_include_favorites);
     [
         counted("bookmarks", "bookmark"),
         counted("history", "history item"),
@@ -1416,8 +1413,8 @@ pub fn summary(progress: &ImportProgress) -> Vec<String> {
             )
         }),
         (cards > 0).then(|| plural(cards, "card")),
-        tabs,
-        favorites,
+        counted("tabs", "tab").or_else(|| counted("pinnedTabs", "pinned tab")),
+        counted("favorites", "favorite"),
         counted("linkRules", "Air Traffic Control rule"),
         counted("archive", "archived tab"),
     ]
@@ -2046,36 +2043,46 @@ mod tests {
         assert_eq!(kind_look("autofill").0, "Addresses and cards");
     }
 
+    fn imported(stages: &[(&str, usize)]) -> ImportProgress {
+        let stages = stages
+            .iter()
+            .map(|&(key, done)| ImportStage {
+                state: StageState::Done,
+                done,
+                ..ImportStage::new(key, key)
+            })
+            .collect();
+        ImportProgress::new(1, "Arc", stages)
+    }
+
     #[test]
     fn the_done_step_counts_favorites_and_pinned_tabs_once() {
-        let imported = |stages: &[(&str, usize)]| {
-            let stages = stages
-                .iter()
-                .map(|&(key, done)| ImportStage {
-                    state: StageState::Done,
-                    done,
-                    ..ImportStage::new(key, key)
-                })
-                .collect();
-            ImportProgress::new(1, "Arc", stages)
-        };
         let mut partial = imported(&[("favorites", 3)]);
         partial.stages[0].state = StageState::Failed("Work: refused".into());
         assert_eq!(summary(&partial), ["3 favorites"]);
         assert_eq!(failures(&partial), ["Favorites import failed"]);
         let by_spaces = [
-            ("tabs", 9),
-            ("spaces", 9),
-            ("pinnedTabs", 9),
+            ("tabs", 6),
+            ("spaces", 6),
+            ("pinnedTabs", 6),
             ("favorites", 3),
         ];
-        assert_eq!(summary(&imported(&by_spaces)), ["9 tabs"]);
-        let without_spaces = [("tabs", 6), ("pinnedTabs", 6), ("favorites", 1)];
-        assert_eq!(
-            summary(&imported(&without_spaces)),
-            ["6 tabs", "1 favorite"]
-        );
+        assert_eq!(summary(&imported(&by_spaces)), ["6 tabs", "3 favorites"]);
         assert_eq!(summary(&imported(&[("pinnedTabs", 1)])), ["1 pinned tab"]);
+    }
+
+    #[test]
+    fn the_done_step_names_every_kind_not_already_shown_elsewhere() {
+        const REPEATS_THE_TABS_COUNT: &str = "spaces";
+        const HAS_ITS_OWN_LIST_IN_THE_WINDOW: &str = "extensions";
+        let unnamed: Vec<&str> = KIND_ORDER
+            .into_iter()
+            .filter(|&kind| summary(&imported(&[(kind, 1)])).is_empty())
+            .collect();
+        assert_eq!(
+            unnamed,
+            [REPEATS_THE_TABS_COUNT, HAS_ITS_OWN_LIST_IN_THE_WINDOW]
+        );
     }
 
     fn settings_with_taken_shortcuts() -> ardia_state::settings::Settings {

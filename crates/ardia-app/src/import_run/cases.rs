@@ -835,6 +835,10 @@ fn arc_full_multi_space_import_reuses_single_main_window_and_skips_private_or_sm
     assert_eq!(state.window_order.len(), windows_before);
     assert_eq!(state.profile_order.len(), 6);
     assert_eq!(stage(&app, "history").done, 1);
+    assert_eq!(
+        ardia_ui::import::summary(&app.import_progress().unwrap()),
+        ["1 history item", "18 tabs", "2 favorites"]
+    );
     let imported_tabs: Vec<_> = state
         .tabs
         .values()
