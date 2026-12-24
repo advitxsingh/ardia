@@ -1528,7 +1528,7 @@ new file mode 100644
  
    // Upon window focus lose, reset modifier state.
    self->delegate_->OnKeyboardModifiersChanged(0);
-@@ -311,6 +455,111 @@
+@@ -311,6 +455,113 @@
                              uint32_t state) {
    auto* self = static_cast<WaylandKeyboard*>(data);
    CHECK(self, base::NotFatalUntil::M163);
@@ -1623,7 +1623,9 @@ new file mode 100644
 +  WaylandWindow* focused =
 +      self->connection_->window_manager()->GetCurrentKeyboardFocusedWindow();
 +  if (g_ardia_wayland_hosted_key_claimed &&
-+      (!focused || focused->AsWaylandHostedWindow() || ArdiaHolds(self))) {
++      ((focused ? focused->AsWaylandHostedWindow() != nullptr
++                : ArdiaWaylandDisplay() != nullptr) ||
++       ArdiaHolds(self))) {
 +    ArdiaHeldEvents().push_back(ArdiaHeldEvent{
 +        .kind = ArdiaHeldKind::kKey,
 +        .keyboard = self,
@@ -1640,7 +1642,7 @@ new file mode 100644
    self->ProcessKey(serial, time, key, state, KeyEventKind::kKey);
  }
  
-@@ -325,6 +574,17 @@
+@@ -325,6 +576,17 @@
  #if BUILDFLAG(USE_XKBCOMMON)
    auto* self = static_cast<WaylandKeyboard*>(data);
    CHECK(self, base::NotFatalUntil::M163);

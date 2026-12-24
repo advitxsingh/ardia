@@ -119,6 +119,9 @@ struct WaylandHostedWindow : WaylandWindow {
   static void OnForeignKeyboardFocus(WaylandConnection*, wl_surface*, bool) {}
 };
 
+bool shares_display = true;
+void* ArdiaWaylandDisplay() { return shares_display ? &shares_display : nullptr; }
+
 ardiacore::linux_app::ClaimedKeys claims;
 bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t, uint32_t) =
     [](uint32_t time, uint32_t key) { return claims.Take(time, key); };
@@ -252,6 +255,18 @@ int main() {
     desktop.VirtualKeyboard("next", false);
     desktop.Report("after the keyboard went away before the app took its key");
   }
+  {
+    shares_display = false;
+    Desktop desktop;
+    WaylandWindow own_window;
+    desktop.Engine(1, WL_KEYBOARD_KEY_STATE_PRESSED);
+    desktop.Engine(1, WL_KEYBOARD_KEY_STATE_RELEASED);
+    desktop.connection.keyboard_focus = &own_window;
+    desktop.keyboard.keymap[2] = 'k';
+    desktop.Engine(2, WL_KEYBOARD_KEY_STATE_PRESSED);
+    desktop.Engine(2, WL_KEYBOARD_KEY_STATE_RELEASED);
+    desktop.Report("on an unshared display no key waits for the app");
+  }
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
@@ -264,6 +279,7 @@ int main() {
             'after a shortcut taken from the page:ok',
             'keys taken as the keyboard leaves the page:',
             'after the keyboard went away before the app took its key:next',
+            'on an unshared display no key waits for the app:k',
         ])
 
     def test_the_engine_answers_every_call_the_app_makes_on_wayland(self):
