@@ -6994,8 +6994,14 @@ test("a message in a sheet is announced to screen readers, never only drawn", ()
 });
 
 test("an alert or status takes its role from a11y, which announces it", () => {
-  const silent = rust(ui).filter((path) => !path.endsWith("primitives/a11y.rs"))
-    .filter((path) => /\.role\(\s*(?:\w+::)*(?:Alert|Status)\s*,?\s*\)/.test(production(read(path))));
+  const setsUnannouncedRole = (source) => /\.role\(\s*(?!\)|(?:\w+::)*Role::(?!Alert\b|Status\b)\w+\s*,?\s*\))/.test(source);
+  for (const call of ["Role::Alert", "Status", "\n  gpui::accesskit::Role::Status,\n", "look.role", "role", "self.a11y_role()"]) {
+    assert.ok(setsUnannouncedRole(`x.role(${call})`), call);
+  }
+  for (const call of ["", "Role::Label", "gpui::accesskit::Role::RadioGroup,"]) assert.ok(!setsUnannouncedRole(`x.role(${call})`), call);
+  const textFieldRoles = `${ui}/primitives/text_input.rs`;
+  const silent = rust(ui).filter((path) => !path.endsWith("primitives/a11y.rs") && path !== textFieldRoles)
+    .filter((path) => setsUnannouncedRole(production(read(path))));
   assert.deepEqual(silent, [], "use a11y or a11y_raw");
 });
 
