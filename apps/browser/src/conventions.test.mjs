@@ -1606,6 +1606,14 @@ if (ARGS.includes("--expired")) {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/android/app/src/main/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && existsSync(REPO + path));
     assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
   });
+  test("every load WebTab starts goes through requested(_:), so a Stop pressed before it starts can be held", () => {
+    const unheld = (text) => count(scanFile(text, "swift").code, /(?<!requested\(\s*)\b(?:view|webView)[?!]?\s*\.\s*(?:load\w*|reload\w*|goBack|goForward|go)\s*\(/g);
+    assert.equal(unheld("view.load(request)\nwebView?.reload()\nwebView!.goBack()\nview\n  .go(to: item)\nwebView.loadHTMLString(html, baseURL: nil)"), 5);
+    assert.equal(unheld("requested(view.load(request))\nrequested(webView?.goBack())\ntab.reload()\nwebView.stopLoading()"), 0);
+    const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Host/WebTab*.swift"]).toString().split("\0").filter((path) => path && existsSync(REPO + path));
+    assert.ok(files.length > 3);
+    assert.deepEqual(files.filter((path) => unheld(readFileSync(REPO + path, "utf8"))), [], "wrap the load in requested(_:)");
+  });
   test("Swift tests open their UserDefaults with ScratchDefaults, because a named suite leaves a plist in ~/Library/Preferences", () => {
     const named = (text) => count(scanFile(text, "swift").code, /(?:\bUserDefaults|\.\s*init)\s*\(\s*suiteName\s*:/g);
     assert.equal(named('let a = UserDefaults(suiteName: name)\nlet b = UserDefaults\n  .init(\n    suiteName : "b")\nlet c = names.map(UserDefaults.init(suiteName:))\nlet d: UserDefaults? = .init(suiteName: name)\n'), 4);
