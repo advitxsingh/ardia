@@ -1,0 +1,8 @@
+id: hardcoded-macos-name
+valid:
+  - "fn context() { let os = OS_NAME.to_owned(); }"
+  - "fn reason() { let text = \"needs macOS 26\"; }"
+  - "#[cfg(test)] mod tests { fn names() { let os = \"macOS\"; } }"
+invalid:
+  - "fn context() { let os = \"macOS\".to_owned(); }"
+  - "fn line() -> String { format!(\"Ardia {} · macOS · {arch}\", version()) }"

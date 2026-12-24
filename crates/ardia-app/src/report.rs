@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use ardia_state::platform_copy::{OS_NAME, PLATFORM, Platform, os_name};
 use ardia_state::{Action, BrowserStore, NewTab, WindowId};
 use ardia_ui::report::identity::anonymous_identity;
 use ardia_ui::report::state::{
@@ -417,14 +418,20 @@ fn write_saved_draft(data: &ardia_state::persistence::DataDir, json: Option<Stri
 }
 
 pub fn system_line() -> String {
-    let arch = if cfg!(target_arch = "aarch64") {
-        "Apple silicon"
-    } else {
-        "Intel"
+    system_line_for(PLATFORM, cfg!(target_arch = "aarch64"))
+}
+
+fn system_line_for(platform: Platform, arm: bool) -> String {
+    let chip = match (platform, arm) {
+        (Platform::Mac, true) => "Apple silicon",
+        (Platform::Mac, false) => "Intel",
+        (Platform::Windows | Platform::Linux, true) => "ARM64",
+        (Platform::Windows | Platform::Linux, false) => "x64",
     };
     format!(
-        "Ardia {} · macOS · {arch}",
-        crate::cli::current_app_version()
+        "Ardia {} · {} · {chip}",
+        crate::cli::current_app_version(),
+        os_name(platform)
     )
 }
 
@@ -751,7 +758,7 @@ impl ReportHub {
             app_version: crate::cli::current_app_version(),
             app_build: crate::cli::current_app_version(),
             channel: None,
-            os_version: "macOS".to_owned(),
+            os_version: OS_NAME.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
             page_address: view.page_address.clone(),
             sharing: view.sharing,
@@ -1406,6 +1413,7 @@ mod tests {
     use super::*;
     use crate::net::stub::{StubTransport, json as reply};
     use ardia_engine::BrowserEngine;
+    use ardia_state::platform_copy::mac_only_words_in;
     use ardia_state::windows::WindowKind;
     use ardia_ui::report::state::ReportSource;
     use std::cell::RefCell;
@@ -2384,6 +2392,29 @@ mod tests {
             "the draft still comes back, as in the old app, without its missing recording"
         );
         assert!(later.view().recording.recorded().is_none());
+    }
+
+    #[test]
+    fn reports_name_the_system_they_come_from() {
+        let version = crate::cli::current_app_version();
+        for (platform, arm, system) in [
+            (Platform::Mac, true, "macOS · Apple silicon"),
+            (Platform::Mac, false, "macOS · Intel"),
+            (Platform::Windows, true, "Windows · ARM64"),
+            (Platform::Windows, false, "Windows · x64"),
+            (Platform::Linux, true, "Linux · ARM64"),
+            (Platform::Linux, false, "Linux · x64"),
+        ] {
+            let line = system_line_for(platform, arm);
+            assert_eq!(line, format!("Ardia {version} · {system}"));
+            if !platform.is_mac() {
+                assert!(mac_only_words_in(&line).is_empty(), "{line}");
+            }
+        }
+        let hub = ReportHub::new(None, None, None, None);
+        let context = hub.context(&hub.view(), "id", Vec::new());
+        assert_eq!(context.os_version, OS_NAME);
+        assert_eq!(context.arch, std::env::consts::ARCH);
     }
 
     #[test]

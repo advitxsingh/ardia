@@ -1,0 +1,18 @@
+id: hardcoded-macos-name
+language: rust
+severity: error
+message: "a hard-coded macOS label in shared code tells Windows and Linux people, and whoever reads their reports, that they are on a Mac (#15812)"
+note: "Use ardia_state::platform_copy::OS_NAME, or os_name(platform)."
+files:
+  - crates/ardia-app/src/**/*.rs
+ignores:
+  - crates/**/macos/**
+  - crates/**/macos.rs
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+rule:
+  kind: string_literal
+  regex: '^"([^"]* · )?macOS( · [^"]*)?"$'
+  not:
+    matches: in-test-code
