@@ -231,11 +231,14 @@ impl<T> EarlyStop<T> {
     }
 
     pub fn hold(&mut self, start_pending: bool) -> bool {
-        if !start_pending {
-            self.load = None;
-        }
+        self.load.take_if(|_| !start_pending);
         self.held = self.load.is_some();
         self.held
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn holding(&self) -> bool {
+        self.held && self.load.is_some()
     }
 
     pub fn refuse(&mut self, ours: impl Fn(&T) -> bool) -> bool {

@@ -1116,6 +1116,34 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         crate::common::wait_until(Duration::from_secs(20), slow_turn, asked)
     }
 
+    fn stops_between_question_and_start_end_the_load(
+        tab: &TabId,
+        load: impl Fn(),
+        asked: impl Fn() -> bool,
+        ended: impl Fn() -> bool,
+    ) -> bool {
+        let mut kept = 0;
+        for _ in 0..12 {
+            load();
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(&asked);
+            page::stop(tab);
+            let waits = page::stop_waits_for_start_for_test(tab);
+            if !sent || !ended() {
+                eprintln!(
+                    "request sent={sent}, Stop kept={waits}, after it: {}",
+                    load_state(tab)
+                );
+                return false;
+            }
+            kept += usize::from(waits);
+            if kept == 3 {
+                return true;
+            }
+        }
+        eprintln!("the start came before the Stop in all but {kept} of 12 rounds");
+        false
+    }
+
     fn a_refused_load_leaves_no_older_load_running(
         run: &mut Run,
         base: &str,
@@ -1171,19 +1199,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             }),
         );
 
-        let ended_in_time = (0..3).all(|_| {
-            if let Ok(mut requests) = server.requests.lock() {
-                requests.remove("/to-other-site");
-            }
-            page::load(tab, &format!("{base}/to-other-site"));
-            let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
-                requested(server, "/to-other-site")
-            });
-            page::stop(tab);
-            let ended = stays_on_start("a redirect stopped before its start");
-            forget_request();
-            sent && ended
-        });
+        let ended_in_time = stops_between_question_and_start_end_the_load(
+            tab,
+            || {
+                forget_request();
+                if let Ok(mut requests) = server.requests.lock() {
+                    requests.remove("/to-other-site");
+                }
+                page::load(tab, &format!("{base}/to-other-site"));
+            },
+            || requested(server, "/to-other-site"),
+            || stays_on_start("a redirect stopped before its start"),
+        );
+        forget_request();
         run.check(
             "a Stop kept until a redirected load starts ends it",
             ended_in_time,
@@ -1274,19 +1302,17 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
         page::load(tab, &start);
         wait(10, || settled_on(&start));
-        let ended_in_time = (0..3).all(|_| {
-            page::load(tab, &pending);
-            let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
-                server.pending.lock().is_ok_and(|request| request.is_some())
-            });
-            page::stop(tab);
-            let ended = wait(5, || settled_on(&start));
-            if !sent || !ended {
-                eprintln!("request sent={sent}, after the Stop: {}", load_state(tab));
-            }
-            drop(server.pending.lock().expect("pending request").take());
-            sent && ended
-        });
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        let ended_in_time = stops_between_question_and_start_end_the_load(
+            tab,
+            || {
+                forget_request();
+                page::load(tab, &pending);
+            },
+            || server.pending.lock().is_ok_and(|request| request.is_some()),
+            || wait(5, || settled_on(&start)),
+        );
+        forget_request();
         run.check(
             "a Stop after WebKit asked, before the start reaches Ardia, ends the load",
             ended_in_time,
@@ -1668,36 +1694,52 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         server: &Server,
     ) {
         let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
-        let tab = TabId::new("native-restored-progress");
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-        let restored = open_restored_and_held(&tab, base, server, &seen);
-        let web = page::web_of(&tab);
-        let mut shown = Vec::new();
-        let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
-            shown.extend(
-                web.as_ref()
-                    .map(|web| unsafe { (web.isLoading(), web.estimatedProgress()) }),
-            );
-            asked()
-        });
-        page::stop(&tab);
-        let stopped = wait(5, || !services::page_loading(&tab));
-        pump(Duration::from_millis(300));
-        let ended =
-            stopped && !services::page_loading(&tab) && page::document_count(&tab) == 0;
-        let as_unstarted = !shown.is_empty() && shown.iter().all(|shown| *shown == (true, 0.1));
-        if !as_unstarted || !ended {
-            eprintln!("a restored load: shown {shown:?}, then {}", load_state(&tab));
+        let mut as_unstarted = false;
+        let mut kept_and_ended = false;
+        for round in 0..5 {
+            let tab = TabId::new(format!("native-restored-progress-{round}"));
+            let restored = open_restored_and_held(&tab, base, server, &seen);
+            let web = page::web_of(&tab);
+            let mut shown = Vec::new();
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                shown.extend(
+                    web.as_ref()
+                        .map(|web| unsafe { (web.isLoading(), web.estimatedProgress()) }),
+                );
+                asked()
+            });
+            page::stop(&tab);
+            let kept = page::stop_waits_for_start_for_test(&tab);
+            let stopped = wait(5, || !services::page_loading(&tab));
+            pump(Duration::from_millis(300));
+            let ended = restored
+                && sent
+                && stopped
+                && !services::page_loading(&tab)
+                && page::document_count(&tab) == 0;
+            as_unstarted =
+                restored && !shown.is_empty() && shown.iter().all(|shown| *shown == (true, 0.1));
+            kept_and_ended = kept && ended;
+            if !as_unstarted || !kept_and_ended {
+                eprintln!(
+                    "a restored load: shown {shown:?}, Stop kept={kept}, then {}",
+                    load_state(&tab)
+                );
+            }
+            page::close(&tab);
+            if kept || !ended {
+                break;
+            }
         }
         run.check(
             "a restored load shows the progress of an unstarted load until it starts",
-            restored && sent && as_unstarted,
+            as_unstarted,
         );
         run.check(
             "a Stop after a restored tab's site was asked, before its start reaches Ardia, ends the load",
-            restored && sent && ended,
+            kept_and_ended,
         );
-        page::close(&tab);
 
         let tab = TabId::new("native-restored-newer");
         let restored = open_restored_and_held(&tab, base, server, &seen);
@@ -1728,7 +1770,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         };
         let launched =
             crate::common::wait_until(Duration::from_secs(10), one_run_loop_turn, || process() > 0);
-        let unstarted = services::page_loading(&tab);
+        let unstarted = page::stop_waits_for_start_for_test(&tab);
         let killed = launched
             && std::process::Command::new("/bin/kill")
                 .args(["-9", &process().to_string()])

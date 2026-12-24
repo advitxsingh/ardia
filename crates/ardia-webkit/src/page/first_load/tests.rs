@@ -1293,7 +1293,9 @@ fn a_stop_before_the_start_is_passed_on_once_when_that_load_starts() {
     let mut loads = Loads::with(&[1]);
     assert!(loads.early.hold(true));
     assert!(loads.early.hold(true));
+    assert!(loads.early.holding());
     assert!(loads.start(1));
+    assert!(!loads.early.holding());
     assert!(!loads.start(PAGE));
 }
 
