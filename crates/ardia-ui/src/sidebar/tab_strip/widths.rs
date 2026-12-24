@@ -25,6 +25,16 @@ impl StripWidths {
         }
     }
 
+    pub(super) fn missing_in(
+        &mut self,
+        font: FontId,
+        texts: &[(String, f32)],
+    ) -> Vec<(String, f32)> {
+        self.measure_in(font);
+        let missing = |(text, size): &&(String, f32)| self.width(text, size.to_bits()).is_none();
+        texts.iter().filter(missing).cloned().collect()
+    }
+
     pub(super) fn width(&self, text: &str, size_bits: u32) -> Option<f32> {
         self.widths
             .get(&size_bits)

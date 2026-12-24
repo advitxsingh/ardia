@@ -99,12 +99,8 @@ fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
             let mut font = window.text_style().font();
             font.weight = FontWeight::SEMIBOLD;
             let font_id = window.text_system().resolve_font(&font);
-            MEASURED.with(|m| m.borrow_mut().measure_in(font_id));
-            let mut missing = texts
-                .iter()
-                .filter(|(t, s)| measured(t, *s).is_none())
-                .peekable();
-            if missing.peek().is_none() {
+            let missing = MEASURED.with(|m| m.borrow_mut().missing_in(font_id, &texts));
+            if missing.is_empty() {
                 return;
             }
             for (text, size) in missing {
@@ -118,10 +114,10 @@ fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
                 };
                 let width = window
                     .text_system()
-                    .shape_line(SharedString::from(text.clone()), px(*size), &[run], None)
+                    .shape_line(SharedString::from(text.clone()), px(size), &[run], None)
                     .width;
                 let width = (crate::scale::points(width) * 2.0).ceil() / 2.0;
-                note_measured(text.clone(), *size, width);
+                note_measured(text, size, width);
             }
             window.request_animation_frame();
         },
