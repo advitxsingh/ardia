@@ -13,7 +13,7 @@ impl BrowserStore {
         if self.persister.is_none() {
             return true;
         }
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now().checked_add(timeout);
         let mut queue = self.shared.queue.lock();
         if queue.held || queue.abandoned {
             return false;
@@ -31,6 +31,10 @@ impl BrowserStore {
         let ticket = queue.flush_requested;
         self.shared.wake.notify_one();
         while queue.flush_done < ticket && !queue.abandoned && !queue.stopped {
+            let Some(deadline) = deadline else {
+                self.shared.saved.wait(&mut queue);
+                continue;
+            };
             if self
                 .shared
                 .saved

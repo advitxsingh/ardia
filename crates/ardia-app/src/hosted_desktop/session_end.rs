@@ -381,7 +381,7 @@ mod tests {
         if scenario != "before the first window" {
             app.start();
             app.pump();
-            assert!(app.store().flush(GIVE_UP));
+            assert!(app.store().flush(Duration::MAX));
         }
         let held = [
             "stuck",

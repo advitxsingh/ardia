@@ -1,0 +1,36 @@
+id: store-flush-deadline-in-test
+language: Rust
+severity: error
+message: "Wait for the store's save with Duration::MAX, not a deadline a stalled machine can miss."
+note: "flush and flush_before_quit answer false at once when a save fails, so a finite wait in a test that expects success only adds a way to fail while the machine is stalled (#15806). Duration::MAX waits until the store says its writes are done, and the test runner's own time limit ends one that never does."
+files:
+  - crates/**/*.rs
+ignores:
+  - crates/ardia-fs/src/durable/**
+rule:
+  kind: token_tree
+  all:
+    - follows:
+        regex: ^(flush|flush_before_quit)$
+        follows:
+          regex: ^\.$
+    - not:
+        regex: ^\(\s*(((::)?(std|core)::)?(time::)?Duration::MAX\s*,?\s*)?\)$
+    - not:
+        has:
+          regex: ^,$
+          not:
+            precedes:
+              regex: ^\)$
+    - not:
+        follows:
+          regex: ^!$
+          stopBy:
+            regex: ^(&&|\|\||[,;]|=>)$
+    - inside:
+        stopBy: end
+        kind: token_tree
+        follows:
+          regex: ^!$
+          follows:
+            regex: ^([\w:]+::)?(prop_)?assert$

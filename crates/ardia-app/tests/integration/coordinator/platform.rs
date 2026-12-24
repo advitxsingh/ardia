@@ -45,7 +45,7 @@ fn an_app_icon_picked_just_before_quitting_holds_the_drain_until_it_is_on_disk()
     };
     let app = AppCoordinator::new(store.clone(), engine, config);
     app.start();
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let (reached, resume) = ardia_state::persistence::pause_next_rename_in(dir.path());
     app.set_app_icon("plum".into());
     reached

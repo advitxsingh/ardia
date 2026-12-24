@@ -217,7 +217,7 @@ fn store_at(dir: &std::path::Path, scale: &Scale) -> BrowserStore {
         Arc::new(bookmarks(&engine, scale.bookmarks)),
     );
     store.dispatch(tick(0)).unwrap();
-    assert!(store.flush(Duration::from_secs(30)));
+    assert!(store.flush(Duration::MAX));
     store
 }
 
@@ -327,7 +327,7 @@ fn progress_writes(rows: usize, ticks: usize) -> (u64, u64, u64) {
     let mut state = (*store.snapshot()).clone();
     with_downloads(&mut state, rows);
     store.replace(state);
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     let seen = Arc::new(AtomicU64::new(0));
     let heard = Arc::clone(&seen);
     let _listener = store.subscribe(Interest::Topics(Topics::DOWNLOADS), move |_| {
@@ -336,10 +336,10 @@ fn progress_writes(rows: usize, ticks: usize) -> (u64, u64, u64) {
     let base = store.download_history_writes();
     for i in 0..ticks {
         store.dispatch(tick(i)).unwrap();
-        assert!(store.flush(Duration::from_secs(10)));
+        assert!(store.flush(Duration::MAX));
     }
     store.dispatch(finish()).unwrap();
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     let done = store.download_history_writes();
     (
         done.writes - base.writes,
@@ -375,7 +375,7 @@ fn bench_download_progress_wall_clock() {
         std::thread::sleep(Duration::from_millis(100));
     }
     store.dispatch(finish()).unwrap();
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     let done = store.download_history_writes();
     println!(
         "BENCH wall_clock_writes_5s value={} bytes={} ticks={i}",
@@ -389,7 +389,7 @@ fn fresh_store(dir: &std::path::Path, rows: usize) -> BrowserStore {
     let mut state = (*store.snapshot()).clone();
     with_downloads(&mut state, rows);
     store.replace(state);
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     store
 }
 
@@ -418,10 +418,10 @@ fn a_download_progress_tick_does_not_rewrite_download_history() {
     });
     for i in 0..300 {
         store.dispatch(tick(i)).unwrap();
-        assert!(store.flush(Duration::from_secs(10)));
+        assert!(store.flush(Duration::MAX));
     }
     store.dispatch(finish()).unwrap();
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     drop(listener);
     let done = store.download_history_writes();
     assert_eq!(
@@ -454,11 +454,11 @@ fn a_shutdown_saves_the_latest_download_progress() {
         let dir = tempfile::tempdir().unwrap();
         let store = fresh_store(dir.path(), 20);
         store.dispatch(tick(0)).unwrap();
-        assert!(store.flush(Duration::from_secs(10)));
+        assert!(store.flush(Duration::MAX));
         let started = store.download_history_writes();
         for i in 1..=25 {
             store.dispatch(tick(i)).unwrap();
-            assert!(store.flush(Duration::from_secs(10)));
+            assert!(store.flush(Duration::MAX));
         }
         assert_eq!(store.download_history_writes(), started);
         if close {
@@ -478,16 +478,16 @@ fn a_quit_flush_saves_the_latest_download_progress_before_the_store_closes() {
     let dir = tempfile::tempdir().unwrap();
     let store = fresh_store(dir.path(), 20);
     store.dispatch(tick(0)).unwrap();
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     let started = store.download_history_writes();
     for i in 1..=25 {
         store.dispatch(tick(i)).unwrap();
     }
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     assert_eq!(store.download_history_writes(), started);
-    assert!(store.flush_before_quit(Duration::from_secs(10)));
+    assert!(store.flush_before_quit(Duration::MAX));
     assert_eq!(store.download_history_writes().writes, started.writes + 1);
-    assert!(store.flush_before_quit(Duration::from_secs(10)));
+    assert!(store.flush_before_quit(Duration::MAX));
     assert_eq!(store.download_history_writes().writes, started.writes + 1);
     let on_disk = std::fs::read_to_string(dir.path().join("downloads.json")).unwrap();
     assert!(
@@ -505,7 +505,7 @@ fn a_shutdown_without_unsaved_progress_leaves_download_history_alone() {
     let store = fresh_store(dir.path(), 20);
     store.dispatch(tick(0)).unwrap();
     store.dispatch(finish()).unwrap();
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     let saved = store.download_history_writes();
     let settled = store.save_and_close_by(Instant::now() + Duration::from_secs(10));
     assert!(settled.finished && settled.succeeded);
@@ -517,7 +517,7 @@ fn a_close_while_saves_are_held_reports_held_back_progress_as_unsaved() {
     let dir = tempfile::tempdir().unwrap();
     let store = fresh_store(dir.path(), 20);
     store.dispatch(tick(0)).unwrap();
-    assert!(store.flush(Duration::from_secs(10)));
+    assert!(store.flush(Duration::MAX));
     let started = store.download_history_writes();
     store.hold_saves();
     store.dispatch(tick(1)).unwrap();
@@ -1045,7 +1045,7 @@ mod differential {
                 if let Some(action) = action {
                     let _ = store.dispatch(action);
                 }
-                prop_assert!(store.flush(Duration::from_secs(10)));
+                prop_assert!(store.flush(Duration::MAX));
                 let list = Arc::clone(&store.snapshot().downloads);
                 prop_assert_eq!(
                     shown_rows(&list, disk_rows(dir.path()), true),

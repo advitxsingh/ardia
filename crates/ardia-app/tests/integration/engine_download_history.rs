@@ -163,7 +163,7 @@ fn removed_and_cleared_downloads_leave_the_engine_too_so_the_next_launch_matches
             |_| history.lock().is_empty(),
             "the engine kept downloads the list let go of",
         );
-        assert!(h.app.store().flush(Duration::from_secs(5)));
+        assert!(h.app.store().flush(Duration::MAX));
     }
     history.lock().push(row(9));
     let h = launch(dir.path(), &history);
@@ -321,7 +321,7 @@ fn a_removal_the_engine_refuses_stays_removed_across_a_restart_and_is_sent_again
             h.pump();
         }
         assert_eq!(history.lock().len(), 2, "the engine refused the removal");
-        assert!(h.app.store().flush(Duration::from_secs(5)));
+        assert!(h.app.store().flush(Duration::MAX));
     }
     let h = launch_loading(dir.path(), &history, &loaded);
     refuse_removals(&h);

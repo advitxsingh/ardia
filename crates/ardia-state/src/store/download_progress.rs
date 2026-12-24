@@ -64,15 +64,15 @@ mod tests {
         let (store, _) =
             BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
         store.dispatch(upsert("live", 1.0)).unwrap();
-        assert!(store.flush(Duration::from_secs(10)));
+        assert!(store.flush(Duration::MAX));
         store.hold_saves();
         store.dispatch(upsert("other", 1.0)).unwrap();
         store.dispatch(upsert("live", 2.0)).unwrap();
         store.release_saves();
-        assert!(store.flush(Duration::from_secs(10)));
+        assert!(store.flush(Duration::MAX));
         assert_eq!(saved_received(dir.path(), "live"), 2.0);
         let written = store.download_history_writes();
-        assert!(store.flush_before_quit(Duration::from_secs(10)));
+        assert!(store.flush_before_quit(Duration::MAX));
         assert_eq!(store.download_history_writes(), written);
     }
 
@@ -83,7 +83,7 @@ mod tests {
             BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
         let store = Arc::new(store);
         store.dispatch(upsert("live", 1.0)).unwrap();
-        assert!(store.flush(Duration::from_secs(10)));
+        assert!(store.flush(Duration::MAX));
         let gate: Gate = Arc::default();
         let armed = Arc::clone(&gate);
         store.on_commit(move |_| {
@@ -108,7 +108,7 @@ mod tests {
         tick.join().unwrap().unwrap();
         assert!(saved, "the save waited for the commit to end");
         assert_eq!(during, 1.0);
-        assert!(store.flush_before_quit(Duration::from_secs(10)));
+        assert!(store.flush_before_quit(Duration::MAX));
         assert_eq!(saved_received(dir.path(), "live"), 2.0);
     }
 }

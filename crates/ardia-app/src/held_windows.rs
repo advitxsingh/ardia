@@ -247,7 +247,7 @@ mod tests {
                 .dispatch(Action::UpdateSettings { patch, from_sync })
                 .unwrap();
             seed(&store);
-            assert!(store.flush(Duration::from_secs(5)));
+            assert!(store.flush(Duration::MAX));
             drop(store);
             let saved = session(&data);
             let (store, _) = BrowserStore::open(data.clone(), Default::default()).unwrap();
@@ -364,7 +364,7 @@ mod tests {
             false,
             0
         ));
-        assert!(launch.app.store().flush(Duration::from_secs(5)));
+        assert!(launch.app.store().flush(Duration::MAX));
         let mut changed = Vec::new();
         differences("", &launch.saved, &session(&launch.data), &mut changed);
         let set_by_every_load = |line: &String| line.contains("/lastActiveAt: ");
@@ -699,7 +699,7 @@ mod tests {
                 launch
                     .app
                     .dispatch_quietly(Action::SetLastTabKeepsWindow { keeps: true });
-                assert!(launch.app.store().flush(Duration::from_secs(5)));
+                assert!(launch.app.store().flush(Duration::MAX));
             }
             let crashed = tempfile::tempdir().unwrap();
             let left = launch.data.root().join(SESSION);

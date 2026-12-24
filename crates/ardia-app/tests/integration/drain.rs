@@ -66,7 +66,7 @@ fn a_session_that_may_end_saves_at_once_and_keeps_saving_when_it_goes_on() {
     }
     let later = "https://saved-as-usual.example/";
     open(later);
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     assert!(saved().contains(later));
     assert!(ardia_app::boot::drain_profile_writers(&app));
 }
@@ -190,7 +190,7 @@ fn link_sender_held_open_at_quit(
         ..CoordinatorConfig::default()
     };
     let app = AppCoordinator::new(store.clone(), engine, config);
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let (reached, resume) = ardia_state::persistence::pause_next_rename_in(dir.path());
     ardia_app::link_sources::note(
         dir.path(),

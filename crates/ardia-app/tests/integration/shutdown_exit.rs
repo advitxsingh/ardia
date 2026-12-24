@@ -213,7 +213,7 @@ fn healthy_quit(dir: &Path, budget: DrainBudget) -> ! {
 
 fn failing_session_save(dir: &Path, budget: DrainBudget) -> ! {
     let (store, app) = open(dir, false);
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let session = dir.join("session.json");
     let _ = std::fs::remove_file(&session);
     std::fs::create_dir_all(session.join("in-the-way")).unwrap();

@@ -491,7 +491,7 @@ mod tests {
         let crate::instance::Claim::Ours(instance) = crate::instance::claim(&dir).unwrap() else {
             panic!("the scratch folder was already locked");
         };
-        assert!(store.flush(std::time::Duration::from_secs(10)));
+        assert!(store.flush(std::time::Duration::MAX));
         std::fs::copy(dir.join("session.json"), dir.join(BEFORE_THE_QUIT)).unwrap();
         let stuck = quit
             .contains("stuck")

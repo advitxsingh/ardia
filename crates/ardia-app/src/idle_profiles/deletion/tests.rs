@@ -100,7 +100,7 @@ impl Computer {
                 })
                 .unwrap();
         }
-        assert!(store.flush(WAIT));
+        assert!(store.flush(Duration::MAX));
         for folder in ["Default", "Profile work"] {
             std::fs::create_dir_all(computer.path("Chromium").join(folder)).unwrap();
         }
@@ -155,7 +155,7 @@ impl Computer {
         let mut state = (*store.snapshot()).clone();
         change(&mut state);
         store.replace(state);
-        assert!(store.flush(WAIT));
+        assert!(store.flush(Duration::MAX));
     }
 
     fn launch(&self, life: &Life) -> Run {
@@ -402,7 +402,7 @@ fn shared_data_we_said_stays_is_kept_after_its_last_user_moves_away() {
             for action in [Action::DeleteProfile { profile: side() }, move_work_away()] {
                 store.dispatch(action).unwrap();
             }
-            assert!(store.flush(WAIT));
+            assert!(store.flush(Duration::MAX));
         }
         let life = Life::of(FOREVER);
         let run = computer.launch(&life);
@@ -472,7 +472,7 @@ fn with_two_spellings(disk: Disk) -> (Computer, bool) {
             })
             .unwrap();
     }
-    assert!(store.flush(WAIT));
+    assert!(store.flush(Duration::MAX));
     let one_folder = disk.hold_two_spellings(&computer);
     (computer, one_folder)
 }
@@ -589,7 +589,7 @@ fn a_noted_folder_with_an_at_sign_is_asked_for_by_its_whole_name() {
                 profile: mail.clone(),
             })
             .unwrap();
-        assert!(store.flush(WAIT));
+        assert!(store.flush(Duration::MAX));
         drop(store);
 
         let engine = Arc::new(MockBrowserEngine::started());
@@ -623,7 +623,7 @@ fn a_note_kept_for_a_newer_builds_part_asks_nothing_and_says_nothing_at_the_next
     store
         .dispatch(Action::DeleteProfile { profile: side() })
         .unwrap();
-    assert!(store.flush(WAIT));
+    assert!(store.flush(Duration::MAX));
     drop(store);
     computer.edit(|state| {
         let note = &mut Arc::make_mut(&mut state.persisted).data_to_delete[0];
@@ -632,7 +632,7 @@ fn a_note_kept_for_a_newer_builds_part_asks_nothing_and_says_nothing_at_the_next
     let store = computer.open();
     let note = store.snapshot().persisted.data_to_delete[0].clone();
     store.profile_data_deleted(&note).unwrap();
-    assert!(store.flush(WAIT));
+    assert!(store.flush(Duration::MAX));
     drop(store);
     let kept = computer.saved().persisted.data_to_delete.clone();
     assert!(kept.len() == 1 && kept[0].chromium_done);

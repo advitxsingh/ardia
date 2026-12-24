@@ -116,7 +116,7 @@ mod tests {
         let (store, _) =
             BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
         change(&store);
-        assert!(store.flush(WAIT));
+        assert!(store.flush(Duration::MAX));
         let session = dir.path().join(crate::persistence::session::SESSION);
         std::fs::remove_file(&session).unwrap();
         std::fs::create_dir_all(session.join("in the way")).unwrap();

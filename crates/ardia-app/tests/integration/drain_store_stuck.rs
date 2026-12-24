@@ -22,7 +22,7 @@ fn a_save_stuck_past_the_deadline_fails_the_drain_on_time_and_never_lands() {
         .unwrap()
         .window
         .unwrap();
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let session = dir.path().join("session.json");
     let saved = std::fs::read(&session).unwrap();
     let (reached, resume) = ardia_state::persistence::pause_next_rename_in(dir.path());

@@ -55,7 +55,7 @@ fn system_quit_behind_a_stuck_save(attempt: Option<&str>) -> StuckSave {
     let app = AppCoordinator::new(store.clone(), mock.clone(), CoordinatorConfig::default());
     app.start();
     app.pump();
-    assert!(store.flush(GIVE_UP));
+    assert!(store.flush(Duration::MAX));
     let (reached, resume) = ardia_state::persistence::pause_next_admitted_rename_in(dir.path());
     open_window(&app);
     store.flush_soon();
@@ -294,7 +294,7 @@ fn a_session_that_may_end_saves_even_if_windows_asks_while_the_main_thread_holds
     let app = AppCoordinator::new(store.clone(), engine, CoordinatorConfig::default());
     app.start();
     app.pump();
-    assert!(store.flush(GIVE_UP));
+    assert!(store.flush(Duration::MAX));
     open_window(&app);
     let windows = store.snapshot().windows.len();
     {
@@ -309,7 +309,7 @@ fn a_session_that_may_end_saves_even_if_windows_asks_while_the_main_thread_holds
     assert_eq!(reopened.snapshot().windows.len(), windows);
     open_window(&app);
     assert_eq!(store.snapshot().windows.len(), windows + 1);
-    assert!(store.flush(GIVE_UP));
+    assert!(store.flush(Duration::MAX));
 }
 
 fn copy_of_the_session(from: &std::path::Path) -> tempfile::TempDir {
@@ -362,7 +362,7 @@ fn a_sign_out_takes_the_start_off_the_launch_guards_count_until_it_is_cancelled(
     );
     app.start();
     app.pump();
-    assert!(store.flush(GIVE_UP));
+    assert!(store.flush(Duration::MAX));
     std::fs::write(&starts, "2\n").unwrap();
     app.save_before_the_session_ends();
     wait_until("the start still counts", || !starts.exists());

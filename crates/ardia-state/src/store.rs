@@ -1121,7 +1121,7 @@ mod fence_tests {
             .unwrap()
             .window
             .unwrap();
-        assert!(store.flush(Duration::from_secs(5)));
+        assert!(store.flush(Duration::MAX));
         let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
         let (reached_rx, resume_tx) = crate::persistence::pause_next_rename_in(dir.path());
         store

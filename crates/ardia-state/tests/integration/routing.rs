@@ -207,7 +207,7 @@ fn air_traffic_rules_are_saved_to_their_own_document() {
             config: rules(&work, "g-x"),
         })
         .unwrap();
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let saved: serde_json::Value = serde_json::from_slice(
         &std::fs::read(dir.path().join(ardia_state::air_traffic::DOCUMENT)).unwrap(),
     )

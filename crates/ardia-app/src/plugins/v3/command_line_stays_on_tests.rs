@@ -235,7 +235,7 @@ impl Machine {
     }
 
     fn crash(&mut self) {
-        assert!(self.run().app.store().flush(Duration::from_secs(10)));
+        assert!(self.run().app.store().flush(Duration::MAX));
         let as_killed = self.bench.scratch.root.join("as-killed");
         copy_folder(&self.bench.data, &as_killed);
         self.quit();

@@ -281,7 +281,7 @@ fn a_store_saves_after_a_pause_and_reopens_to_the_same_session() {
         !dir.path().join(SESSION).exists(),
         "nothing is written before the pause"
     );
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     assert!(!store.has_unsaved_changes());
     assert_eq!(store.saves(), 1, "both changes share one write");
     assert_eq!(store.last_save_error(), None);
@@ -306,7 +306,7 @@ fn an_abandoned_store_writes_nothing_more_even_when_dropped() {
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
     let window = open_window(&store);
     new_tab(&store, &window, "kept.com");
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
     new_tab(&store, &window, "not-saved.com");
     assert!(store.has_unsaved_changes());
@@ -339,7 +339,7 @@ fn a_held_store_writes_nothing_until_released_and_nothing_at_all_if_dropped_held
     let window = open_window(&store);
     new_tab(&store, &window, "released.com");
     store.release_saves();
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     assert!(
         std::fs::read_to_string(dir.path().join(SESSION))
             .unwrap()
@@ -353,7 +353,7 @@ fn quitting_writes_what_is_still_pending() {
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
     let window = open_window(&store);
     let tab = new_tab(&store, &window, "cosmetic.com");
-    store.flush(Duration::from_secs(5));
+    store.flush(Duration::MAX);
     store
         .dispatch(Action::UpdatePage {
             tab,
@@ -378,7 +378,7 @@ fn live_only_changes_never_touch_the_disk() {
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
     let window = open_window(&store);
     let tab = new_tab(&store, &window, "a.com");
-    store.flush(Duration::from_secs(5));
+    store.flush(Duration::MAX);
     let saves = store.saves();
     for i in 0..20 {
         store
@@ -399,7 +399,7 @@ fn live_only_changes_never_touch_the_disk() {
         })
         .unwrap();
     assert!(!store.has_unsaved_changes());
-    assert!(store.flush(Duration::from_secs(1)));
+    assert!(store.flush(Duration::MAX));
     assert_eq!(store.saves(), saves);
 }
 
@@ -409,7 +409,7 @@ fn a_save_that_leaves_session_json_byte_for_byte_the_same_skips_the_write() {
     let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
     let window = open_window(&store);
     new_tab(&store, &window, "a.com");
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     let (saves, writes) = (store.saves(), store.session_writes());
     let saved = std::fs::read(dir.path().join(SESSION)).unwrap();
     std::fs::write(dir.path().join(SESSION), b"left alone").unwrap();
@@ -429,7 +429,7 @@ fn a_save_that_leaves_session_json_byte_for_byte_the_same_skips_the_write() {
             window: window.clone(),
         })
         .unwrap();
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     assert!(
         store.saves() > saves,
         "the private window still asked for a save"
@@ -444,7 +444,7 @@ fn a_save_that_leaves_session_json_byte_for_byte_the_same_skips_the_write() {
         b"left alone"
     );
     new_tab(&store, &window, "b.com");
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     assert_eq!(store.session_writes(), writes + 1);
     let written = std::fs::read_to_string(dir.path().join(SESSION)).unwrap();
     assert!(written.contains("b.com") && written.len() > saved.len());
@@ -490,7 +490,7 @@ fn replacing_the_state_tells_everyone_and_saves() {
     .unwrap();
     store.replace(next);
     assert_eq!(heard.load(Ordering::SeqCst), 1);
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
     assert!(
         std::fs::read_to_string(dir.path().join(SESSION))
             .unwrap()
@@ -548,7 +548,7 @@ fn a_change_is_waiting_to_be_saved_before_anyone_hears_of_it() {
     new_tab(&store, &window, "a.com");
     assert!(!unsaved_when_heard.lock().is_empty());
     assert!(unsaved_when_heard.lock().iter().all(|unsaved| *unsaved));
-    assert!(store.flush(Duration::from_secs(5)));
+    assert!(store.flush(Duration::MAX));
 }
 
 #[test]

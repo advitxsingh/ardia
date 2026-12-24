@@ -606,13 +606,13 @@ mod tests {
                 download: download("a", 1),
             })
             .unwrap();
-        assert!(store.flush(Duration::from_secs(5)));
+        assert!(store.flush(Duration::MAX));
         store
             .dispatch(Action::UpsertDownload {
                 download: download("b", 2),
             })
             .unwrap();
-        assert!(store.flush(Duration::from_secs(5)));
+        assert!(store.flush(Duration::MAX));
         let written = std::fs::metadata(dir.path().join("downloads.json"))
             .unwrap()
             .len();
@@ -654,19 +654,19 @@ mod tests {
         let store = Arc::new(store);
         let take = super::download_history_counts(&store);
         store.dispatch(engine_tick(1024.0, 1024.0)).unwrap();
-        assert!(store.flush(Duration::from_secs(5)));
+        assert!(store.flush(Duration::MAX));
         assert_eq!(take()["download_history_writes"], 1);
         for i in 2..=30u32 {
             let received = f64::from(i) * 1024.0 * 1024.0;
             store
                 .dispatch(engine_tick(received, 1024.0 + f64::from(i)))
                 .unwrap();
-            assert!(store.flush(Duration::from_secs(5)));
+            assert!(store.flush(Duration::MAX));
         }
         assert_eq!(take()["download_history_writes"], 0);
-        assert!(store.flush_before_quit(Duration::from_secs(5)));
+        assert!(store.flush_before_quit(Duration::MAX));
         assert_eq!(take()["download_history_writes"], 1);
-        assert!(store.flush_before_quit(Duration::from_secs(5)));
+        assert!(store.flush_before_quit(Duration::MAX));
         assert_eq!(take()["download_history_writes"], 0);
         let saved = std::fs::read_to_string(dir.path().join("downloads.json")).unwrap();
         assert!(
@@ -699,9 +699,9 @@ mod tests {
                 pin: Some(ardia_state::model::TabPin::TILE),
             })
             .unwrap();
-        assert!(store.flush(Duration::from_secs(5)));
+        assert!(store.flush(Duration::MAX));
         store.dispatch(Action::SetPin { tab, pin: None }).unwrap();
-        assert!(store.flush(Duration::from_secs(5)));
+        assert!(store.flush(Duration::MAX));
         let fields = take();
         assert_eq!(fields["session_pin_backups"], 1);
         assert_eq!(fields["session_pins_backed_up"], 1);
