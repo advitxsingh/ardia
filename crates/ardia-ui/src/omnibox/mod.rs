@@ -399,7 +399,7 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
 }
 
 impl CommandPanel {
-    fn refresh_actions(&mut self, state: &BrowserState, cx: &gpui::App) {
+    fn refresh_actions(&mut self, state: &BrowserState, owner: &WindowId, cx: &gpui::App) {
         let window = self.action_window.as_ref().map(|id| id.as_str());
         if self.actions.is_empty() {
             keybindings::with_hint_map(state, |map, platform, key| {
@@ -432,7 +432,10 @@ impl CommandPanel {
                     .map(PreparedAction::new),
             );
         }
-        active_tab_titles::retitle(&mut self.actions, state, window);
+        let target = state
+            .window(owner.as_str())
+            .map_or(window, |_| Some(owner.as_str()));
+        active_tab_titles::retitle(&mut self.actions, state, target);
         let fresh = crate::plugins::commands::actions(self.incognito, cx);
         let is_plugin = |action: &&CommandAction| crate::plugins::commands::is_action(&action.id);
         if self
@@ -899,7 +902,7 @@ impl CommandPanel {
                 self.defer_rows();
                 return;
             };
-            self.refresh_actions(state, cx);
+            self.refresh_actions(state, window, cx);
             Some(indexed)
         } else {
             None
@@ -2178,7 +2181,7 @@ mod tests {
     fn the_command_bar_offers_commands_with_their_shortcuts(cx: &mut gpui::TestAppContext) {
         let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
         let mut panel = cx.update(CommandPanel::new);
-        cx.update(|cx| panel.refresh_actions(&state, cx));
+        cx.update(|cx| panel.refresh_actions(&state, &WindowId::new("w"), cx));
         let actions: Vec<_> = panel.actions.iter().map(|p| p.action()).collect();
         let new_tab = actions.iter().find(|a| a.id == "newTab").expect("new tab");
         assert_eq!(new_tab.title, "New Tab");
@@ -2224,11 +2227,11 @@ mod tests {
         use crate::tests::support::Browser;
         use ardia_state::model::{PageEngine, TabPin};
 
-        let (mut state, _, _, window) = start_world();
+        let (mut state, _, front, window) = start_world();
         let tab = state.active_tab(window.as_str()).unwrap().id.clone();
         let mut panel = cx.update(CommandPanel::new);
-        panel.action_window = Some(window);
-        cx.update(|cx| panel.refresh_actions(&state, cx));
+        panel.action_window = Some(front);
+        cx.update(|cx| panel.refresh_actions(&state, &window, cx));
         let mac_engine_row = base_actions(Platform::Mac, false)
             .into_iter()
             .find(|row| row.id == "togglePageEngine")
@@ -2253,7 +2256,7 @@ mod tests {
             let active = Arc::make_mut(Arc::make_mut(&mut state.tabs).get_mut(&tab).unwrap());
             active.engine = Some(engine);
             active.pin = pin;
-            cx.update(|cx| panel.refresh_actions(&state, cx));
+            cx.update(|cx| panel.refresh_actions(&state, &window, cx));
             let rows: Vec<_> = panel.actions.iter().map(|p| p.action().clone()).collect();
             let query = engine_title.to_lowercase();
             let found: Vec<_> = ardia_state::omnibox::suggest::match_actions(&query, &rows, 1)
