@@ -429,6 +429,13 @@ fn a_private_windows_closed_tabs_and_the_regular_ones_never_touch_each_other() {
         tabs.map(|c| c.tab.profile_id.is_incognito()).collect()
     };
     assert_eq!(closed(&w), [false, true]);
+    let put_away = w.open_tab(&private, "putaway.example");
+    w.open_tab(&private, "selected.example");
+    w.act(Action::CleanUpTabs {
+        tabs: vec![put_away],
+    });
+    let cleaned = |w: &World| w.state.cleaned_tabs_for(private.as_str()).len();
+    assert_eq!(cleaned(&w), 1);
     let mut other = World::from_state(w.state.clone());
     other.now = w.now;
     other.act(Action::ClearHistory {
@@ -437,9 +444,10 @@ fn a_private_windows_closed_tabs_and_the_regular_ones_never_touch_each_other() {
         until: w.now,
     });
     assert!(closed(&other).contains(&false));
+    assert_eq!(cleaned(&other), 0);
     let until = w.now;
     w.act(clear(None, until));
-    assert_eq!(closed(&w), [true]);
+    assert_eq!((closed(&w), cleaned(&w)), (vec![true], 1));
 }
 
 fn pinned(state: &BrowserState) -> Vec<(String, String, String)> {

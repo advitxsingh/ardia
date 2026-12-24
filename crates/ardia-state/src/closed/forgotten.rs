@@ -133,6 +133,9 @@ pub fn forget_removed_pages(
     closed
         .cleaned_tabs
         .retain(|c| syncs(c) || !gone(&c.tab, c.closed_at));
+    for cleaned in closed.private_cleaned.values_mut() {
+        cleaned.retain(|c| !gone(&c.tab, c.closed_at));
+    }
     closed.windows = closed.windows.iter().filter_map(kept_window).collect();
     for groups in [&mut closed.groups, &mut closed.deleted_groups] {
         let kept = |g: &ClosedGroup| g.keeping(|tab| !gone(tab, g.closed_at));
