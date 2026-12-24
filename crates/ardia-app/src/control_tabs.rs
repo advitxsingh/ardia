@@ -839,9 +839,7 @@ impl AppCoordinator {
                         !new_tab_shown
                             && (t.live.can_go_back || self.internal_page_of(&tab).is_some())
                     }
-                    "tabs.forward" => {
-                        ardia_ui::content::nav_buttons::history_of(&state, &t, self).forward
-                    }
+                    "tabs.forward" => self.can_go_forward_in(&state, &t),
                     _ => true,
                 };
                 if !has_page || !can {

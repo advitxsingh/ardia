@@ -561,6 +561,16 @@ impl AppCoordinator {
         runtime.back_to_new_tab |= from_new_tab || shown;
     }
 
+    pub(super) fn new_tab_covers(&self, tab: &TabId) -> bool {
+        let marked = self.bridge.lock().runtime(tab).new_tab_shown.is_some();
+        marked
+            && self.store.read(|state| {
+                state
+                    .tab(tab.as_str())
+                    .is_some_and(|listed| listed.url.is_empty())
+            })
+    }
+
     pub(super) fn show_new_tab_behind(&self, tab: &TabId) -> bool {
         let state = self.store.snapshot();
         let Some(listed) = state.tab(tab.as_str()) else {

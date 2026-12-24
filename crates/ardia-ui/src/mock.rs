@@ -1814,10 +1814,7 @@ impl UiHost for MockUiHost {
             HostCommand::GoBack(tab) => self.record(HostCall::Back(tab)),
             HostCommand::ShowNewTabBehind(tab) => self.record(HostCall::NewTabBehind(tab)),
             HostCommand::GoForward(tab) => self.record(HostCall::Forward(tab)),
-            HostCommand::Reload(tab, ignore_cache) => self.record(HostCall::Reload {
-                tab,
-                hard: ignore_cache,
-            }),
+            HostCommand::Reload(tab, hard) => self.record(HostCall::Reload { tab, hard }),
             HostCommand::StopLoading(tab) => self.record(HostCall::Stop(tab)),
             HostCommand::RecoverCrashedPage(tab) => {
                 self.record(HostCall::Reload { tab, hard: false })

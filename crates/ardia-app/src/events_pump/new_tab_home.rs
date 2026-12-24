@@ -4,7 +4,7 @@ use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::new_tab_home::NewTabHome;
 
 use super::{PageBatch, is_blank_link, is_extension_page, same_extension};
-use crate::coordinator::{AppCoordinator, HomeDocument};
+use crate::coordinator::{AppCoordinator, Bridge, HomeDocument};
 use crate::new_tab_pages::{home_after_document_commit, stale_home_placeholder};
 use crate::tab_offers::is_chromium_new_tab_page;
 
@@ -21,6 +21,19 @@ pub(super) fn has_committed_home_document(tab: &ardia_state::tabs::Tab, info: &T
 }
 
 impl AppCoordinator {
+    pub(super) fn forget_stale_new_tab(&self, bridge: &mut Bridge, tab: &TabId) {
+        if let Some(runtime) = bridge.tab_runtime.get_mut(tab)
+            && runtime.new_tab_shown.is_some()
+            && self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| !listed.url.is_empty())
+        {
+            runtime.new_tab_shown = None;
+        }
+    }
+
     pub(super) fn reconcile_home_page_update(&self, tab: &TabId, update: &mut PageUpdate) {
         if update.new_tab_home.is_some() {
             return;

@@ -162,13 +162,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn new_tab_shown(&self, tab_id: &TabId) -> bool {
-        let marked = self.bridge.lock().runtime(tab_id).new_tab_shown.is_some();
-        marked
-            && self.store.read(|state| {
-                state
-                    .tab(tab_id.as_str())
-                    .is_some_and(|listed| listed.url.is_empty())
-            })
+        self.new_tab_covers(tab_id)
     }
 
     fn replace_note(&self, tab: &TabId) -> Option<ardia_ui::host::ReplaceNote> {

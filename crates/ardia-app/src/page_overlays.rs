@@ -172,6 +172,14 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn can_go_forward_in(
+        &self,
+        state: &ardia_state::BrowserState,
+        tab: &ardia_state::tabs::Tab,
+    ) -> bool {
+        ardia_ui::content::nav_buttons::history_of(state, tab, self).forward
+    }
+
     pub(crate) fn go_to_offset_in(&self, tab: &TabId, offset: i32) -> bool {
         let (Some(engine_tab), Some(engine)) = (self.engine_tab(tab), self.engine()) else {
             return false;
