@@ -35,14 +35,24 @@ const LOCKS: [(Lock, i32); 2] = [(whole_file, 32), (every_byte, 33)];
 const HELD: fn(&io::Error) -> bool = platform::held_by_another_program;
 
 #[cfg(unix)]
-fn no_access(path: &Path) -> Release {
+fn with_mode(path: &Path, held: u32, released: u32) -> Release {
     use std::os::unix::fs::PermissionsExt;
     let set = |path: &Path, mode| {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     };
-    set(path, 0o000);
+    set(path, held);
     let path = path.to_path_buf();
-    Box::new(move || set(&path, 0o600))
+    Box::new(move || set(&path, released))
+}
+
+#[cfg(unix)]
+fn no_access(path: &Path) -> Release {
+    with_mode(path, 0o000, 0o600)
+}
+
+#[cfg(unix)]
+fn unlistable(path: &Path) -> Release {
+    with_mode(path, 0o300, 0o700)
 }
 
 #[cfg(unix)]
@@ -88,6 +98,15 @@ struct Locked {
     data: DataDir,
     release: Arc<Mutex<Option<Release>>>,
     pauses: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let release = self.release.lock().take();
+        if let Some(release) = release {
+            release();
+        }
+    }
 }
 
 fn locked(files: &[(&str, &str)], name: &str, lock: (Lock, i32), released_at: usize) -> Locked {
@@ -180,6 +199,39 @@ fn backups_and_the_recovery_file_wait_out_a_lock_too() {
             assert_eq!(locked.pauses.lock().len(), 2);
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_damaged_session_waits_for_backups_that_can_t_be_listed_yet() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let older = backup("older");
+    let files = [(SESSION, "{broken"), (BACKUP, older.as_str())];
+    let folder = (unlistable as Lock, libc::EACCES);
+    let opened = |data: &DataDir| {
+        let (url, loaded) = open(data);
+        assert_eq!(url, "https://older.example/");
+        let name = BACKUP.to_owned();
+        let source = SessionSource::Backup { name, age_days: 0 };
+        assert_eq!(loaded.report.source, source);
+        assert_eq!(loaded.report.backups_unlisted, None);
+    };
+    for released_at in [1, PAUSES / 2, PAUSES] {
+        let locked = locked(&files, "", folder, released_at);
+        opened(&locked.data);
+        assert_eq!(locked.pauses.lock().len(), released_at);
+    }
+    let locked = locked(&files, "", folder, usize::MAX);
+    let fresh = load(&locked.data, LoadOptions::default(), NOW, |data| (data, 0));
+    assert_eq!(fresh.report.source, SessionSource::Fresh);
+    assert!(fresh.report.problem.is_some());
+    assert!(fresh.report.backups_unlisted.is_some());
+    let waited: Duration = locked.pauses.lock().iter().sum();
+    assert_eq!(waited, Duration::from_secs(1));
+    locked.release.lock().take().unwrap()();
+    opened(&locked.data);
 }
 
 #[test]

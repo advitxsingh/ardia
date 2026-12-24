@@ -659,7 +659,8 @@ pub fn load<T>(
             partial = Some((value, source, lost, realigned));
         }
         if report.problem.is_some() || report.newer_build {
-            let found = match backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
+            let list = || backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now);
+            let found = match dir.locks.retry_any(list) {
                 Ok(found) => found.parsed,
                 Err(problem) => {
                     report.backups_unlisted = Some(problem.to_string());
@@ -1545,24 +1546,6 @@ mod tests {
         assert!(matches!(daily, Err(PersistError::Io(e)) if e.kind() == denied));
         assert_eq!(data_dir.list(DAILY_BACKUP).len(), 9);
         assert_eq!(files.next_daily_check, 0, "the backup is still due");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_damaged_session_reports_backups_that_can_t_be_listed() {
-        let dir = tempfile::tempdir().unwrap();
-        let data_dir = DataDir::new(dir.path());
-        data_dir.write_atomic(SESSION, b"{broken").unwrap();
-        put_backup(&data_dir, "session-backup-1.json", NOW, &sample());
-        let Some((_, report, _)) = while_unlistable(&data_dir, || load_plain(&data_dir)) else {
-            return;
-        };
-        assert_eq!(report.source, SessionSource::Fresh);
-        assert!(report.problem.is_some());
-        assert!(report.backups_unlisted.is_some());
-        let (_, listed, _) = load_plain(&data_dir);
-        assert!(matches!(listed.source, SessionSource::Backup { .. }));
-        assert_eq!(listed.backups_unlisted, None);
     }
 
     #[test]

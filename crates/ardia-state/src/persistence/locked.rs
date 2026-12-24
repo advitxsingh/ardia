@@ -46,14 +46,26 @@ fn open_regular(path: &Path) -> io::Result<Option<File>> {
 }
 
 impl LockWait {
-    fn retry<T>(&self, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    fn retry_when<T>(
+        &self,
+        waits_for: impl Fn(&io::Error) -> bool,
+        mut attempt: impl FnMut() -> io::Result<T>,
+    ) -> io::Result<T> {
         for _ in 0..PAUSES {
             match attempt() {
-                Err(e) if (self.held)(&e) => (self.pause)(PAUSE),
+                Err(e) if waits_for(&e) => (self.pause)(PAUSE),
                 settled => return settled,
             }
         }
         attempt()
+    }
+
+    fn retry<T>(&self, attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        self.retry_when(self.held, attempt)
+    }
+
+    pub(super) fn retry_any<T>(&self, attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+        self.retry_when(|_| true, attempt)
     }
 
     pub(super) fn open(&self, path: &Path) -> io::Result<Option<File>> {
