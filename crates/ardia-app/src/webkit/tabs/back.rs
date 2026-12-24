@@ -1,13 +1,31 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use ardia_state::actions::PageUpdate;
 use ardia_state::engines::{
     self, can_switch_engine, chosen_engine, mode_engine_for, needs_chromium, site_of,
 };
+use ardia_state::history::same_entry;
 use ardia_state::model::PageEngine;
-use ardia_state::{Action, TabId};
+use ardia_state::{Action, ProfileId, TabId};
 
 use crate::coordinator::AppCoordinator;
+use crate::webkit::page::{self, OpeningHistory};
+
+pub type KeptPages = HashMap<TabId, Vec<((PageEngine, String), bool)>>;
+
+fn last_from_webkit(kept: &KeptPages, tab: &TabId) -> usize {
+    kept.get(tab).map_or(0, |pages| {
+        let newest = pages.iter().rev();
+        newest
+            .take_while(|(_, webkit_lists_it)| *webkit_lists_it)
+            .count()
+    })
+}
+
+fn reopens(url: &str) -> bool {
+    can_switch_engine(url) || needs_chromium(url)
+}
 
 impl AppCoordinator {
     fn show_back(&self, tab: &TabId, on: bool) {
@@ -20,7 +38,60 @@ impl AppCoordinator {
         });
     }
 
-    pub(super) fn chromium_pages_before(&self, tab: &TabId) -> Vec<(PageEngine, String)> {
+    pub(super) fn pages_before(&self, tab: &TabId, from: PageEngine) -> Vec<(PageEngine, String)> {
+        if from == PageEngine::Chromium {
+            return self.chromium_pages_before(tab);
+        }
+        let urls = page::pages_before(tab);
+        self.webkit_restored(tab, &urls);
+        urls.into_iter()
+            .filter(|url| reopens(url))
+            .map(|url| (from, url))
+            .collect()
+    }
+
+    pub(crate) fn opening_history(&self, tab: &TabId) -> OpeningHistory {
+        let bridge = self.bridge.lock();
+        let book = &bridge.webkit;
+        match book.webkit_listed.get(tab) {
+            Some(listed) if *listed != last_from_webkit(&book.engine_back, tab) => {
+                OpeningHistory::Fresh
+            }
+            _ => OpeningHistory::Saved,
+        }
+    }
+
+    pub(crate) fn webkit_restored(&self, tab: &TabId, urls: &[String]) {
+        let restored: Vec<&String> = urls.iter().filter(|url| reopens(url)).collect();
+        let mut bridge = self.bridge.lock();
+        let book = &mut bridge.webkit;
+        let copies = last_from_webkit(&book.engine_back, tab);
+        if !book.webkit_listed.contains_key(tab) || !(1..=copies).contains(&restored.len()) {
+            return;
+        }
+        if let Some(pages) = book.engine_back.get_mut(tab) {
+            let older = pages.len() - restored.len();
+            if !pages[older..].iter().map(|((_, url), _)| url).eq(restored) {
+                return;
+            }
+            pages.truncate(older);
+            if older == 0 {
+                book.engine_back.remove(tab);
+            }
+            book.webkit_listed.remove(tab);
+            book.real_can_go_back.insert(tab.clone(), true);
+        }
+    }
+
+    pub(super) fn forget_all_pages_before(&self) {
+        let mut bridge = self.bridge.lock();
+        let book = &mut bridge.webkit;
+        book.webkit_listed
+            .retain(|tab, listed| *listed != last_from_webkit(&book.engine_back, tab));
+        book.engine_back.clear();
+    }
+
+    fn chromium_pages_before(&self, tab: &TabId) -> Vec<(PageEngine, String)> {
         let entries = self
             .engine_tab(tab)
             .and_then(|page| self.engine()?.navigation_entries(page).ok())
@@ -31,24 +102,32 @@ impl AppCoordinator {
         entries
             .into_iter()
             .take(shown)
-            .filter(|entry| can_switch_engine(&entry.url) || needs_chromium(&entry.url))
+            .filter(|entry| reopens(&entry.url))
             .map(|entry| (PageEngine::Chromium, entry.url))
             .collect()
     }
 
-    pub(super) fn keep_pages_before(&self, tab: &TabId, before: Vec<(PageEngine, String)>) {
+    pub(crate) fn keep_pages_before(
+        &self,
+        tab: &TabId,
+        before: Vec<(PageEngine, String)>,
+        webkit_lists_them: bool,
+    ) {
         if before.is_empty() {
             return;
         }
         {
             let mut bridge = self.bridge.lock();
-            bridge.webkit.real_can_go_back.remove(tab);
-            bridge
-                .webkit
-                .engine_back
+            let book = &mut bridge.webkit;
+            book.real_can_go_back.remove(tab);
+            book.engine_back
                 .entry(tab.clone())
                 .or_default()
-                .extend(before);
+                .extend(before.into_iter().map(|page| (page, webkit_lists_them)));
+            if webkit_lists_them {
+                let listed = last_from_webkit(&book.engine_back, tab);
+                book.webkit_listed.insert(tab.clone(), listed);
+            }
         }
         self.show_back(tab, true);
     }
@@ -60,16 +139,66 @@ impl AppCoordinator {
             .engine_back
             .get(tab)?
             .last()
-            .cloned()
+            .map(|(page, _)| page.clone())
     }
 
     fn forget_last_page_before(&self, tab: &TabId) {
         let mut bridge = self.bridge.lock();
-        if let Some(pages) = bridge.webkit.engine_back.get_mut(tab) {
+        let book = &mut bridge.webkit;
+        let listed = last_from_webkit(&book.engine_back, tab);
+        if listed > 0 {
+            book.webkit_listed.insert(tab.clone(), listed);
+        }
+        if let Some(pages) = book.engine_back.get_mut(tab) {
             pages.pop();
             if pages.is_empty() {
-                bridge.webkit.engine_back.remove(tab);
+                book.engine_back.remove(tab);
             }
+        }
+    }
+
+    pub(crate) fn forget_pages_deleted_by(&self, action: &Action) {
+        match action {
+            Action::RemoveHistory { profile, url } => {
+                self.forget_pages_before(profile, |page| same_entry(page, url));
+            }
+            Action::RemoveHistoryPages { profile, urls } => {
+                self.forget_pages_before(profile, |page| {
+                    urls.iter().any(|url| same_entry(page, url))
+                });
+            }
+            Action::ClearHistory { profile, .. } => self.forget_pages_before(profile, |_| true),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn forget_pages_before(&self, profile: &ProfileId, deleted: impl Fn(&str) -> bool) {
+        let state = self.store().snapshot();
+        let cleared = state.engine_profile(profile);
+        let mut emptied = Vec::new();
+        {
+            let mut bridge = self.bridge.lock();
+            let book = &mut bridge.webkit;
+            book.engine_back.retain(|tab, pages| {
+                let same_history = state
+                    .tab(tab.as_str())
+                    .is_some_and(|listed| state.engine_profile(&listed.profile_id) == cleared);
+                if !same_history {
+                    return true;
+                }
+                pages.retain(|((_, url), _)| !deleted(url));
+                if let Some(listed) = book.webkit_listed.get_mut(tab) {
+                    *listed = usize::MAX;
+                }
+                if pages.is_empty() {
+                    let own_history = book.real_can_go_back.get(tab).copied().unwrap_or(false);
+                    emptied.push((tab.clone(), own_history));
+                }
+                !pages.is_empty()
+            });
+        }
+        for (tab, own_history) in emptied {
+            self.show_back(&tab, own_history);
         }
     }
 
