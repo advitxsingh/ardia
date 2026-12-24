@@ -523,11 +523,12 @@ pub(crate) fn open_tabs_sync(coordinator: &AppCoordinator) -> impl Fn(&ProfileId
     let runs = running(coordinator).is_some();
     let unread = !runs && (!status.loaded || !status.enabled && !status.errors.is_empty());
     let failed = !status.enabled && status.engine.state != ardia_ui::sync_api::SyncState::Off;
-    let unsure = unread || failed || status.enabled && status.joining;
-    let tabs = status.enabled && status.data_types.get("tabs") == Some(&true);
+    let chosen = status.data_types.get("tabs").copied();
+    let tabs = status.enabled && chosen.unwrap_or(status.joining);
     move |profile| {
-        let linked = |link: &SyncedProfile| link.enabled && link.profile_id == *profile;
-        unsure || tabs && status.profiles.iter().any(linked)
+        let mut links = status.profiles.iter();
+        let link = links.find(|link| link.profile_id == *profile);
+        unread || failed || tabs && link.map_or(status.joining, |link| link.enabled)
     }
 }
 

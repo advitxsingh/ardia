@@ -4968,6 +4968,19 @@ mod little_frame_tests {
                 but(|s| (s.enabled, s.joining) = (false, true)),
                 false,
             ),
+            (
+                "joining, open tabs off",
+                but(|s| {
+                    (s.joining, s.profiles) = (true, vec![]);
+                    s.data_types.insert("tabs".into(), false);
+                }),
+                false,
+            ),
+            (
+                "joining, profile taken out",
+                but(|s| (s.joining, s.profiles[0].enabled) = (true, false)),
+                false,
+            ),
             ("sync turned off", but(|s| s.enabled = false), false),
             (
                 "profile taken out",
