@@ -46,6 +46,11 @@ nonisolated public struct SyncSecrets: Sendable {
     }
   }
 
+  func deviceIds() -> [String] {
+    guard let accounts = try? items.accounts(in: KeychainItem.syncService) else { return [] }
+    return accounts.map { KeychainItem.syncDeviceId(account: $0) }
+  }
+
   @concurrent
   public func save(entropy: Data, deviceId: String) async throws(KeychainProblem) {
     do throws(SealFailure) {
