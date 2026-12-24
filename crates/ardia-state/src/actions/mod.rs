@@ -951,9 +951,8 @@ impl<'a> Tx<'a> {
                 favicon,
             } => self.update_visit(profile, url, title, favicon),
             Action::RemoveHistory { profile, url } => self.remove_history(profile, url),
-            Action::RemoveHistoryPages { profile, urls } => {
-                self.remove_history_pages(profile, urls)
-            }
+            Action::RemoveHistoryPages { profile, urls } => self.remove_pages(profile, urls),
+            Action::DropHistoryPages { profile, urls } => self.drop_pages(profile, urls),
             Action::ClearHistory {
                 profile,
                 since,

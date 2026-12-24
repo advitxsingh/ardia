@@ -874,9 +874,8 @@ class AndroidSync(
                 return@io null
             }
             if (!vault.write(deviceId, entropy)) return@io null
-            val stopped = SyncStopping.load(directory)?.deviceIds ?: emptyList()
-            val replaced = (previous?.let { listOf(it.deviceId) + it.ghosts } ?: emptyList()) + stopped
-            val ghosts = SyncPairing.uniqueIds(replaced, excluding = deviceId)
+            val stopped = SyncStopping.load(directory)
+            val ghosts = SyncPairing.replacedIds(previous, stopped, excluding = deviceId)
             val pairing = SyncPairing(
                 deviceId = deviceId,
                 deviceName = deviceName,
@@ -898,7 +897,7 @@ class AndroidSync(
                 vault.delete(deviceId)
                 return@io null
             }
-            for (id in stopped) if (id != deviceId) vault.delete(id)
+            for (id in stopped?.deviceIds.orEmpty()) if (id != deviceId) vault.delete(id)
             SyncStopping.clear(directory)
             previous?.let { leave(it, pairing) }
             pairing
@@ -1032,12 +1031,12 @@ class AndroidSync(
         if (location is SyncLocation.Drive) {
             return when (check) {
                 FolderCheck.MATCHES -> null
-                FolderCheck.NO_SYNC_DATA -> "There’s no sync data in this Google account yet. Set up Google Drive sync on your Mac first."
-                FolderCheck.MISMATCH -> "This recovery phrase doesn’t match the Google Drive sync data. Check the phrase and Google account on your Mac."
+                FolderCheck.NO_SYNC_DATA -> "There’s no sync data in this Google account yet. Set up Google Drive sync on your computer first."
+                FolderCheck.MISMATCH -> "This recovery phrase doesn’t match the Google Drive sync data. Check the phrase and Google account on your computer."
                 FolderCheck.UNAVAILABLE -> if (probe.accessLost) DRIVE_WRONG_ACCOUNT else DRIVE_UNREACHABLE
             }
         }
-        if (!fresh) return if (check == FolderCheck.MATCHES) null else "This folder doesn’t have your Mac’s sync data."
+        if (!fresh) return if (check == FolderCheck.MATCHES) null else "This folder doesn’t have your computer’s sync data."
         return when (check) {
             FolderCheck.MATCHES, FolderCheck.NO_SYNC_DATA -> null
             FolderCheck.MISMATCH -> "This folder belongs to a different recovery phrase."
