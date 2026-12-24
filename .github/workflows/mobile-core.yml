@@ -526,12 +526,9 @@ jobs:
           sim_log="$RUNNER_TEMP/sim-tests.log"
           app_log="$RUNNER_TEMP/app-build.log"
           ui_log="$RUNNER_TEMP/ui-tests.log"
-          sim_done="$RUNNER_TEMP/sim-tests.done"
-          app_done="$RUNNER_TEMP/app-build.done"
-          rm -f "$sim_done" "$app_done"
           (
             set -euo pipefail
-            trap ': > "$sim_done"; xcrun simctl shutdown "$SIM_DEVICE" >/dev/null 2>&1 || true' EXIT
+            trap 'xcrun simctl shutdown "$SIM_DEVICE" >/dev/null 2>&1 || true' EXIT
             xcrun simctl bootstatus "$SIM_DEVICE" -b
             if [ "${RUN_MOBILE_CORE_TESTS:-true}" = true ]; then
               (
@@ -547,33 +544,16 @@ jobs:
           pid_sim=$!
           (
             set -euo pipefail
-            trap ': > "$app_done"' EXIT
             ARDIA_SKIP_CONTENT_RULES=1 xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=512 -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$half" -quiet
           ) >"$app_log" 2>&1 &
           pid_app=$!
-          for _ in $(seq 1 15000); do
-            if [ -f "$sim_done" ] || [ -f "$app_done" ]; then
-              break
-            fi
-            sleep 0.2
-          done
-          pid_ui=""
-          if [ "${RUN_ARDIA_UI_TESTS:-true}" = true ]; then
-            if [ -f "$sim_done" ] && [ -f "$app_done" ]; then
-              ui_jobs="$ncpu"
-            else
-              ui_jobs="$half"
-            fi
-            swift test --disable-index-store -j "$ui_jobs" --package-path apps/iphone/ArdiaUI --scratch-path "$SCRATCH/ardia-ui" >"$ui_log" 2>&1 &
-            pid_ui=$!
-          fi
           rc_sim=0
           wait "$pid_sim" || rc_sim=$?
           rc_app=0
           wait "$pid_app" || rc_app=$?
           rc_ui=0
-          if [ -n "$pid_ui" ]; then
-            wait "$pid_ui" || rc_ui=$?
+          if [ "${RUN_ARDIA_UI_TESTS:-true}" = true ]; then
+            swift test --disable-index-store -j "$ncpu" --package-path apps/iphone/ArdiaUI --scratch-path "$SCRATCH/ardia-ui" >"$ui_log" 2>&1 || rc_ui=$?
           fi
           echo "::group::Swift package tests on a simulator (exit $rc_sim)"
           if [ "$rc_sim" = 0 ]; then
@@ -697,9 +677,6 @@ jobs:
         with:
           path: packages/mobile-core/android/core
           key: mobile-core-android-prebuilt-arm64-mobile-ci-v1-${{ needs.changes.outputs.mobile_lock_hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/mobile/build-android-core.sh', 'scripts/lib/cargo-path.sh', 'packages/mobile-core/android/uniffi.toml', 'packages/mobile-core/android/core.properties', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
-      - name: Checkout Rust workspace for XCFramework build
-        if: steps.prebuilt.outputs.cache-hit != 'true'
-        run: git -c core.sparseCheckoutCone=false sparse-checkout add /crates/ /third_party/
       - id: env
         if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: ./.github/actions/rust-env

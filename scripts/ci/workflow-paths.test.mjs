@@ -4645,7 +4645,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(simStep.run.includes("ARDIA_SKIP_CONTENT_RULES=1 xcodebuild build"));
   assert.ok(simStep.run.includes('xcrun simctl bootstatus "$SIM_DEVICE" -b'));
   assert.ok(simStep.run.includes('xcrun simctl shutdown "$SIM_DEVICE"'));
-  assert.ok(simStep.run.includes('swift test --disable-index-store -j "$ui_jobs"'));
+  assert.ok(simStep.run.includes('swift test --disable-index-store -j "$ncpu"'));
   assert.equal((simStep.run.match(/COMPILATION_CACHE_LIMIT_SIZE=512/g) ?? []).length, 3);
   assert.ok(repoFile("apps/iphone/scripts/release-ios").includes("COMPILATION_CACHE_LIMIT_SIZE=2048"));
   const cargoToml = repoFile("Cargo.toml");
@@ -4664,6 +4664,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(androidEngineSteps[engTest].run.includes("-Dkotlin.daemon.jvm.options=-Xmx1536m"));
 
   const androidSteps = doc.jobs.android.steps;
+  assert.equal(androidSteps.find((step) => step.name === "Checkout Rust workspace for XCFramework build"), undefined);
   const androidPrebuilt = androidSteps.find((step) => step.id === "prebuilt");
   assert.ok(androidPrebuilt.with.key.includes("${{ needs.changes.outputs.mobile_lock_hash }}"));
   assert.ok(!androidPrebuilt.with.key.includes("'Cargo.lock'"));
@@ -5350,7 +5351,7 @@ test("mobile-core cas-key produces daily prefix and zero-padded 4-hour UTC windo
   assert.equal(nextDay.window, "00");
 });
 
-test("mobile-core starts ArdiaUI swift test as soon as the first lane exits and boots/shuts down the simulator", (t) => {
+test("mobile-core simulator and app build finish phase 1 before ArdiaUI swift test uses all CPUs and boots/shuts down the simulator", (t) => {
   const simStep = YAML.parse(workflow("mobile-core.yml")).jobs.xcframework.steps.find(
     (step) => step.name === "Simulator tests, iPhone UI tests, and app build",
   );
@@ -5377,7 +5378,7 @@ test("mobile-core starts ArdiaUI swift test as soon as the first lane exits and 
       '    prev="$arg"',
       '  done',
       '  printf "start:%s:j=%s:skip=%s\\n" "$scheme" "$jobs" "${ARDIA_SKIP_CONTENT_RULES:-0}" >> "$EVENTS"',
-      '  if [ "$scheme" = ArdiaRuntime ]; then sleep "${RUNTIME_DELAY:-0.45}"; else sleep 0.02; fi',
+      '  sleep 0.05',
       '  printf "end:%s\\n" "$scheme" >> "$EVENTS"',
       '  if [ "${FAIL_SCHEME:-}" = "$scheme" ]; then echo "failed $scheme"; return 1; fi',
       '}',
@@ -5420,27 +5421,27 @@ test("mobile-core starts ArdiaUI swift test as soon as the first lane exits and 
   assert.ok(full.events.includes("start:ArdiaMobileCore:j=3:skip=0"));
   assert.ok(full.events.includes("start:ArdiaRuntime:j=3:skip=0"));
   assert.ok(full.events.includes("start:Ardia:j=3:skip=1"));
-  assert.ok(full.events.includes("start:ArdiaUI:j=3"));
+  assert.ok(full.events.includes("start:ArdiaUI:j=6"));
   assert.ok(full.events.indexOf("xcrun:simctl bootstatus SIM-1 -b") < full.events.indexOf("start:ArdiaMobileCore:j=3:skip=0"));
   assert.ok(full.events.indexOf("end:ArdiaRuntime") < full.events.indexOf("xcrun:simctl shutdown SIM-1"));
-  const uiStart = full.events.indexOf("start:ArdiaUI:j=3");
+  const uiStart = full.events.indexOf("start:ArdiaUI:j=6");
+  assert.ok(full.events.indexOf("end:ArdiaRuntime") < uiStart);
   assert.ok(full.events.indexOf("end:Ardia") < uiStart);
-  assert.ok(uiStart < full.events.indexOf("end:ArdiaRuntime"));
 
-  const noUi = runCase({ RUN_ARDIA_UI_TESTS: "false", RUN_MOBILE_CORE_TESTS: "false", RUNTIME_DELAY: "0.02" });
+  const noUi = runCase({ RUN_ARDIA_UI_TESTS: "false", RUN_MOBILE_CORE_TESTS: "false" });
   assert.equal(noUi.res.status, 0, noUi.res.stdout + noUi.res.stderr);
   assert.ok(!noUi.events.some((line) => line.includes("ArdiaUI")));
   assert.ok(!noUi.events.some((line) => line.includes("ArdiaMobileCore")));
 
-  const failSim = runCase({ FAIL_SCHEME: "ArdiaRuntime", RUNTIME_DELAY: "0.02" });
+  const failSim = runCase({ FAIL_SCHEME: "ArdiaRuntime" });
   assert.notEqual(failSim.res.status, 0);
   assert.ok(failSim.events.includes("xcrun:simctl shutdown SIM-1"));
-  assert.ok(failSim.events.some((line) => line.startsWith("start:ArdiaUI:")));
+  assert.ok(failSim.events.includes("start:ArdiaUI:j=6"));
 
-  const failApp = runCase({ FAIL_SCHEME: "Ardia", RUNTIME_DELAY: "0.02" });
+  const failApp = runCase({ FAIL_SCHEME: "Ardia" });
   assert.notEqual(failApp.res.status, 0);
 
-  const failUi = runCase({ FAIL_UI: "1", RUNTIME_DELAY: "0.02" });
+  const failUi = runCase({ FAIL_UI: "1" });
   assert.notEqual(failUi.res.status, 0);
 });
 
