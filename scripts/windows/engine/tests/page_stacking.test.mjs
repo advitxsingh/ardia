@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const host = readFileSync(fileURLToPath(new URL("../src/ardia/win/host.cc", import.meta.url)), "utf8");
+const host = readFileSync(fileURLToPath(new URL("../src/ardia/win/host.cc", import.meta.url)), "utf8").replaceAll("\r\n", "\n");
 
 const definition = (signature) => {
   const start = host.indexOf(signature);
@@ -18,15 +18,23 @@ const MODEL = `
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
+#include <string_view>
 #include <vector>
 
 using LONG_PTR = long;
 using UINT = unsigned;
-struct Window { bool topmost; bool visible; bool page; };
+struct Window {
+  bool topmost;
+  bool visible;
+  bool page;
+  Window* owner = nullptr;
+  const wchar_t* class_name = L"";
+};
 using HWND = Window*;
 constexpr UINT SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOACTIVATE = 16, SWP_NOOWNERZORDER = 512;
-constexpr int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8, GW_HWNDPREV = 3;
+constexpr int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8, GW_HWNDPREV = 3, GW_OWNER = 4;
 Window top_marker, topmost_marker, normal_marker;
 const HWND HWND_TOP = &top_marker, HWND_TOPMOST = &topmost_marker, HWND_NOTOPMOST = &normal_marker;
 std::vector<HWND> order;
@@ -41,7 +49,18 @@ void Check(bool ok, const char* what) {
 long Place(HWND window) { return std::find(order.begin(), order.end(), window) - order.begin(); }
 LONG_PTR GetWindowLongPtrW(HWND window, int) { return window->topmost ? WS_EX_TOPMOST : 0; }
 bool IsWindowVisible(HWND window) { return window->visible; }
-HWND GetWindow(HWND window, int) { return Place(window) ? order[Place(window) - 1] : nullptr; }
+HWND GetWindow(HWND window, int cmd) {
+  if (cmd == GW_OWNER) return window->owner;
+  return Place(window) ? order[Place(window) - 1] : nullptr;
+}
+int GetClassNameW(HWND window, wchar_t* out, int cap) {
+  if (cap <= 0) return 0;
+  std::wstring_view name(window->class_name);
+  const int len = static_cast<int>(std::min<size_t>(name.size(), static_cast<size_t>(cap - 1)));
+  std::memcpy(out, name.data(), static_cast<size_t>(len) * sizeof(wchar_t));
+  out[len] = L'\\0';
+  return len;
+}
 bool SetWindowPos(HWND window, HWND after, int, int, int, int, UINT flags) {
   ++moves;
   Check(flags == (SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER), "only the page's order changes");
@@ -70,12 +89,54 @@ enum { kOwner, kPage, kOtherPane, kPopover, kHidden, kOtherWindow, kTaskbar, kCo
 bool SitsOnOwner(HWND page, HWND owner) {
   if (page->topmost != owner->topmost || Place(page) > Place(owner)) return false;
   for (long at = Place(page) + 1; at < Place(owner); ++at) {
-    if (order[at]->visible && !order[at]->page) return false;
+    HWND between = order[at];
+    const bool shade_of_page = between->owner && between->owner->page &&
+                               std::wstring_view(between->class_name) == L"Zed::ForeignWindowShade";
+    if (between->visible && !between->page && !shade_of_page) return false;
   }
   return true;
 }
 
+void CheckPeekAndShade() {
+  for (bool topmost : {false, true}) {
+    Window taskbar = {true, true, false, nullptr, L""};
+    Window other = {topmost, true, false, nullptr, L""};
+    Window other_shade = {topmost, true, false, &other, L"Zed::ForeignWindowShade"};
+    Window owner = {topmost, true, false, nullptr, L""};
+    Window source = {topmost, true, true, &owner, L""};
+    Window shade = {topmost, true, false, &source, L"Zed::ForeignWindowShade"};
+    Window peek = {topmost, true, true, &owner, L""};
+    auto is_page = [](HWND w) { return w->page; };
+
+    order = {&taskbar, &other_shade, &other, &peek, &shade, &source, &owner};
+    moves = 0;
+    StackAboveOwner(&peek, &owner, is_page);
+    StackAboveOwner(&source, &owner, is_page);
+    Check(moves == 0, "a peek above a shaded source page never moves");
+    Check(Place(&peek) < Place(&shade) && Place(&shade) < Place(&source) && Place(&source) < Place(&owner),
+          "peek stays above shade and source page");
+
+    order = {&taskbar, &other_shade, &other, &shade, &source, &owner, &peek};
+    StackAboveOwner(&peek, &owner, is_page);
+    Check(Place(&other) < Place(&peek) && Place(&peek) < Place(&shade) && Place(&shade) < Place(&source),
+          "a newly stacked peek sits above the shaded source page and below barriers");
+
+    order = {&taskbar, &other_shade, &shade, &source, &owner, &peek};
+    StackAboveOwner(&peek, &owner, is_page);
+    Check(Place(&other_shade) < Place(&peek) && Place(&peek) < Place(&shade),
+          "another window's shade stays a barrier above the owner's stack");
+
+    if (!topmost) {
+      order = {&taskbar, &shade, &source, &owner, &peek};
+      StackAboveOwner(&peek, &owner, is_page);
+      Check(Place(&taskbar) < Place(&peek) && Place(&peek) < Place(&shade) && Place(&shade) < Place(&source),
+            "a peek below a topmost barrier sits above the shaded source page");
+    }
+  }
+}
+
 int main() {
+  CheckPeekAndShade();
   long walked = 0;
   for (int bands = 0; bands < 1 << kTaskbar; ++bands) {
     int ranks[kCount];
@@ -83,7 +144,7 @@ int main() {
     do {
       Window windows[kCount];
       for (int i = 0; i < kCount; ++i) {
-        windows[i] = {i == kTaskbar || (bands >> i & 1) != 0, i != kHidden, i == kPage || i == kOtherPane};
+        windows[i] = {i == kTaskbar || (bands >> i & 1) != 0, i != kHidden, i == kPage || i == kOtherPane, nullptr, L""};
       }
       order.clear();
       for (int rank : ranks) order.push_back(&windows[rank]);
@@ -119,7 +180,7 @@ test("a page sits right above its window from every starting order", { skip: pro
     const binary = join(scratch, "stacking");
     writeFileSync(
       source,
-      [MODEL, definition("bool IsKeptOnTop(HWND window) {"), definition("void StackAboveOwner("), SCENARIOS].join("\n"),
+      [MODEL, definition("bool IsKeptOnTop(HWND window) {"), definition("bool IsShadeOfPage("), definition("void StackAboveOwner("), SCENARIOS].join("\n"),
     );
     execFileSync(process.env.CXX ?? "c++", ["-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", source, "-o", binary]);
     assert.ok(Number(execFileSync(binary, { encoding: "utf8" })) > 5000);

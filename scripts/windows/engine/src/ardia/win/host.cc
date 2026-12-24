@@ -7,6 +7,7 @@
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -277,6 +278,19 @@ bool IsKeptOnTop(HWND window) {
   return (::GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 }
 
+bool IsShadeOfPage(HWND window,
+                   base::FunctionRef<bool(HWND)> is_page_of_owner) {
+  HWND shaded = ::GetWindow(window, GW_OWNER);
+  if (!shaded || !is_page_of_owner(shaded)) {
+    return false;
+  }
+  wchar_t class_name[32] = {};
+  const int length = ::GetClassNameW(window, class_name, 32);
+  return length > 0 &&
+         std::wstring_view(class_name, static_cast<size_t>(length)) ==
+             L"Zed::ForeignWindowShade";
+}
+
 void StackAboveOwner(HWND page,
                      HWND owner,
                      base::FunctionRef<bool(HWND)> is_page_of_owner) {
@@ -287,17 +301,22 @@ void StackAboveOwner(HWND page,
     ::SetWindowPos(page, kept_on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0,
                    0, kOrderOnly);
   }
+  auto in_owner_stack = [&](HWND window) {
+    return is_page_of_owner(window) || IsShadeOfPage(window, is_page_of_owner);
+  };
   HWND above = ::GetWindow(owner, GW_HWNDPREV);
+  HWND barrier = nullptr;
   for (HWND next = above; next; next = ::GetWindow(next, GW_HWNDPREV)) {
     if (next == page) {
       return;
     }
-    if (::IsWindowVisible(next) && !is_page_of_owner(next)) {
+    if (::IsWindowVisible(next) && !in_owner_stack(next)) {
+      barrier = next;
       break;
     }
   }
-  const bool same_band = above && IsKeptOnTop(above) == kept_on_top;
-  ::SetWindowPos(page, same_band ? above : HWND_TOP, 0, 0, 0, 0, kOrderOnly);
+  const bool same_band = barrier && IsKeptOnTop(barrier) == kept_on_top;
+  ::SetWindowPos(page, same_band ? barrier : HWND_TOP, 0, 0, 0, 0, kOrderOnly);
 }
 
 LRESULT CALLBACK ParentProcedure(HWND window,

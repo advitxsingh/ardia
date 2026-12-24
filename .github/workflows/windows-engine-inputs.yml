@@ -158,6 +158,7 @@ jobs:
           launch_cc start-failure-cc scripts/windows/engine/tests/start_failure_test.cc "$RUNNER_TEMP/start_failure_test"
           launch_cc cli-control-file-policy-cc scripts/windows/engine/tests/cli_control_file_policy_test.cc "$RUNNER_TEMP/cli_control_file_policy_test"
           launch page-theme-script-js node --test scripts/windows/engine/tests/page_theme_script.test.mjs
+          launch page-stacking-js node --test scripts/windows/engine/tests/page_stacking.test.mjs
           launch launch-defaults-test python3 -m unittest discover -s engine/ardiacore/tests
           launch launch-features-js node --test scripts/windows/engine/tests/launch_features.test.mjs
           for pid in "${pids[@]}"; do
