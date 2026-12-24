@@ -1,5 +1,6 @@
 use super::pin_mirror::{is_regular, key_field};
 use super::*;
+use crate::arrangement::Arrangement;
 use crate::pin_share::holder_of_page;
 use crate::tab_share::shares_tabs;
 
@@ -95,6 +96,49 @@ fn unpinned_mirrors(
 }
 
 impl Tx<'_> {
+    fn shared_copies(&self, g: &TabGroup) -> Vec<Arc<TabGroup>> {
+        if !g.pinned || !shares_tabs(self.s) || !is_regular(self.s.windows.get(&g.window_id)) {
+            return Vec::new();
+        }
+        self.s
+            .groups
+            .values()
+            .filter(|x| {
+                x.pinned
+                    && x.profile_id == g.profile_id
+                    && x.pin_key() == g.pin_key()
+                    && is_regular(self.s.windows.get(&x.window_id))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn released_copies(&self, from: &Arrangement, to: &Arrangement) -> Vec<TabId> {
+        let held: HashSet<&str> = to
+            .groups
+            .iter()
+            .filter(|g| g.pinned || from.pins_group(&g.id))
+            .flat_map(|g| &g.tab_ids)
+            .chain(to.tabs.iter().filter(|t| t.pin.is_some()).map(|t| &t.id))
+            .filter_map(|id| self.s.tabs.get(id))
+            .map(|t| t.pin_key())
+            .collect();
+        unique(
+            from.groups
+                .iter()
+                .filter(|g| !to.groups.iter().any(|x| x.id == g.id))
+                .filter_map(|g| self.s.groups.get(&g.id))
+                .flat_map(|g| self.shared_copies(g))
+                .flat_map(|g| g.tab_ids.clone())
+                .filter(|id| {
+                    self.s
+                        .tabs
+                        .get(id)
+                        .is_some_and(|t| !held.contains(t.pin_key()))
+                }),
+        )
+    }
+
     pub(super) fn ungroup(&mut self, group: GroupId) -> Result<(), ActionError> {
         let g = self
             .s
@@ -102,23 +146,11 @@ impl Tx<'_> {
             .get(&group)
             .cloned()
             .ok_or_else(|| ActionError::NoGroup(group.to_string()))?;
-        let shared =
-            g.pinned && shares_tabs(self.s) && is_regular(self.s.windows.get(&g.window_id));
-        let removing: Vec<Arc<TabGroup>> = if shared {
-            self.s
-                .groups
-                .values()
-                .filter(|x| {
-                    x.pinned
-                        && x.profile_id == g.profile_id
-                        && x.pin_key() == g.pin_key()
-                        && is_regular(self.s.windows.get(&x.window_id))
-                })
-                .cloned()
-                .collect()
-        } else {
-            vec![Arc::clone(&g)]
-        };
+        let mut removing = self.shared_copies(&g);
+        let shared = !removing.is_empty();
+        if !shared {
+            removing.push(Arc::clone(&g));
+        }
         let snapshot = Arc::clone(&self.s.groups);
         let mut groups = (*snapshot).clone();
         for x in &removing {
@@ -168,14 +200,19 @@ impl Tx<'_> {
     }
 
     pub(super) fn with_mirrors_unpinned(&mut self, before: &BrowserState, group: &GroupId) {
+        if self.unpin_mirrors(before, group) {
+            self.out.counts.push((SHARED_GROUPS_UNPINNED, 1));
+        }
+    }
+
+    pub(super) fn unpin_mirrors(&mut self, before: &BrowserState, group: &GroupId) -> bool {
         let mirrors = unpinned_mirrors(before, self.s, group);
         if mirrors.is_empty() {
-            return;
+            return false;
         }
-        self.out.counts.push((SHARED_GROUPS_UNPINNED, 1));
         let after_groups = Arc::clone(&self.s.groups);
         let Some(g) = after_groups.get(group).cloned() else {
-            return;
+            return false;
         };
         let block: HashSet<&TabId> = g.tab_ids.iter().collect();
         let ids = self
@@ -258,6 +295,7 @@ impl Tx<'_> {
                 .flat_map(|x| x.tab_ids.iter().cloned()),
         );
         self.keep_ungrouped_tabs(&g.window_id, &members);
+        true
     }
 
     fn counterpart(&mut self, group: &TabGroup, window: &WindowId) -> Option<GroupId> {
@@ -312,7 +350,7 @@ impl Tx<'_> {
         self.reorder_window(&m.window_id);
     }
 
-    fn keep_ungrouped_tabs(&mut self, home: &WindowId, members: &[TabId]) {
+    pub(super) fn keep_ungrouped_tabs(&mut self, home: &WindowId, members: &[TabId]) {
         self.keep_splits_home(home, members);
         self.keep_own_addresses(home, members);
         self.keep_same_tab_rows(members);

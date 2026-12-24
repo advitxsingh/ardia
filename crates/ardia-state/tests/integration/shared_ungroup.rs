@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::common::{World, check_invariants};
 use ardia_state::actions::{Action, GroupPatch, NewTab, Outcome, PageUpdate};
+use ardia_state::arrangement::Arrangement;
 use ardia_state::model::{Orientation, PageKind, TabPage, TabPin};
 use ardia_state::pin_share::holder_of_page;
 use ardia_state::tabs::Tab;
@@ -343,6 +344,66 @@ fn shared_ungroup_and_unpin_from_either_window_keep_tabs_in_every_window() {
             }
         }
         assert_eq!(w.state.closed, closed);
+        check_invariants(&w.state);
+    }
+}
+
+type ListedRow = (String, Option<(String, bool, usize)>);
+
+fn listed_rows(w: &World, win: &WindowId) -> Vec<ListedRow> {
+    w.order(win)
+        .iter()
+        .map(|id| &w.state.tabs[id])
+        .filter(|t| !t.url.is_empty())
+        .map(|t| {
+            let group = w.state.group_of(t.id.as_str());
+            let group = group.map(|g| (g.name.clone(), g.pinned, g.tab_ids.len()));
+            (t.url.clone(), group)
+        })
+        .collect()
+}
+
+#[test]
+fn redoing_a_shared_ungroup_or_unpin_matches_doing_it_in_every_window() {
+    for (unpinning, from_front) in [(false, false), (false, true), (true, false), (true, true)] {
+        let at = format!("unpin={unpinning}, from the front window={from_front}");
+        let (mut w, f) = folder(3, true);
+        let origin = &f.all[2];
+        let front = if from_front { origin } else { &f.all[0] };
+        focus(&mut w, front);
+        let group = group_in(&w, origin, &f.key).unwrap();
+        let action = if unpinning {
+            Action::MoveGroup {
+                group,
+                before: None,
+                pinned: false,
+                parent: None,
+            }
+        } else {
+            Action::Ungroup { group }
+        };
+        let from = Arrangement::touched_by(&w.state, &action).unwrap();
+        w.act(action);
+        let to = from.current(&w.state).unwrap();
+        let done: Vec<_> = f.all.iter().map(|win| listed_rows(&w, win)).collect();
+        w.act(Action::Rearrange {
+            from: Box::new(to.clone()),
+            to: Box::new(from.clone()),
+        });
+        assert_eq!(pinned_copies(&w, &f.key).len(), f.all.len(), "{at}");
+        if from_front {
+            let tab = row_of(&w, &f.all[1], &site("one"));
+            w.act(Action::ActivateTab { tab });
+            focus(&mut w, front);
+        }
+        let before = pages(&w, &f.pair());
+        w.act(Action::Rearrange {
+            from: Box::new(from),
+            to: Box::new(to),
+        });
+        let redone: Vec<_> = f.all.iter().map(|win| listed_rows(&w, win)).collect();
+        assert_eq!(redone, done, "{at}");
+        kept_pages(&w, &f.pair(), &before);
         check_invariants(&w.state);
     }
 }
