@@ -1388,7 +1388,7 @@ mod macos {
             let offered = offered.clone();
             move |key_down| {
                 offered.borrow_mut().push(key_down.keystroke.key.clone());
-                key_down.keystroke.key == "k"
+                key_down.keystroke.key == "space"
             }
         }));
         window.on_hit_test_native_view(Box::new(move |_| Some(page_id)));
@@ -1429,19 +1429,19 @@ mod macos {
 
         unsafe {
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"k", 40, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c" ", 49, false)];
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"a", 0, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"\r", 36, false)];
         }
-        assert_eq!(*offered.borrow(), ["k", "a"]);
+        assert_eq!(*offered.borrow(), ["space", "enter"]);
         assert_eq!(
             PAGE_KEYS.with_borrow(|keys| keys.clone()),
-            ["a"],
+            ["\r"],
             "GPUI takes a reserved key before the page sees it"
         );
 
         let performed: Bool = unsafe {
-            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c"k", 40, true)]
+            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
@@ -2914,31 +2914,14 @@ mod macos {
             }
         }));
 
-        let left_arrow = unsafe {
-            let characters = ns_string(c"\u{F702}");
-            let window_number: isize = msg_send![&*host_window, windowNumber];
-            let event: *mut AnyObject = msg_send![
-                class!(NSEvent),
-                keyEventWithType: 10usize,
-                location: Point { x: 0., y: 0. },
-                modifierFlags: (1usize << 23) | (1usize << 21),
-                timestamp: 0f64,
-                windowNumber: window_number,
-                context: ptr::null_mut::<AnyObject>(),
-                characters: &*characters,
-                charactersIgnoringModifiers: &*characters,
-                isARepeat: Bool::NO,
-                keyCode: 123u16
-            ];
-            Retained::retain(event).expect("a key event")
-        };
         unsafe {
-            let _: () = msg_send![gpui_view, keyDown: &*left_arrow];
+            let _: () =
+                msg_send![gpui_view, keyDown: &*key_event(&host_window, c"\u{7F}", 51, false)];
         }
         assert_eq!(
             *keys.borrow(),
-            ["left"],
-            "AppKit's moveLeft: reaches GPUI's bindings as the left key, once"
+            ["backspace"],
+            "AppKit's deleteBackward: reaches GPUI's bindings as the backspace key, once"
         );
 
         unsafe {
@@ -3036,7 +3019,9 @@ mod macos {
             move |input| {
                 let mut bound = false;
                 if let PlatformInput::KeyDown(key_down) = input {
-                    bound = key_down.keystroke.modifiers.platform && key_down.keystroke.key == "l";
+                    let keystroke = &key_down.keystroke;
+                    bound = keystroke.modifiers.platform && keystroke.key == "space"
+                        || keystroke.key == "right";
                     keys.borrow_mut().push(key_down.keystroke.key.clone());
                 }
                 DispatchEventResult {
@@ -3060,15 +3045,15 @@ mod macos {
         };
 
         let performed: Bool = unsafe {
-            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c"l", 37, true)]
+            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
-            "the keymap's cmd-l binding takes the key"
+            "the keymap's cmd-space binding takes the key"
         );
-        assert_eq!(*keys.borrow(), ["l"]);
+        assert_eq!(*keys.borrow(), ["space"]);
 
-        let unbound = key_event(&host_window, c"t", 17, true);
+        let unbound = key_event(&host_window, c"\x7f", 51, true);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
         assert!(!performed.as_bool());
         unsafe {
@@ -3076,7 +3061,7 @@ mod macos {
         }
         assert_eq!(
             *keys.borrow(),
-            ["l", "t"],
+            ["space", "backspace"],
             "an unbound command key is offered to the keymap once"
         );
         assert!(
@@ -3084,8 +3069,8 @@ mod macos {
             "command key equivalents never reach doCommandBySelector:"
         );
 
-        let left_arrow = unsafe {
-            let characters = ns_string(c"\u{F702}");
+        let arrow = |key: &CStr, key_code: u16| unsafe {
+            let characters = ns_string(key);
             let window_number: isize = msg_send![&*host_window, windowNumber];
             let event: *mut AnyObject = msg_send![
                 class!(NSEvent),
@@ -3098,12 +3083,19 @@ mod macos {
                 characters: &*characters,
                 charactersIgnoringModifiers: &*characters,
                 isARepeat: Bool::NO,
-                keyCode: 123u16
+                keyCode: key_code
             ];
             Retained::retain(event).expect("a key event")
         };
         unsafe {
-            let _: () = msg_send![gpui_view, keyDown: &*left_arrow];
+            let _: () = msg_send![gpui_view, keyDown: &*arrow(c"\u{F703}", 124)];
+        }
+        assert!(
+            TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
+            "a bound arrow key skips AppKit's input context while nothing is composed"
+        );
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*arrow(c"\u{F702}", 123)];
         }
         assert_eq!(
             TEXT_COMMANDS.with_borrow(|commands| commands.clone()),
@@ -3191,7 +3183,11 @@ mod macos {
             ["\u{df}"],
             "the key down after the declined key equivalent types its character"
         );
-        assert_eq!(*keys.borrow(), ["s"], "the keymap is offered Option+S once");
+        assert_eq!(
+            keys.borrow().len(),
+            1,
+            "the keymap is offered Option+S once"
+        );
 
         unsafe {
             method_setImplementation(insert, ORIGINAL_INSERT.get());

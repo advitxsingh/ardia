@@ -60,11 +60,19 @@ fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) 
 }
 
 pub fn stop(tab: &TabId) {
-    with_page(tab, |page| {
-        page.delegate.ivars().first_load.disarm();
-        unsafe { page.web.stopLoading() };
-        reveal_initial_page(&page.web);
-    });
+    let page = with_page(tab, |page| (page.web.clone(), page.delegate.clone()));
+    if let Some((web, delegate)) = page {
+        delegate.ivars().first_load.disarm();
+        if !hold_stop_until_start(&delegate, &web) {
+            stop_load(&delegate, &web);
+        }
+        reveal_initial_page(&web);
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn stop_waits_for_start_for_test(tab: &TabId) -> bool {
+    delegate_of(tab).is_some_and(|delegate| delegate.ivars().early_stop.borrow().holding())
 }
 
 fn apply_zoom(page: &Page, zoom: f64) {
