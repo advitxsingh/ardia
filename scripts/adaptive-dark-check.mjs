@@ -53,6 +53,27 @@ document.getElementById("emoji").src = tile.toDataURL();
 document.getElementById("server").src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><circle cx="24" cy="24" r="24" fill="#96a4ff"/><path fill="#222332" d="M24 7 41 37H7Z"/></svg>');
 </script>`;
 
+const button = "<div style='position:absolute;left:40px;top:40px;width:200px;height:100px;background:#fff'></div>";
+const switcher = `<style>body{background:#fff;color:#111}.dark{background:#0f0f0f;color:#eee}</style>${button}`;
+const cases = [
+  { path: "/dark", html: `<style>body{background:#0f0f0f}</style>${button}`,
+    steps: [{ canvas: [15, 15, 15], box: [255, 255, 255] }] },
+  { path: "/dark-image", html: `<style>html{background:#101014 linear-gradient(#101014,#101014)}body{color:#fff}</style>${button}`,
+    steps: [{ canvas: [16, 16, 20], box: [255, 255, 255] }] },
+  { path: "/switch", html: switcher, steps: [{ canvas: "dark", box: "dark" },
+    { run: "document.body.className = 'dark'", canvas: [15, 15, 15], box: [255, 255, 255] },
+    { run: "document.body.className = ''", canvas: "dark", box: "dark" },
+    { run: "document.body.className = 'dark'", canvas: [15, 15, 15], box: [255, 255, 255] }] },
+  { path: "/system-canvas", html: `<style>body{background:Canvas;color:CanvasText}</style>${button}`,
+    steps: [{ canvas: "dark", box: "dark" }] },
+  { path: "/light-dark", html: `<style>body{background:light-dark(#fff,#111);color:light-dark(#222,#eee)}</style>${button}`,
+    steps: [{ canvas: "dark", box: "dark" }] },
+  { path: "/gutters", html: `<style>body{background:#333;color:#000}</style>${button}`,
+    steps: [{ canvas: [51, 51, 51], box: "dark" }] },
+  { path: "/frame", html: `<style>body{background:#301020}iframe{position:absolute;left:40px;top:40px;width:200px;height:100px;border:0}</style><iframe srcdoc="<p>Hi"></iframe>`,
+    steps: [{ canvas: [48, 16, 32], box: [48, 16, 32] }] },
+];
+
 function crop({ width, rgba }, { x, y, w, h }) {
   return Buffer.concat(Array.from({ length: h }, (_, i) => {
     const start = ((y + i) * width + x) * 4;
@@ -60,7 +81,10 @@ function crop({ width, rgba }, { x, y, w, h }) {
   }));
 }
 
-const server = createServer((_, res) => res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(html));
+const server = createServer((req, res) => {
+  const found = cases.find(({ path }) => path === req.url);
+  res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(found ? `<!doctype html><title>${found.path}</title>${found.html}` : html);
+});
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const url = `http://127.0.0.1:${server.address().port}/`;
 const data = mkdtempSync(join(homedir(), ".adm-"));
@@ -102,6 +126,26 @@ try {
     if (!pixels.equals(crop(adapted, bounds[id]))) changed.push(id);
   }
   assert.deepEqual(changed, [], "Adaptive Dark Mode changed chat artwork or unread indicators");
+  const scale = await page.eval("devicePixelRatio");
+  const matches = (want, got) => want === undefined || (want === "dark" ? got.every(v => v <= 80) : want.every((v, i) => Math.abs(v - got[i]) <= 3));
+  for (const { path, steps } of cases) {
+    await page.send("Page.navigate", { url: new URL(path, url).href });
+    for (const [index, { run, canvas, box }] of steps.entries()) {
+      const until = Date.now() + 10000;
+      while (await page.eval("document.readyState + location.pathname").catch(() => "") !== `complete${path}`) {
+        assert(Date.now() < until, `${path} never loaded`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (run) await page.eval(run);
+      let seen;
+      do {
+        const { width, rgba } = await capture();
+        const at = (x, y) => [...rgba.subarray((Math.round(y * scale) * width + Math.round(x * scale)) * 4).subarray(0, 3)];
+        seen = { canvas: at(20, 200), box: at(200, 120) };
+      } while (!(matches(canvas, seen.canvas) && matches(box, seen.box)) && Date.now() < until);
+      assert(matches(canvas, seen.canvas) && matches(box, seen.box), `${path} step ${index + 1}: wanted ${JSON.stringify({ canvas, box })}, saw ${JSON.stringify(seen)}`);
+    }
+  }
 } finally {
   page?.close();
   control?.close();

@@ -13,22 +13,43 @@ SCENARIOS = TESTS / "adaptive_dark" / "scenarios.cc"
 SERVICE = ROOT / "ac_adaptive_dark.cc"
 PATCH = REPO / "engine/patches/chromium-adaptive-dark-web-content.patch"
 HOOK = "g_ardia_adaptive_dark_web_content"
+AUTHORED_COLORS = TESTS / "adaptive_dark" / "authored_colors.cc"
+
+
+def compile_and_run(source, *flags):
+    with tempfile.TemporaryDirectory(prefix="ardia-adaptive-dark-") as directory:
+        executable = pathlib.Path(directory) / "adaptive_dark"
+        build = subprocess.run([
+            "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer",
+            *flags, "-x", "c++", "-", "-o", str(executable),
+        ], input=source, capture_output=True, text=True, timeout=180)
+        if build.returncode:
+            raise AssertionError(build.stderr)
+        return subprocess.run([str(executable)], capture_output=True, text=True, timeout=60)
 
 
 @unittest.skipUnless(shutil.which("clang++"), "clang++ is required")
 class AdaptiveDarkScenarioTests(unittest.TestCase):
     def test_the_policy_follows_dark_mode_the_default_and_each_site(self):
-        with tempfile.TemporaryDirectory(prefix="ardia-adaptive-dark-") as directory:
-            executable = pathlib.Path(directory) / "adaptive_dark"
-            build = subprocess.run([
-                "clang++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-g",
-                "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-fno-omit-frame-pointer",
-                "-I", str(ROOT.parents[2]), str(SCENARIOS), "-o", str(executable),
-            ], capture_output=True, text=True, timeout=180)
-            self.assertEqual(build.returncode, 0, build.stderr)
-            result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=60)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("adaptive dark scenarios passed", result.stdout)
+        result = compile_and_run(SCENARIOS.read_text(), "-I", str(ROOT.parents[2]))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("adaptive dark scenarios passed", result.stdout)
+
+    def test_a_page_that_is_already_dark_keeps_its_colors_and_never_flips(self):
+        after = "\n".join(line[1:] for line in PATCH.read_text().splitlines()
+                          if line.startswith((" ", "+")) and not line.startswith("+++"))
+        source = AUTHORED_COLORS.read_text()
+        for name, start, end in (
+            ("@ENGINE@", "  enum class AuthoredColors", "AuthoredColors::kKept;\n  }\n"),
+            ("@POLICY@", "bool IsDarkColor", "!IsDarkColor(text));\n}\n"),
+            ("@APPLY@", "bool PostStyleUpdateScope::ApplyAuthoredColors", "\n}\n"),
+        ):
+            offset = after.index(start)
+            source = source.replace(name, after[offset:after.index(end, offset) + len(end)])
+        result = compile_and_run(source)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("authored colors scenarios passed", result.stdout)
 
 
 class AdaptiveDarkWiringTests(unittest.TestCase):
@@ -53,6 +74,9 @@ class AdaptiveDarkWiringTests(unittest.TestCase):
         added = self.added()
         self.assertEqual(added.count("force_dark_mode_enabled ="), 2)
         self.assertIn("prefs_changed |= web_prefs->force_dark_mode_enabled != adaptive_dark;", added)
+
+    def test_the_decision_runs_before_transitions_start(self):
+        self.assertRegex(self.patch, r"\+  if \(ApplyPseudo\(\) \|\| ApplyAuthoredColors\(\)\) \{\n     return true;\n   \}\n   ApplyAnimations\(\);")
 
     def test_the_hook_never_reads_page_content(self):
         self.assertNotIn("ExecuteJavaScript", self.service)

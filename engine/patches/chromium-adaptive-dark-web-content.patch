@@ -109,3 +109,146 @@
 +    return ImageAutoDarkMode::Disabled(role);
 +  return ImageAutoDarkMode(role, true, type);
  }
+--- a/third_party/blink/renderer/core/css/post_style_update_scope.cc
++++ b/third_party/blink/renderer/core/css/post_style_update_scope.cc
+@@ -7,11 +7,56 @@
+ #include "third_party/blink/renderer/core/animation/css/css_animations.h"
+ #include "third_party/blink/renderer/core/animation/document_animations.h"
+ #include "third_party/blink/renderer/core/animation/element_animations.h"
++#include "third_party/blink/renderer/core/css/properties/longhands.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "third_party/blink/renderer/core/html/html_body_element.h"
++#include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
++#include "third_party/blink/renderer/core/layout/layout_view.h"
++#include "third_party/blink/renderer/core/style/computed_style.h"
+ 
+ namespace blink {
++
++namespace {
++
++bool IsDarkColor(const Color& color) {
++  return color.Red() * 299 + color.Green() * 587 + color.Blue() * 114 < 96000;
++}
++
++bool IsAlreadyDark(const Document& document, bool keeps_authored_colors) {
++  const StyleEngine& engine = document.GetStyleEngine();
++  const Element* root = document.documentElement();
++  if (!root || !root->GetComputedStyle() ||
++      engine.GetForcedColors() != ForcedColors::kNone) {
++    return false;
++  }
++  const ComputedStyle& canvas = document.GetLayoutView()->Style();
++  if (!canvas.VisitedDependentColor(GetCSSPropertyBackgroundColor())
++           .IsOpaque()) {
++    const HTMLFrameOwnerElement* owner = document.LocalOwner();
++    return !document.IsInMainFrame() && !canvas.HasBackgroundImage() &&
++           (owner ? owner->GetColorScheme() : engine.GetOwnerColorScheme()) ==
++               mojom::blink::ColorScheme::kLight;
++  }
++  const Element* body = document.FirstBodyElement();
++  if (!body || !body->GetComputedStyle()) {
++    return false;
++  }
++  const ComputedStyle& root_style =
++      *root->GetComputedStyle()->GetBaseComputedStyleOrThis();
++  const ComputedStyle& body_style =
++      *body->GetComputedStyle()->GetBaseComputedStyleOrThis();
++  const Color background =
++      (root_style.HasBackground() ? root_style : body_style)
++          .VisitedDependentColor(GetCSSPropertyBackgroundColor());
++  const Color text = body_style.VisitedDependentColor(GetCSSPropertyColor());
++  const bool unset_text = keeps_authored_colors && text == Color::kBlack;
++  return background.IsOpaque() && IsDarkColor(background) &&
++         (unset_text || !IsDarkColor(text));
++}
++
++}  // namespace
+ 
+ PostStyleUpdateScope* PostStyleUpdateScope::current_ = nullptr;
+ 
+@@ -48,7 +93,7 @@
+     return false;
+   }
+ 
+-  if (ApplyPseudo()) {
++  if (ApplyPseudo() || ApplyAuthoredColors()) {
+     return true;
+   }
+   ApplyAnimations();
+@@ -69,6 +114,35 @@
+     element->ApplyPendingBackdropPseudoElementUpdate();
+   }
+ 
++  return true;
++}
++
++bool PostStyleUpdateScope::ApplyAuthoredColors() {
++  using AuthoredColors = StyleEngine::AuthoredColors;
++  if (!document_.IsActive() || document_.Printing() ||
++      document_.Lifecycle().GetState() < DocumentLifecycle::kStyleClean) {
++    return false;
++  }
++  StyleEngine& engine = document_.GetStyleEngine();
++  if (!engine.IsForceDarkModeRequested()) {
++    engine.SetAuthoredColors(AuthoredColors::kAdapted);
++    return false;
++  }
++  const AuthoredColors current = engine.GetAuthoredColors();
++  const bool keeps = current == AuthoredColors::kKept;
++  if (current == AuthoredColors::kUnstable ||
++      (!keeps && !document_.GetLayoutView()->Style().ColorSchemeForced()) ||
++      IsAlreadyDark(document_, keeps) == keeps) {
++    return false;
++  }
++  if (!keeps) {
++    engine.SetAuthoredColors(AuthoredColors::kKept);
++  } else {
++    engine.SetAuthoredColors(kept_authored_colors_ ? AuthoredColors::kUnstable
++                                                   : AuthoredColors::kAdapted);
++  }
++  kept_authored_colors_ |= !keeps;
++  engine.PlatformColorsChanged();
+   return true;
+ }
+ 
+--- a/third_party/blink/renderer/core/css/post_style_update_scope.h
++++ b/third_party/blink/renderer/core/css/post_style_update_scope.h
+@@ -123,8 +123,10 @@
+   // Set to true by ApplyPseudo to prevent subsequent style recalc passes from
+   // adding things to PseudoData (which could cause infinite loops).
+   bool nullify_pseudo_data_ = false;
++  bool kept_authored_colors_ = false;
+ 
+   bool ApplyPseudo();
++  bool ApplyAuthoredColors();
+   void ApplyAnimations();
+ 
+   PseudoData* GetPseudoData() {
+--- a/third_party/blink/renderer/core/css/style_engine.h
++++ b/third_party/blink/renderer/core/css/style_engine.h
+@@ -803,7 +803,14 @@
+   mojom::blink::PreferredContrast GetPreferredContrast() const {
+     return preferred_contrast_;
+   }
+-  bool GetForceDarkModeEnabled() const { return force_dark_mode_enabled_; }
++  enum class AuthoredColors { kAdapted, kKept, kUnstable };
++  AuthoredColors GetAuthoredColors() const { return authored_colors_; }
++  void SetAuthoredColors(AuthoredColors colors) { authored_colors_ = colors; }
++  bool IsForceDarkModeRequested() const { return force_dark_mode_enabled_; }
++  bool GetForceDarkModeEnabled() const {
++    return force_dark_mode_enabled_ &&
++           authored_colors_ != AuthoredColors::kKept;
++  }
+   ForcedColors GetForcedColors() const { return forced_colors_; }
+   void UpdateColorSchemeBackground(bool color_scheme_changed = false);
+   Color ForcedBackgroundColor() const { return forced_background_color_; }
+@@ -1261,6 +1268,7 @@
+   Color forced_background_color_;
+ 
+   bool force_dark_mode_enabled_{false};
++  AuthoredColors authored_colors_{AuthoredColors::kAdapted};
+ 
+   friend class NodeTest;
+   friend class StyleCascadeTest;
