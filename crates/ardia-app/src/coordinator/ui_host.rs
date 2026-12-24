@@ -1392,6 +1392,8 @@ impl UiHost for AppCoordinator {
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
+        #[cfg(windows)]
+        crate::page_keys::page_may_focus(self, &tab_id)?;
         log::debug!("focusing the page of {tab_id}");
         if crate::webkit::page::has(&tab_id) {
             return crate::webkit::page::focus(&tab_id);
