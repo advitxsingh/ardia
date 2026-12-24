@@ -299,7 +299,12 @@ impl ConfigTheme {
     }
 
     pub fn reconcile(&self) -> bool {
+        let changed = self.read();
         self.publish_schemas(false);
+        changed
+    }
+
+    fn read(&self) -> bool {
         let mut used = UsedWatcher::default();
         let changed = {
             let _one_at_a_time = self.reconciling.lock();
@@ -483,7 +488,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
 }
 
 pub(crate) fn read_at_launch(theme: &ConfigTheme, coordinator: &Weak<AppCoordinator>) {
-    theme.reconcile();
+    theme.read();
     if let Some(c) = coordinator.upgrade() {
         c.post(AppCoordinator::end_launch_config_read);
     }

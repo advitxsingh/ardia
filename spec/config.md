@@ -390,7 +390,8 @@ and in Ardia's context menus. A name macOS doesn't have draws nothing.
 The app writes `config.schema.json` and `theme.schema.json` (JSON Schema 2020-12) to `<data dir>/config-schema/` at
 every launch, and into the config folder whenever it exists, rewriting only when the content changed (temp file and
 rename, replacing a symlinked schema rather than writing through it). A config folder that appears later gets the
-files it lacks. On Linux an existing config folder, wherever `XDG_CONFIG_HOME` puts it, also gets copies in its
+files it lacks. A launch reads `config.json` before it writes any of them, and a write that fails is only logged.
+On Linux an existing config folder, wherever `XDG_CONFIG_HOME` puts it, also gets copies in its
 `config-schema/` and in the `ardia` command's older folder when that exists: `$ARDIA_CONFIG_HOME/ardia/config/` for an
 absolute `ARDIA_CONFIG_HOME`, else its own `config/`.
 They are generated from the accepted setting keys (`CONFIG_SETTING_KEYS`, each with its row in
