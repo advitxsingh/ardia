@@ -1586,16 +1586,30 @@ test("hosted input waits for events without fixed sleeps", () => {
     "wait for the modifier callback after GPUI takes focus");
 });
 
+const layoutNamedKeys = (source) =>
+  matches(source, /\bkeystroke\s*\.\s*key\s*(?:\.\s*as_str\s*\(\s*\)\s*)?[!=]=\s*("(?:\\.|[^"\\])")/g);
+
 test("hosted input never presses a key whose name depends on the Mac's keyboard layout", () => {
   const source = withoutComments(read("crates/ardia-app/tests/macos_harnesses/hosted_input.rs"));
-  const letters = matches(source, /\bkeystroke\s*\.\s*key\s*(?:\.\s*as_str\s*\(\s*\)\s*)?[!=]=\s*("(?:\\.|[^"\\])")/g);
-  assert.deepEqual(letters, [], "GPUI names letters from the host layout; compare with a named key such as space or enter");
+  assert.deepEqual(layoutNamedKeys(source), [], "GPUI names letters from the host layout; compare with a named key such as space or enter");
   const code = maskLiterals(source).replace(/\bfn\s+CGEventCreateKeyboardEvent\b/g, "");
   const presses = [...code.matchAll(/\bCGEventCreateKeyboardEvent\b(?:\s*\(\s*[^,]*,\s*([^,]*?)\s*,)?/g)].map((match) => match[1]);
   assert.deepEqual(presses, ["key as u16"],
     "the host layout translates a CGEvent's key code; press through key_event_with_modifiers with explicit characters");
   assert.deepEqual(matches(code, /\benum\s+FixedKey\s*\{([^}]*)\}/g).map((keys) => keys.replace(/\s+/g, "")), ["Tab=48,Control=59,"],
     "a FixedKey is one every layout has in the same place");
+});
+
+test("attached macOS tests never expect a key name that depends on the Mac's keyboard layout", () => {
+  const source = withoutComments(read("third_party/gpui/gpui_platform/tests/attached_macos.rs"));
+  const letters = rustFns(source).flatMap(({ name, body }) => {
+    const recorded = matches(body, /\bassert_eq!\s*\(([\s\S]*?)\);/g)
+      .filter((args) => /\b(?:offered|keys)\s*\.\s*borrow\s*\(/.test(args))
+      .flatMap((args) => matches(args, /("(?:\\.|[^"\\])*")/g).filter((literal) => /^"(?:\\.|[^"\\])"$/.test(literal)));
+    const pressed = matches(body, /\bkey_event\s*\(\s*[^,]*,\s*c("(?:[^"\\ ]|\\["'\\])")/gu);
+    return [...layoutNamedKeys(body), ...recorded, ...pressed].map((letter) => `${name}: ${letter}`);
+  });
+  assert.deepEqual(letters, [], "GPUI names letters from the host layout; press and expect a named key such as space or enter, or count the keys");
 });
 
 test("macOS harness pages never pace the steps a test waits on with a repeating page timer", () => {
@@ -6176,6 +6190,12 @@ test("a summoned Little Ardia is brought to the Space being looked at before Ard
   assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
 });
 
+test("a summoned Little Ardia takes the keyboard when macOS gives it to a window on another display", () => {
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(links, "did_become_active"), /if summoned \{\s*show_hidden\(\);\s*give_opened_the_key\(\);\s*\}/);
+  assert.match(functionBody(links, "give_opened_the_key"), /order\.opened[^]*?let visible: bool = [^;]*isVisible\][^;]*;\s*let key: bool = [^;]*isKeyWindow\][^;]*;\s*if visible && !key \{[^}]*makeKeyWindow\]/);
+});
+
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
   const sources = hostedKeyboardSources();
   const broken = (key, from, to, nested) => {
@@ -6973,6 +6993,12 @@ test("the app, its launcher and its installer agree on which Windows errors are 
   const blocked = /BlockedByPolicy\(uint32_t error\)[\s\S]*?\n}/.exec(launcher)?.[0].match(/(?<=case )\w+/g) ?? [];
   assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
   assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
+});
+
+test("a Windows setup opened by hand asks for Ardia to be quit before anything else, and never closes a program by force", () => {
+  const setup = read("scripts/windows/installer/Ardia.iss");
+  assert.match(setup, /function PrepareToInstall\([\s\S]*?begin\s+Result := '';\s+if ArdiaLeftOpen then/);
+  assert.match(setup, /^CloseApplications=yes\s*$/m);
 });
 
 test("a message in a sheet is announced to screen readers, never only drawn", () => {

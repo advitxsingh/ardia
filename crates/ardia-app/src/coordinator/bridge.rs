@@ -371,6 +371,7 @@ pub struct Bridge {
     pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,
     pub gpui_requested: HashSet<WindowId>,
+    pub(crate) placed_windows: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub extension_lists_revision: u64,

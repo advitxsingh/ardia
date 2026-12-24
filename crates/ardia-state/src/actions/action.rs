@@ -609,6 +609,10 @@ pub enum Action {
         profile: ProfileId,
         urls: Vec<String>,
     },
+    DropHistoryPages {
+        profile: ProfileId,
+        urls: Vec<String>,
+    },
     ClearHistory {
         profile: ProfileId,
         since: Option<Millis>,

@@ -61,7 +61,89 @@ mod macos {
             display: None,
             little_size: [900.0, 640.0],
             pointer: None,
+            first_opening: false,
         }
+    }
+
+    fn reopened_windows_step_aside(run: &mut Run) {
+        let saved = |window: *mut AnyObject| {
+            let at = frame(window);
+            Frame::new(at.origin.x, at.origin.y, at.size.width, at.size.height)
+        };
+        let open = |at: Option<Frame>, first_opening: bool, name: &str| {
+            let made = window(0.0, 0.0, 400.0, 300.0, TITLED);
+            let placement = ardia_app::window_frames::Placement {
+                frame: at,
+                first_opening,
+                ..main_placement()
+            };
+            ardia_app::window_frames::place(handle(made), &placement);
+            let id = WindowId::new(name);
+            ardia_app::window_frames::watch(handle(made), id, WindowKind::Main, None, quiet_sink());
+            made
+        };
+        let wanted = Frame::new(200.0, 200.0, 640.0, 420.0);
+        let first = open(Some(wanted), true, "aside-first");
+        let at = frame(first);
+        let restored = open(Some(saved(first)), false, "aside-restored");
+        run.check(
+            "a window the app puts back lies exactly where it was",
+            saved(restored) == saved(first),
+        );
+        close(restored);
+        drain_main_queue();
+        let reopened = open(Some(saved(first)), true, "aside-reopened");
+        let aside = frame(reopened);
+        run.check(
+            "a reopened window opens further down and to the right of the one it would cover",
+            same_size(aside, at)
+                && aside.origin.x == at.origin.x + 28.0
+                && aside.origin.y == at.origin.y - 28.0,
+        );
+        let place = saved(reopened);
+        let mut last = reopened;
+        let mut stays = true;
+        for round in 0..10 {
+            close(last);
+            drain_main_queue();
+            last = open(Some(place), true, &format!("aside-{round}"));
+            stays &= saved(last) == place;
+        }
+        run.check("a window reopened ten times stays in its place", stays);
+        close(last);
+        drain_main_queue();
+        let back_to_first = || {
+            let placement = ardia_app::window_frames::Placement {
+                frame: Some(saved(first)),
+                ..main_placement()
+            };
+            ardia_app::window_frames::place(handle(first), &placement);
+        };
+        back_to_first();
+        let second = open(None, true, "aside-second");
+        back_to_first();
+        let covering = open(None, false, "aside-covering");
+        let covers = saved(covering) == saved(second);
+        close(covering);
+        drain_main_queue();
+        back_to_first();
+        let third = open(None, true, "aside-third");
+        let places = [first, second, third].map(saved);
+        run.check(
+            "the shift of macOS alone puts a third window exactly on the second",
+            covers,
+        );
+        run.check(
+            "a third window opened from the first one covers neither the first nor the second",
+            places[0] == wanted
+                && places[0] != places[1]
+                && places[0] != places[2]
+                && places[1] != places[2],
+        );
+        for made in [first, second, third] {
+            close(made);
+        }
+        drain_main_queue();
     }
 
     fn quiet_sink() -> ardia_app::window_frames::FrameSink {
@@ -998,6 +1080,8 @@ mod macos {
         close(second);
         close(first);
         drain_main_queue();
+
+        reopened_windows_step_aside(&mut run);
 
         let acted = window(200.0, 200.0, 640.0, 480.0, TITLED);
         let before = frame(acted);

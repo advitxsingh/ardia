@@ -47,6 +47,41 @@ unsafe fn frame_on(frame: Rect, screen: *mut AnyObject) -> Rect {
     }
 }
 
+fn upside_down(frame: Rect) -> Rect {
+    Rect {
+        y: -(frame.y + frame.h),
+        ..frame
+    }
+}
+
+unsafe fn step_aside(window: *mut AnyObject) {
+    let browsers: Vec<Retained<AnyObject>> = BOOK.with(|book| {
+        let book = book.borrow();
+        let browsers = book.watched.values().filter(|w| w.records_last_frame);
+        browsers.filter_map(|w| w.native.load()).collect()
+    });
+    let downward = |frame: NSRect| upside_down(rect(frame));
+    unsafe {
+        let open: Vec<Rect> = browsers
+            .iter()
+            .map(|browser| downward(msg_send![&**browser, frame]))
+            .collect();
+        let mut screen: *mut AnyObject = msg_send![window, screen];
+        if screen.is_null() {
+            screen = main_screen();
+        }
+        if screen.is_null() {
+            return;
+        }
+        let wanted = downward(msg_send![window, frame]);
+        let visible = downward(msg_send![screen, visibleFrame]);
+        let spot = ardia_state::window_fit::beside(wanted, &open, visible);
+        if spot != wanted {
+            let _: () = msg_send![window, setFrame: ns(upside_down(spot)), display: false];
+        }
+    }
+}
+
 fn mouse_location() -> NSPoint {
     unsafe { msg_send![objc2::class!(NSEvent), mouseLocation] }
 }
@@ -220,6 +255,9 @@ pub fn place(handle: NativeWindowHandle, placement: &Placement<'_>) -> Option<[f
             place_small(window, placement.little_size, placement.pointer)
         } else {
             place_main(window, placement.frame, placement.display);
+            if placement.first_opening {
+                step_aside(window);
+            }
             None
         }
     };
