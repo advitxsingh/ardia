@@ -400,8 +400,8 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
 
 impl CommandPanel {
     fn refresh_actions(&mut self, state: &BrowserState, cx: &gpui::App) {
+        let window = self.action_window.as_ref().map(|id| id.as_str());
         if self.actions.is_empty() {
-            let window = self.action_window.as_ref().map(|id| id.as_str());
             keybindings::with_hint_map(state, |map, platform, key| {
                 let prepare = |mut action: CommandAction| {
                     action.hint = map
@@ -423,7 +423,6 @@ impl CommandPanel {
                 if let Some((_, _, base)) = &self.base_actions {
                     self.actions.extend_from_slice(base);
                 }
-                active_tab_titles::retitle(&mut self.actions, state, window);
                 self.actions
                     .extend(window_actions(state, window).into_iter().map(prepare));
             });
@@ -433,6 +432,7 @@ impl CommandPanel {
                     .map(PreparedAction::new),
             );
         }
+        active_tab_titles::retitle(&mut self.actions, state, window);
         let fresh = crate::plugins::commands::actions(self.incognito, cx);
         let is_plugin = |action: &&CommandAction| crate::plugins::commands::is_action(&action.id);
         if self
@@ -2221,54 +2221,74 @@ mod tests {
 
     #[gpui::test]
     fn engine_and_pinned_rows_name_what_they_do_to_the_active_tab(cx: &mut gpui::TestAppContext) {
+        use crate::tests::support::Browser;
         use ardia_state::model::{PageEngine, TabPin};
 
         let (mut state, _, _, window) = start_world();
         let tab = state.active_tab(window.as_str()).unwrap().id.clone();
         let mut panel = cx.update(CommandPanel::new);
-        panel.action_window = Some(window.clone());
-        for (engine, engine_title, pin, pinned_title) in [
-            (
-                PageEngine::Chromium,
-                "Open Page in WebKit",
-                None,
-                "Move to Pinned",
-            ),
-            (
-                PageEngine::Webkit,
-                "Open Page in Chromium",
-                Some(TabPin::Row),
-                "Move out of Pinned",
-            ),
-        ] {
+        panel.action_window = Some(window);
+        cx.update(|cx| panel.refresh_actions(&state, cx));
+        let mac_engine_row = base_actions(Platform::Mac, false)
+            .into_iter()
+            .find(|row| row.id == "togglePageEngine")
+            .unwrap();
+        panel
+            .actions
+            .retain(|row| row.action().id != mac_engine_row.id);
+        panel.actions.push(PreparedAction::new(mac_engine_row));
+        let unpinned = (
+            PageEngine::Chromium,
+            "Open Page in WebKit",
+            None::<TabPin>,
+            "Move to Pinned",
+        );
+        let pinned = (
+            PageEngine::Webkit,
+            "Open Page in Chromium",
+            Some(TabPin::Row),
+            "Move out of Pinned",
+        );
+        for (engine, engine_title, pin, pinned_title) in [unpinned.clone(), pinned, unpinned] {
             let active = Arc::make_mut(Arc::make_mut(&mut state.tabs).get_mut(&tab).unwrap());
             active.engine = Some(engine);
             active.pin = pin;
-            let mut rows: Vec<_> = base_actions(Platform::Mac, false)
-                .into_iter()
-                .map(PreparedAction::new)
-                .collect();
-            active_tab_titles::retitle(&mut rows, &state, Some(window.as_str()));
-            let rows: Vec<_> = rows.iter().map(|row| row.action().clone()).collect();
-            let query = engine_title.to_lowercase();
-            let found = ardia_state::omnibox::suggest::match_actions(&query, &rows, 1);
-            assert_eq!(found[0].0.id, "togglePageEngine", "{query}");
-            assert_eq!(found[0].0.title, engine_title);
-
-            panel.actions.clear();
             cx.update(|cx| panel.refresh_actions(&state, cx));
-            let pinned = panel
-                .actions
-                .iter()
-                .map(|row| row.action())
-                .find(|row| row.id == "togglePinnedRow")
-                .unwrap();
-            assert_eq!(pinned.title, pinned_title);
-            assert!(pinned.hint.is_some());
+            let rows: Vec<_> = panel.actions.iter().map(|p| p.action().clone()).collect();
+            let query = engine_title.to_lowercase();
+            let found: Vec<_> = ardia_state::omnibox::suggest::match_actions(&query, &rows, 1)
+                .into_iter()
+                .map(|(row, _, _)| (row.id.as_str(), row.title.as_str()))
+                .collect();
+            assert_eq!(found, [("togglePageEngine", engine_title)]);
+            let pinned_row = rows.iter().find(|a| a.id == "togglePinnedRow").unwrap();
+            assert_eq!(pinned_row.title, pinned_title);
+            assert!(pinned_row.hint.is_some());
+            let (_, _, base) = panel.base_actions.as_ref().unwrap();
+            assert!(base.iter().any(|p| p.action().title == "Move to Pinned"));
             for title in [engine_title, pinned_title] {
                 let chinese = crate::i18n::lookup(crate::i18n::Locale::SimplifiedChinese, title);
                 assert!(chinese.is_some(), "{title}");
             }
+        }
+
+        let browser = Browser::open(cx);
+        browser.keys(cx, "cmd-t");
+        let tab = browser.active();
+        for (title, pin) in [
+            ("Move to Pinned", Some(TabPin::Row)),
+            ("Move out of Pinned", None),
+            ("Move to Pinned", Some(TabPin::Row)),
+        ] {
+            assert!(browser.view(cx, |view| view.panel().is_hero()));
+            browser.typed(cx, &title.to_lowercase());
+            let chosen = browser.view(cx, |view| view.panel().chosen().cloned());
+            assert!(
+                matches!(&chosen, Some(Suggestion::Action { title: shown, .. }) if shown == title),
+                "{title}: {chosen:?}"
+            );
+            browser.keys(cx, "enter");
+            assert_eq!(browser.state().tab(tab.as_str()).unwrap().pin, pin);
         }
     }
 
