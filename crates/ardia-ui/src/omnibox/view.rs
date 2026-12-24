@@ -33,7 +33,9 @@ use crate::omnibox::pulse::{
     FILL_DARK, FILL_LIGHT, REST, RING_DARK, RING_LIGHT, RING_WIDTH, RISE_MS, SETTLE_MS, pulse_ink,
     scope_brand_color,
 };
-use crate::omnibox::{CommandPanel, PanelKey, PanelMsg, other_open_tabs};
+use crate::omnibox::{
+    CommandPanel, PanelKey, PanelMsg, hero::closes_extension_popup, other_open_tabs,
+};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, entries_menu, sections};
 use crate::primitives::controls::{IconButton, PillButton, level_shadow};
 use crate::primitives::favicon::{favicon_of, render_favicon};
@@ -765,7 +767,6 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
     let next_emit = c.emit.clone();
     let previous_emit = c.emit.clone();
     let copy_emit = c.emit.clone();
-    let popup_emit = c.emit.clone();
     let leaves_scope = panel.scope.is_some() && panel.typed().is_empty();
     let look = super::motion::look();
     let live = look.as_ref().is_none_or(|look| look.live);
@@ -805,14 +806,10 @@ pub fn command_panel(c: &Chrome, panel: &CommandPanel) -> AnyElement {
         .when_some(dropped_files_land(c, panel).filter(|_| live), |this, to| {
             crate::window::page_overlays::takes_tab_drops(this, c, to)
         })
+        .when(variant.hero(), closes_extension_popup(c.emit.clone()))
         .when(live, |this| {
             this.occlude()
-                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                    cx.stop_propagation();
-                    if variant.hero() {
-                        popup_emit.send(Msg::CloseExtensionPopup, window, cx);
-                    }
-                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .capture_action(move |_: &AcceptCompletion, window, cx| {
                     cx.stop_propagation();
