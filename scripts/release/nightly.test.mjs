@@ -27,7 +27,7 @@ function world(changes = {}) {
   const w = {
     main: MAIN, head: MAIN, mainVersion: V5, mainBuild: 171, published: [V4], pulls: [], runs: [], gpui: { id: 5, status: "completed", sha: MAIN },
     keys: "published", artifacts: [{ id: 900, expired: false }], jobs: [{ name: "build", conclusion: "success" }], plan: [{ status: 0, stdout: "", stderr: "" }],
-    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", onMain: "", items: {}, queued: 3, issue: "open", shallow: "false", hidden: [], deploys: [{ id: 70, status: "completed", conclusion: "success", sha: MAIN }], siteJob: "success", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
+    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", writers: {}, onMain: "", items: {}, queued: 3, issue: "open", shallow: "false", hidden: [], deploys: [{ id: 70, status: "completed", conclusion: "success", sha: MAIN }], siteJob: "success", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
     assets: { [V4]: filesOf(V4), [V5]: filesOf(V5) }, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, lane: { mode: "normal" }, ...changes,
     files: { "version.env": versionEnv(V5, 171), [NOTES]: "---\ndate: 2026-12-22\nheadline: Fine.\n---\n\n## Fixed\n\n- **It works.**\n", ...changes.files },
   };
@@ -47,6 +47,8 @@ function world(changes = {}) {
     if (line.includes("/pulls?state=open")) return lines(w.pulls.map((pull) => ({ title: "", ...pull })));
     if (line.includes("/pulls/12 ")) return lines([{ body: w.bumpBody }]);
     if (line.includes("/pulls/13 ")) return lines([{ body: w.notesBody }]);
+    const [, pull, commits] = /\/pulls\/(\d+)(\/commits\S*)? /.exec(line) ?? [];
+    if (pull) return commits ? lines([]) : w.writers[pull] ? lines([{ title: "A fix", body: "", ...w.writers[pull] }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (/\/issues\/\d+ --jq \{state\}$/.test(line)) return lines([{ state: w.issue }]);
     if (line.includes("/actions/runs?status=queued")) return lines([w.queued]);
     if (line.includes("workflows/deploy.yml/runs")) return lines(w.deploys);
@@ -88,6 +90,8 @@ function world(changes = {}) {
       if (line === `git log --format=%s ${MAIN}`) return ok(`Nightly ${V5} (#12)\n${w.onMain}`);
       if (line === `git show ${MAIN}:version.env`) return ok(versionEnv(w.mainVersion, w.mainBuild));
       if (line === `git show ${OLD}:version.env`) return ok(versionEnv(w.oldVersion ?? V5, 171));
+      if (line === `git show ${MAIN}:.github/TEAM.td`) return ok("maintainer\nowner\n");
+      if (line === `git show ${MAIN}:.github/OWNER.td`) return ok("owner\n");
       if (line.startsWith("engine/engine-key.sh --platform ")) return ok(`key-${argv[2]}\n`);
       if (line.startsWith("git show ") && line.endsWith(".tsv")) return ok(`${w.keys === "published" ? `key-macos\tengine\tsha\nkey-linux\tengine\tsha` : "older\tengine\tsha"}\n`);
       if (line.endsWith("windows/engine/prebuilt.json")) return ok(JSON.stringify({ key: "key-win" }));
@@ -154,6 +158,7 @@ const STATES = {
   "the bump PR names a fix that isn't on main": [{ bumpBody: "The notes include #40 and #41.\n\nCloses #3\n\n<!-- bot -->\n#99", onMain: "Shared tabs (#40)", items: { 41: {}, 99: {} } }, 1, /blocked +notes +they describe work that isn't on main: #41 \(A fix\)\. Merge it/],
   "the notes credit a PR that merged elsewhere": [{ files: { [NOTES]: "- **It works.** Thanks, [@a](https://github.com/ardia-browser/ardia/pull/50).\n" }, items: { 50: { state: "closed", merged: true } } }, 1, /blocked +notes .*#50/],
   "the notes name an issue, a taken over PR and a merged one": [{ bumpBody: "See #60, #61 and #62.", onMain: "Done (#62)", items: { 60: { pull: false }, 61: { state: "closed" } } }, 0, /done +notes +no PR .* missing from main \(3 named, 1 items: check the others by hand\)[\s\S]*next +dry run/],
+  "the notes thank the person who carried a PR over": [{ files: { [NOTES]: "- **It works.** Thanks, [@maintainer](https://github.com/ardia-browser/ardia/pull/70).\n" }, onMain: "A fix (#70)", writers: { 70: { login: "maintainer", body: "Continues #71." }, 71: { login: "newcomer" } } }, 1, /blocked +notes +they leave out who wrote a change: #70 thanks @maintainer, but it continues #71: thank @newcomer/],
   "engines missing": [{ ...fresh, keys: "missing" }, 75, /waiting +engines .*prebuilt-engines\.tsv.*Engine CI.*\n +later +notes and bump, bump PR, notes, main's checks/, [V5]],
   "an engine-tables PR is open": [{ ...fresh, pulls: [{ number: 9, ref: "engine-tables/abc" }] }, 75, /waiting +engines +PR #9 .*by hand.*Land queue/, [V5]],
   "the bump can be written": [fresh, 0, /next +notes and bump[\s\S]*owner's word[\s\S]*Next: \S+nightly\.mjs 0\.2\.53-nightly\.5 --go/, [V5]],

@@ -9,6 +9,7 @@ import { parseArgs } from "node:util";
 import { gitIn, lookAtLane, writeLane } from "../agent/ci-lane.mjs";
 import { REPO } from "../lib/repo.mjs";
 import { HOLD_MINUTES, holdCi, reviewHold } from "./nightly-hold.mjs";
+import { COMMIT_FIELDS, PULL_FIELDS, handles, missingCredits } from "./note-credits.mjs";
 import { channelOf, feedFacts, versionSettings } from "./preflight.mjs";
 
 const USAGE = `usage: scripts/release/nightly.mjs [status] [<version>]    only reads: which step comes next, or what it waits for
@@ -184,6 +185,14 @@ async function survey(io, wanted, issue) {
       if (item?.pull && (item.state === "open" || item.merged)) missing.push(`#${number} (${item.title})`);
     }
     if (missing.length) return end("notes", "blocked", `they describe work that isn't on main: ${missing.join(", ")}. Merge it, or take it out of the notes`);
+    const people = (name) => handles(local("git", "show", `${main}:.github/${name}.td`));
+    const uncredited = await missingCredits(notes, {
+      pull: async (number) => (await github(`${API}/pulls/${number}`, PULL_FIELDS, { missing: true }))[0],
+      commits: (number) => github(`${API}/pulls/${number}/commits?per_page=100`, COMMIT_FIELDS, { all: true }),
+      team: people("TEAM"),
+      owner: people("OWNER"),
+    });
+    if (uncredited.length) return end("notes", "blocked", `they leave out who wrote a change: ${uncredited.join("; ")}`);
     return done("notes", `no PR named in them, or in the PRs that wrote them, is missing from main (${named.length} named, ${notes.match(/^- /gm)?.length ?? 0} items: check the others by hand)`);
   }
 
