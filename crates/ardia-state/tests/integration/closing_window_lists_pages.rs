@@ -2,6 +2,7 @@ use crate::common::{World, check_invariants, reloaded};
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::ids::{GroupId, TabId, WindowId};
 use ardia_state::model::{TabPin, restore_id};
+use ardia_state::splits::SplitSide;
 use std::sync::Arc;
 
 const HOME: &str = "https://home.example/";
@@ -158,6 +159,70 @@ fn a_page_only_the_closing_window_had_is_listed_as_a_regular_tab() {
                 assert!(entry.group.is_none(), "{case}");
                 assert_eq!(p.w.state.tabs[&kept].url, other, "{case}");
             }
+        }
+    }
+}
+
+#[test]
+fn a_page_only_one_window_ever_had_survives_whichever_window_closes() {
+    for kind in PINS {
+        for windows in [2, 3] {
+            for restarted in [false, true] {
+                for (closing, gone) in [(0, Y), (1, X)] {
+                    let mut p = Pinned::at_home(kind, windows);
+                    for (at, page) in [(0, Y), (1, X)] {
+                        let tab = p.copy(at);
+                        visit(&mut p.w, &tab, page);
+                        leave(&mut p.w, &p.windows[at]);
+                        let tabs = vec![p.copy(at)];
+                        p.w.act(Action::SleepTabs { tabs });
+                    }
+                    if restarted {
+                        p.w.state = reloaded(&p.w.state, p.w.now + 1);
+                    }
+                    let why = format!("{kind:?}, {windows} windows, restarted {restarted}, {gone}");
+                    p.close(closing);
+                    assert_eq!(listed(&p.w), [gone], "{why}");
+                    for _ in 0..2 {
+                        p.w.act(Action::ReopenClosed { window: None });
+                    }
+                    assert!(is_open(&p.w, X) && is_open(&p.w, Y), "{why}");
+                    check_invariants(&p.w.state);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_opened_in_a_split_is_listed_when_its_window_closes() {
+    for kind in PINS {
+        for shared_tabs in [false, true] {
+            let mut p = Pinned::at_home(kind, 2);
+            p.w.set_setting("shareTabsAcrossWindows", shared_tabs);
+            let tab = p.copy(1);
+            visit(&mut p.w, &tab, HOME);
+            let beside = p.w.open_tab(&p.windows[1].clone(), Z);
+            p.w.act(Action::DropIntoSplit {
+                tab: beside,
+                anchor: p.copy(1),
+                side: SplitSide::Right,
+            });
+            let split = copies_in(&p.w, &p.windows[1], &p.key);
+            let pane = split
+                .iter()
+                .find(|t| p.w.state.split_of(t.as_str()).is_some())
+                .expect("the pinned tab is in the split")
+                .clone();
+            p.w.act(Action::ActivateTab { tab: pane.clone() });
+            load(&mut p.w, &pane, Y);
+            let tab = p.copy(0);
+            visit(&mut p.w, &tab, X);
+            let why = format!("{kind:?}, shared tabs {shared_tabs}");
+            assert!(is_open(&p.w, X) && is_open(&p.w, Y), "{why}");
+            p.close(1);
+            assert_eq!(listed(&p.w), [Y], "{why}");
+            assert!(is_open(&p.w, X), "{why}");
         }
     }
 }
