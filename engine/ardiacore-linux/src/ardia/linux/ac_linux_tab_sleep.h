@@ -14,12 +14,12 @@ class WebContents;
 namespace ardiacore {
 
 inline constexpr int kLinuxSleepUnavailable = ardia::desktop::kDesktopSleepUnavailable;
-inline constexpr int kLinuxKeptByPostedDocument = 100;
-inline constexpr int kLinuxKeptByBeforeUnload = 101;
-inline constexpr int kLinuxKeptByDownload = 102;
-inline constexpr int kLinuxKeptByLiveConnection = 106;
-inline constexpr int kLinuxKeptByWebLock = 107;
-inline constexpr int kLinuxKeptByIndexedDBLock = 108;
+inline constexpr int kLinuxKeptByPostedDocument = ardia::desktop::kDesktopKeptByPostedDocument;
+inline constexpr int kLinuxKeptByBeforeUnload = ardia::desktop::kDesktopKeptByBeforeUnload;
+inline constexpr int kLinuxKeptByDownload = ardia::desktop::kDesktopKeptByDownload;
+inline constexpr int kLinuxKeptByLiveConnection = ardia::desktop::kDesktopKeptByLiveConnection;
+inline constexpr int kLinuxKeptByWebLock = ardia::desktop::kDesktopKeptByWebLock;
+inline constexpr int kLinuxKeptByIndexedDBLock = ardia::desktop::kDesktopKeptByIndexedDBLock;
 inline constexpr int kLinuxSleptPastSoftKeeps = ardia::desktop::kDesktopSleptPastSoftKeeps;
 inline constexpr double kLinuxSleepLongestHiddenSeconds = 7 * 24 * 60 * 60;
 

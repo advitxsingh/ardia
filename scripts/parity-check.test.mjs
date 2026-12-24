@@ -934,3 +934,59 @@ test("the shared feature catalog names the same settings, phone keys and desktop
     assert.equal(support === "DesktopOnly", desktopOnly, `${desktop} is desktop-only in both or neither`);
   }
 });
+
+test("a number that says why a tab stays awake means the same to every engine and to the app (#15795)", () => {
+  const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  const pairs = (text, pattern) => [...text.matchAll(pattern)].map((match) => [match[1], match[2]]);
+  const shared = pairs(source("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_sleep_core.h"), /\bkDesktopKeptBy(\w+)\s*=\s*(\d+);/g);
+  const number = new Map(shared.map(([reason, code]) => [reason, Number(code)]));
+  assert.ok(number.size >= 10, "the shared list of reasons moved: point this test at it");
+  assert.equal(new Set(number.values()).size, shared.length, "two reasons share a number");
+
+  const mac = /enum class DiscardVeto \{([^}]*)\}/.exec(source("engine/ardiacore/src/ardia/core/ac_discard_veto.h"))?.[1] ?? "";
+  const macReasons = pairs(mac, /\bk(\w+)\s*=\s*(\d+)/g);
+  assert.ok(macReasons.length >= 5, "the Mac's reasons moved: point this test at them");
+  for (const [reason, code] of macReasons) assert.equal(Number(code), number.get(reason), `the Mac's ${reason}`);
+
+  const hosts = {
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_tab_sleep.h": {
+      kLinuxKeptByPostedDocument: "PostedDocument",
+      kLinuxKeptByBeforeUnload: "BeforeUnload",
+      kLinuxKeptByDownload: "Download",
+      kLinuxKeptByLiveConnection: "LiveConnection",
+      kLinuxKeptByWebLock: "WebLock",
+      kLinuxKeptByIndexedDBLock: "IndexedDBLock",
+    },
+    "scripts/windows/engine/src/ardia/win/kept_pages.h": {
+      kOpensLivePage: "OpenedPage",
+      kUnsavedAfterUse: "BeforeUnload",
+      kHoldsWebLock: "WebLock",
+      kHoldsBlockingIndexedDBLock: "IndexedDBLock",
+      kLiveConnection: "LiveWebRTC",
+      kInspectedByAnotherClient: "DevToolsClient",
+    },
+  };
+  for (const [path, reasons] of Object.entries(hosts)) {
+    const own = pairs(source(path), /\binline constexpr int (k\w+)\s*=\s*([^;]+);/g)
+      .filter(([name]) => !/SleepUnavailable$|SleptPastSoftKeeps$/.test(name));
+    const taken = own.map(([name, value]) => [name, /^ardia::desktop::kDesktopKeptBy(\w+)$/.exec(value)?.[1] ?? value]);
+    assert.deepEqual(Object.fromEntries(taken), reasons, `${path}: take each reason from ac_desktop_sleep_core.h, never a number of its own`);
+    assert.doesNotMatch(source(path.replace(/\.h$/, ".cc")), /\bcodes\.push_back\(\s*\d/, `${path}: name the reason`);
+  }
+
+  const app = source("crates/ardia-app/src/tab_lifecycle/engine_codes.rs");
+  const arms = /fn engine_code_veto\(code: i32\) -> SleepVeto \{([\s\S]*?)\n\}/.exec(app)?.[1] ?? "";
+  const understood = new Map(pairs(arms, /^\s*([\d |]+) => SleepVeto::(\w+),/gm)
+    .flatMap(([codes, veto]) => codes.split("|").map((code) => [Number(code), veto])));
+  const meaning = {
+    PostedDocument: "PostedDocument",
+    BeforeUnload: "BeforeUnload",
+    Download: "Download",
+    CliHold: "CliSession",
+    LiveWebRTC: "LiveConnection",
+    LiveConnection: "LiveConnection",
+  };
+  for (const [reason, code] of number) {
+    assert.equal(understood.get(code) ?? "Other", meaning[reason] ?? "Other", `the app takes ${code} (${reason}) for something else`);
+  }
+});

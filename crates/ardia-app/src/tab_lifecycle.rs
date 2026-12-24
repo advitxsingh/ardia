@@ -2110,8 +2110,9 @@ pub(crate) mod tests {
         assert_eq!(engine_veto(&[7, 106]), Some(SleepVeto::LiveConnection));
         assert_eq!(engine_veto(&[107]), Some(SleepVeto::Other));
         assert_eq!(engine_veto(&[108]), Some(SleepVeto::Other));
+        assert_eq!(engine_veto(&[109]), Some(SleepVeto::Other));
         assert!(only_automatic_protections(&[6, 7, 101]));
-        assert!(only_automatic_protections(&[106, 107, 108]));
+        assert!(only_automatic_protections(&[106, 107, 108, 109]));
         assert!(!only_automatic_protections(&[104, 106]));
         assert!(!only_automatic_protections(&[104]));
         assert!(!only_automatic_protections(&[13, 104]));

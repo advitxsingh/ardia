@@ -163,7 +163,7 @@ class TabSleepTests(unittest.TestCase):
         self.assertIn('page->UsesWebRTC()', core)
         self.assertIn('WithLiveWebRTC(kept_awake, target->page.get())', core)
         windows = (ROOT.parent.parent / 'scripts/windows/engine/src/ardia/win/kept_pages.h').read_text()
-        self.assertIn('kLiveConnection = 104;', windows)
+        self.assertIn('kLiveConnection = ardia::desktop::kDesktopKeptByLiveWebRTC;', windows)
         for source in (mac, core):
             self.assertNotIn('Sticky', source)
             self.assertNotIn('ArdiaFrameHasLiveConnection', source)
