@@ -1,4 +1,3 @@
-mod active_tab_titles;
 pub mod chosen;
 pub mod enter_keys;
 pub mod frame;
@@ -12,6 +11,7 @@ pub mod motion;
 pub mod organize;
 pub mod provider_queries;
 pub mod pulse;
+mod row_titles;
 mod selection;
 mod start_rows;
 #[cfg(test)]
@@ -435,7 +435,7 @@ impl CommandPanel {
         let target = state
             .window(owner.as_str())
             .map_or(window, |_| Some(owner.as_str()));
-        active_tab_titles::retitle(&mut self.actions, state, target);
+        row_titles::retitle(&mut self.actions, state, target);
         let fresh = crate::plugins::commands::actions(self.incognito, cx);
         let is_plugin = |action: &&CommandAction| crate::plugins::commands::is_action(&action.id);
         if self
@@ -2296,13 +2296,115 @@ mod tests {
     }
 
     #[test]
+    fn a_row_that_already_applies_names_what_choosing_it_does() {
+        use serde_json::json;
+
+        let applied_titles = [
+            (Command::ToggleFullUrl, "Hide Full URL"),
+            (Command::ToggleTabLayout, "Show Tabs at Top"),
+            (Command::ToggleSidebarSide, "Sidebar on Left"),
+            (Command::ToggleAddressBar, "Show Address Bar in Toolbar"),
+            (Command::TogglePinnedFold, "Expand Pinned Tabs"),
+            (
+                Command::ToggleOpenLinksInLittleArdia,
+                "Open Links from Other Apps in Little Ardia",
+            ),
+            (
+                Command::ToggleJavaScriptFromAppleEvents,
+                "Disallow JavaScript from Apple Events",
+            ),
+            (Command::BookmarkPage, "Edit Bookmark"),
+        ];
+        let translated = |title: &str| {
+            crate::i18n::lookup(crate::i18n::Locale::SimplifiedChinese, title).is_some()
+        };
+        let (mut state, ids, _, window) = start_world();
+        let active = state.active_tab(window.as_str()).unwrap();
+        let (tab, profile) = (active.id.clone(), active.profile_id.clone());
+        let bookmark = ardia_state::actions::Action::AddBookmark {
+            profile: profile.clone(),
+            parent: None,
+            title: "Saved".into(),
+            url: "https://saved.com/".into(),
+        };
+        state.apply(bookmark, 100_000, &ids).unwrap();
+        let usual: Vec<_> = base_actions(Platform::Mac, false)
+            .into_iter()
+            .map(PreparedAction::new)
+            .collect();
+        let mut rows = usual.clone();
+        for applied in [false, true, true, false] {
+            let pick = |on: &'static str, off: &'static str| if applied { on } else { off };
+            let settings = Arc::make_mut(&mut state.settings);
+            for (key, value) in [
+                ("showFullUrl", json!(applied)),
+                ("allowJavaScriptFromAppleEvents", json!(applied)),
+                ("openLinksInLittleArdia", json!(!applied)),
+                ("tabLayout", json!(pick("sidebar", "top"))),
+                ("sidebarSide", json!(pick("right", "left"))),
+                ("addressBar", json!(pick("sidebar", "toolbar"))),
+            ] {
+                assert!(settings.set(key, &value).is_ok(), "{key}");
+            }
+            let shown = Arc::make_mut(&mut state.profiles)
+                .get_mut(&profile)
+                .unwrap();
+            Arc::make_mut(shown).pinned_collapsed = Some(applied);
+            let page = Arc::make_mut(&mut state.tabs).get_mut(&tab).unwrap();
+            Arc::make_mut(page).url = pick("https://saved.com/", "https://new.com/").into();
+
+            row_titles::retitle(&mut rows, &state, Some(window.as_str()));
+            let actions: Vec<_> = rows.iter().map(|row| row.action().clone()).collect();
+            for (command, applied_title) in applied_titles {
+                let at = actions.iter().position(|a| a.id == command.id()).unwrap();
+                let mut expected = usual[at].action().clone();
+                let query = expected.title.to_lowercase();
+                if applied {
+                    let usual_title =
+                        std::mem::replace(&mut expected.title, applied_title.to_owned());
+                    expected.keywords.push(usual_title);
+                }
+                assert_eq!(actions[at], expected);
+                let found = ardia_state::omnibox::suggest::match_actions(&query, &actions, 1);
+                assert_eq!(found[0].0.id, command.id(), "{query}");
+                assert!(translated(applied_title), "{applied_title}");
+            }
+        }
+
+        for spec in COMMANDS {
+            let Some(key) = spec.toggles else { continue };
+            let [off, on] = [false, true].map(|value| {
+                let settings = Arc::make_mut(&mut state.settings);
+                assert!(settings.set(key, &json!(value)).is_ok(), "{key}");
+                row_titles::retitle(&mut rows, &state, Some(window.as_str()));
+                let id = spec.command.id();
+                let row = rows.iter().find(|row| row.action().id == id).unwrap();
+                row.action().title.clone()
+            });
+            assert!(off != on || off.starts_with("Toggle "), "{key}: {off}");
+            assert!(translated(&off) && translated(&on), "{off}, {on}");
+        }
+        assert!(translated(
+            &Command::ToggleSidebar.spec().command_bar_title(None)
+        ));
+    }
+
+    #[test]
     fn the_command_bar_finds_commands_by_the_old_bars_keywords() {
         let actions = base_actions(Platform::current(), false);
-        for query in ["hide sidebar", "focus mode", "hotkeys", "dark mode"] {
+        for query in [
+            "hide sidebar",
+            "focus mode",
+            "auto-hide tabs",
+            "compact toolbar",
+            "hotkeys",
+            "dark mode",
+        ] {
             let found = ardia_state::omnibox::suggest::match_actions(query, &actions, 3);
             let ids: Vec<&str> = found.iter().map(|(a, _, _)| a.id.as_str()).collect();
             let expected = match query {
-                "hide sidebar" | "focus mode" => "toggleSidebar",
+                "hide sidebar" | "focus mode" | "auto-hide tabs" => "toggleSidebar",
+                "compact toolbar" => "toggleCompactToolbar",
                 "hotkeys" => "keyboardShortcuts",
                 _ => "setAppearance:dark",
             };

@@ -332,11 +332,9 @@ impl CommandSpec {
     }
 
     pub fn command_bar_title(&self, arg: Option<&str>) -> String {
-        let (bar, title) = match self.variant(arg) {
-            Some(v) => (v.bar_title, v.title),
-            None => (self.bar_title, self.title),
-        };
-        bar.map_or_else(|| title.trim_end_matches('…').to_owned(), str::to_owned)
+        let bar = self.variant(arg).map_or(self.bar_title, |v| v.bar_title);
+        let title = bar.unwrap_or_else(|| self.shown_title(arg).trim_end_matches('…'));
+        title.to_owned()
     }
 
     pub fn shown_symbol(&self, arg: Option<&str>) -> Option<&'static str> {
@@ -502,10 +500,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("sidebar.right")
         .off_in_little(),
     spec(Command::ToggleSidebar, "Auto-Hide Tabs")
+        .bar("Toggle Auto-Hide Tabs")
         .symbol("sidebar.left")
         .keys(&["⌘S", "⇧⌘L", "⇧⌘F"])
         .window_off(),
     spec(Command::ToggleCompactToolbar, "Compact Toolbar")
+        .bar("Toggle Compact Toolbar")
         .symbol("rectangle.compress.vertical")
         .toggles("compactToolbar")
         .off_in_little(),
