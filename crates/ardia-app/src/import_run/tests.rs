@@ -924,15 +924,28 @@ fn skipping_the_key_refuses_tabs_only_for_a_profile_dia_leaves_out() {
         (
             "Work",
             2,
-            "https://work.example/",
+            Some("https://work.example/"),
             vec!["tabs", "pinnedTabs"],
             vec!["Personal", "Work"],
         ),
-        ("Personal", 1, "dia://newtab", Vec::new(), vec!["Personal"]),
+        (
+            "Personal",
+            1,
+            Some("dia://newtab"),
+            Vec::new(),
+            vec!["Personal"],
+        ),
+        (
+            "Personal",
+            1,
+            None,
+            vec!["tabs", "pinnedTabs"],
+            vec!["Personal"],
+        ),
         (
             "Side project",
             1,
-            "dia://newtab",
+            Some("dia://newtab"),
             vec!["tabs", "pinnedTabs"],
             vec!["Personal"],
         ),
@@ -947,7 +960,7 @@ fn skipping_the_key_refuses_tabs_only_for_a_profile_dia_leaves_out() {
                 tabs: vec![dia_tabs::ScriptTab {
                     id: "tab".into(),
                     title: "Tab".into(),
-                    url: Some(url.into()),
+                    url: url.map(str::to_owned),
                     is_pinned: false,
                     is_focused: true,
                 }],
@@ -957,7 +970,10 @@ fn skipping_the_key_refuses_tabs_only_for_a_profile_dia_leaves_out() {
             Some(Ok(answer.clone()))
         })
         .unwrap();
-        assert_eq!(read[0].refused, refused, "Dia listed only {name}");
+        assert_eq!(
+            read[0].refused, refused,
+            "Dia listed only {name} at {url:?}"
+        );
         assert_eq!(
             read.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             brought

@@ -108,6 +108,7 @@ pub fn build(windows: &[ScriptWindow]) -> DiaTabsResult {
         tabs: Vec<ImportedTab>,
         pinned_keys: HashSet<String>,
         tab_keys: HashSet<String>,
+        still_loading: bool,
     }
     let mut order: Vec<String> = Vec::new();
     let mut profiles: HashMap<String, Accumulator> = HashMap::new();
@@ -129,10 +130,12 @@ pub fn build(windows: &[ScriptWindow]) -> DiaTabsResult {
                     tabs: Vec::new(),
                     pinned_keys: HashSet::new(),
                     tab_keys: HashSet::new(),
+                    still_loading: false,
                 }
             });
             for tab in &profile.tabs {
                 let url = tab.url.as_deref().unwrap_or_default().trim().to_owned();
+                acc.still_loading |= url.is_empty();
                 let Some(key) = is_web_url(&url).then(|| dedupe_key(&url)).flatten() else {
                     out.skipped += 1;
                     continue;
@@ -176,7 +179,9 @@ pub fn build(windows: &[ScriptWindow]) -> DiaTabsResult {
                 p.name
             };
             if p.pinned.is_empty() && p.tabs.is_empty() {
-                out.without_tabs.push(name);
+                if !p.still_loading {
+                    out.without_tabs.push(name);
+                }
                 return None;
             }
             Some(DiaTabsProfile {
