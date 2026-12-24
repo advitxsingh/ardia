@@ -26,9 +26,13 @@ enum Step {
     ServerTakenThenSettingWhileRestoring,
     ServerTakenThenUpdateWhileRestoring,
     NoAnswerWhileRestoring,
+    NoAnswerThenPluginRestarts,
+    NoAnswerThenPluginUpdates,
+    ServerTakenThenPluginRestarts,
+    ServerTakenThenPluginUpdates,
 }
 
-const STEPS: [Step; 20] = [
+const STEPS: [Step; 24] = [
     Step::Restart,
     Step::Crash,
     Step::AppUpdate,
@@ -49,6 +53,10 @@ const STEPS: [Step; 20] = [
     Step::ServerTakenThenSettingWhileRestoring,
     Step::ServerTakenThenUpdateWhileRestoring,
     Step::NoAnswerWhileRestoring,
+    Step::NoAnswerThenPluginRestarts,
+    Step::NoAnswerThenPluginUpdates,
+    Step::ServerTakenThenPluginRestarts,
+    Step::ServerTakenThenPluginUpdates,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -161,7 +169,7 @@ impl Machine {
                         machine.bench.manager.disable(CONTROL_PLUGIN);
                     }
                     Step::PluginUpdatesWhileRestoring => {
-                        machine.updated_while_running(&newer);
+                        machine.update_must_arrive(&newer);
                     }
                     Step::ServerTakenThenSettingWhileRestoring => {
                         machine.engine_says("off", 0, Some(STOPPED));
@@ -169,9 +177,34 @@ impl Machine {
                     }
                     _ => {
                         machine.engine_says("off", 0, Some(STOPPED));
-                        machine.updated_while_running(&newer);
+                        machine.update_must_arrive(&newer);
                     }
                 });
+            }
+            Step::NoAnswerThenPluginRestarts
+            | Step::NoAnswerThenPluginUpdates
+            | Step::ServerTakenThenPluginRestarts
+            | Step::ServerTakenThenPluginUpdates => {
+                *builds += 1;
+                let newer = format!("swapped {builds}");
+                self.engine_says("off", 0, Some(PUBLISH));
+                self.quit();
+                *self.answer.lock() = match step {
+                    Step::NoAnswerThenPluginRestarts | Step::NoAnswerThenPluginUpdates => {
+                        Answer::NoReply
+                    }
+                    _ => Answer::Refuses(STOPPED),
+                };
+                self.launch();
+                *self.answer.lock() = Answer::Starts;
+                match step {
+                    Step::NoAnswerThenPluginRestarts | Step::ServerTakenThenPluginRestarts => {
+                        self.plugin_restarts();
+                    }
+                    _ => {
+                        self.update_must_arrive(&newer);
+                    }
+                }
             }
             Step::NoAnswerWhileRestoring => {
                 self.engine_says("off", 0, Some(PUBLISH));
@@ -182,6 +215,15 @@ impl Machine {
                 *self.answer.lock() = Answer::Starts;
             }
         }
+    }
+
+    fn update_must_arrive(&self, newer: &str) {
+        let approved = self.saved_state(false).has("approved");
+        let updated = self.updated_while_running(newer);
+        assert!(
+            updated || !approved,
+            "the approved plugin wasn't updated to {newer}"
+        );
     }
 
     fn saved_state(&self, person_wants_it: bool) -> Saved {
@@ -252,6 +294,10 @@ fn must_be_off_until_the_next_launch(step: Step) -> bool {
         Step::ServerTakenThenSettingWhileRestoring
             | Step::ServerTakenThenUpdateWhileRestoring
             | Step::NoAnswerWhileRestoring
+            | Step::NoAnswerThenPluginRestarts
+            | Step::NoAnswerThenPluginUpdates
+            | Step::ServerTakenThenPluginRestarts
+            | Step::ServerTakenThenPluginUpdates
     )
 }
 
