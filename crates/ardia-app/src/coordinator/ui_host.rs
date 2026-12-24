@@ -34,6 +34,10 @@ impl UiHost for AppCoordinator {
         super::new_tab::dispatch_from_ui(self, action);
     }
 
+    fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
+        self.without_unsaved_work(tabs)
+    }
+
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
         self.conditional_dispatcher()
     }

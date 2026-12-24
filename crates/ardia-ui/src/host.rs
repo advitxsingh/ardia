@@ -228,6 +228,9 @@ pub type ConditionalDispatch =
 pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
+    fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
+        tabs
+    }
     fn conditional_dispatch(&self) -> ConditionalDispatch {
         let store = Arc::clone(self.store());
         Box::new(move |action, commits| matches!(store.dispatch_if(action, commits), Ok(Some(_))))

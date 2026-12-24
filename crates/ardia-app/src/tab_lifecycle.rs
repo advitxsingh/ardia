@@ -6,6 +6,7 @@ mod memory_pressure;
 mod menu_sleep;
 mod power_reading;
 pub mod pressure_budget;
+mod unsaved_work;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};

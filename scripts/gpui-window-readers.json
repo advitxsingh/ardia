@@ -111,7 +111,7 @@
     "crates/ardia-app/src/webkit/notifications.rs": ["webkit_notification_tab", "worker_window_for"]
   },
   "startsOnceShown": {
-    "crates/ardia-app/src/auto_clean_up.rs": ["clean_up_window", "sweep"]
+    "crates/ardia-app/src/auto_clean_up.rs": ["sweep"]
   },
   "givenShownState": {
     "crates/ardia-app/src/control_ops/menus/macos.rs": ["menu_bar_rows"],
