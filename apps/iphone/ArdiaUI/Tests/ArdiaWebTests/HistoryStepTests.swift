@@ -3,43 +3,39 @@ import Testing
 @testable import ArdiaWeb
 
 @Suite struct HistoryStepTests {
-  struct Case: Sendable {
-    var isHistory = true
-    var redirect = "https://b.test/"
-    var method = "GET"
-    var isStopped = false
-    var isLost = true
-    var reopens = true
-  }
-
   @Test(arguments: [
-    Case(),
-    Case(isHistory: false, isLost: false, reopens: false),
-    Case(redirect: "https://a.test/item", isLost: false, reopens: false),
-    Case(method: "POST", reopens: false),
-    Case(isStopped: true, reopens: false),
+    (true, "https://a.test/home", "https://b.test/", true),
+    (false, "https://a.test/home", "https://b.test/", false),
+    (true, "https://b.test/home", "https://b.test/", false),
+    (true, "https://a.test/home", "https://a.test/once", false),
+    (true, "https://a.test/home", "https://www.a.test:8443/", false),
+    (true, "https://a.test/home", "https://a.test/item", false),
   ])
-  func `only a history step back at its own address after a redirect is lost, and it reopens once`(_ test: Case) throws {
+  func `only a history step within a site, back at its own address after a redirect to another, may be lost`(isHistory: Bool, page: String, target: String, waits: Bool) throws {
     let item = try #require(URL(string: "https://a.test/item"))
-    let redirect = try #require(URL(string: test.redirect))
+    let redirect = URLRequest(url: try #require(URL(string: target)))
     var step = HistoryStep()
-    step.allowed(URLRequest(url: item), isHistory: test.isHistory)
-    step.started()
+    step.allowed(URLRequest(url: item), isHistory: isHistory)
+    step.started(from: URL(string: page))
     let early = step.returned(to: item)
     #expect(!early)
-    var request = URLRequest(url: redirect)
-    request.httpMethod = test.method
-    step.allowed(request, isHistory: test.isHistory)
-    if test.isStopped { step.stop() }
-    let lost = step.returned(to: item)
-    #expect(lost == test.isLost)
-    #expect(step.isLost == test.isLost)
-    #expect(step.redirect == (test.reopens ? redirect : nil))
+    step.allowed(redirect, isHistory: isHistory)
+    let returned = step.returned(to: item)
+    #expect(returned == waits)
+    #expect(step.redirect == (waits ? redirect : nil))
+
+    var healthy = step
+    healthy.pageAsked()
+    #expect(!healthy.isWaiting && healthy.redirect == nil)
+
+    var replaced = step
+    replaced.ended()
+    #expect(!replaced.isWaiting && replaced.redirect == nil)
+
     step.reopened()
-    #expect(step.isLost == test.isLost && step.redirect == nil)
-    step.ended()
-    #expect(!step.isLost)
-    let again = step.returned(to: item)
-    #expect(!again)
+    step.pageAsked()
+    #expect(step.isWaiting == waits && step.redirect == nil)
+    step.started(from: item)
+    #expect(!step.isWaiting)
   }
 }

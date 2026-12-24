@@ -203,9 +203,11 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
-- WebKit can lose a Back or Forward in a restored tab when the page now redirects to another site: the address returns to
-  the old page's and the load never ends. `HistoryStep` spots that and `WebTab` opens the redirect itself. A redirect chain
-  that really ends at the old address looks the same and is loaded once more, on purpose (#15546).
+- WebKit can lose a Back or Forward that asks the server and is now redirected to another site: the address returns to
+  the history page's and the load never ends. `HistoryStep` spots that and `WebTab` opens the redirect itself, once. A
+  healthy load can show the same sign, so it counts only when the page on screen is from the history page's site, the
+  redirect isn't, and the page answers a script before WebKit asks for another request. The policy callback in `WebTab`
+  isn't `async` for that reason: an async one ran after the answer (#15546).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar

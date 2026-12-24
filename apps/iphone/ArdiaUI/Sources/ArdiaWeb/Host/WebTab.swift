@@ -206,6 +206,7 @@ public final class WebTab: NSObject {
       webView.load(URLRequest(url: url))
     } else {
       webView.reload()
+      historyStep.ended()
     }
   }
 
@@ -218,19 +219,19 @@ public final class WebTab: NSObject {
     }
     historyStep.stop()
     webView?.stopLoading()
-    if historyStep.isLost { endLostLoad() }
+    if historyStep.isWaiting { endLostLoad() }
   }
 
   public func goBack() {
     session?.model?.personActed()
     state.failure = nil
-    webView?.goBack()
+    if webView?.goBack() != nil { historyStep.ended() }
   }
 
   public func goForward() {
     session?.model?.personActed()
     state.failure = nil
-    webView?.goForward()
+    if webView?.goForward() != nil { historyStep.ended() }
   }
 
   public func visitDespiteCertificate() {
@@ -687,21 +688,24 @@ public final class WebTab: NSObject {
 
   private func urlChanged(_ url: URL?) {
     guard let url else { return }
-    if let webView, webView.isLoading, historyStep.returned(to: url) { return redirectLost(in: webView) }
     if state.url != url {
       state.url = url
       session?.pageMoved(self)
     }
     commitMoveInPlace()
     securityChanged()
+    if let webView, webView.isLoading, historyStep.returned(to: url) { askIfLost(in: webView) }
   }
 
-  private func redirectLost(in view: WKWebView) {
-    guard let redirect = historyStep.redirect else { return endLostLoad() }
-    Task { [weak self, weak view] in
-      guard let self, let view, self.webView === view, self.historyStep.redirect == redirect else { return }
+  private func askIfLost(in view: WKWebView) {
+    guard !historyStep.isStopped else { return endLostLoad() }
+    let redirect = historyStep.redirect
+    view.evaluateJavaScript("1", in: nil, in: .defaultClient) { [weak self, weak view] answer in
+      guard case .success = answer, let self, let view, self.webView === view,
+        let lost = self.historyStep.redirect, lost == redirect else { return }
+      guard lost.httpMethod == "GET", let url = lost.url else { return self.endLostLoad() }
       self.historyStep.reopened()
-      view.load(URLRequest(url: redirect))
+      view.load(URLRequest(url: url))
     }
   }
 
@@ -898,7 +902,18 @@ public final class WebTab: NSObject {
 
 extension WebTab: WKNavigationDelegate {
   public func webView(
-    _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences
+    _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences,
+    decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+  ) {
+    if webView === self.webView, navigationAction.targetFrame?.isMainFrame ?? true { historyStep.pageAsked() }
+    Task {
+      let (policy, preferences) = await decide(navigationAction, preferences: preferences, in: webView)
+      decisionHandler(policy, preferences)
+    }
+  }
+
+  private func decide(
+    _ navigationAction: WKNavigationAction, preferences: WKWebpagePreferences, in webView: WKWebView
   ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
     guard webView === self.webView else { return (.cancel, preferences) }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
@@ -968,8 +983,11 @@ extension WebTab: WKNavigationDelegate {
     startedGeneration &+= 1
     isProvisional = true
     approvedTraversal = nil
-    historyStep.started()
-    if webView.isLoading { loadingChanged(true) }
+    historyStep.started(from: committedGeneration > 0 ? lastCommittedURL : nil)
+    if webView.isLoading, !state.isLoading {
+      loadingChanged(true)
+      urlChanged(webView.url)
+    }
     state.failure = nil
     refusedSite = nil
     snapshotTask?.cancel()
@@ -998,7 +1016,7 @@ extension WebTab: WKNavigationDelegate {
     pageChangedForFeatures()
     elementZapPageChanged()
     expandBar()
-    securityChanged()
+    urlChanged(webView.url)
     endRefreshIfDue()
     session?.pageCommitted(self)
     session?.commitNavigation(self, navigationId: navigationCounter, transition: transition)
