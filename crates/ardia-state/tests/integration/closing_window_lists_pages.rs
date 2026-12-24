@@ -227,6 +227,107 @@ fn a_sleeping_pin_closed_by_hand_with_its_window_is_never_listed_twice() {
     }
 }
 
+fn click(p: &mut Pinned, at: usize) {
+    let tab = p.copy(at);
+    p.w.act(Action::ActivateTab { tab });
+    let shown = p.copy(at);
+    if !p.w.state.tabs[&shown].page.has_page() {
+        let url = p.w.state.tabs[&shown].url.clone();
+        load(&mut p.w, &shown, &url);
+    }
+    leave(&mut p.w, &p.windows[at]);
+}
+
+fn rest(p: &mut Pinned, restart: bool) {
+    if restart {
+        p.w.state = reloaded(&p.w.state, p.w.now + 1);
+        return;
+    }
+    let open = p.w.state.tabs.values().filter(|t| t.page.has_page());
+    let tabs = open.map(|t| t.id.clone()).collect();
+    p.w.act(Action::SleepTabs { tabs });
+}
+
+#[test]
+fn a_row_left_behind_on_the_other_windows_page_is_listed_in_doubt() {
+    for kind in PINS {
+        for restart in [false, true] {
+            let mut p = Pinned::at_home(kind, 2);
+            let tab = p.copy(0);
+            visit(&mut p.w, &tab, X);
+            leave(&mut p.w, &p.windows[0]);
+            click(&mut p, 1);
+            click(&mut p, 0);
+            rest(&mut p, restart);
+            assert_eq!(p.w.state.tabs[&p.copy(1)].url, X, "{kind:?} {restart}");
+            let tab = p.copy(0);
+            visit(&mut p.w, &tab, Y);
+            p.close(1);
+            assert_eq!(listed(&p.w), [X], "{kind:?} {restart}");
+        }
+    }
+}
+
+#[test]
+fn a_tab_that_had_a_page_of_its_own_once_is_listed_in_doubt() {
+    for kind in PINS {
+        for restart in [false, true] {
+            let mut p = Pinned::holding(kind, &[X, Z]);
+            for at in [0, 1, 0] {
+                click(&mut p, at);
+            }
+            for _ in 0..3 {
+                rest(&mut p, restart);
+            }
+            assert_eq!(p.w.state.tabs[&p.copy(1)].url, X, "{kind:?} {restart}");
+            let tab = p.copy(0);
+            visit(&mut p.w, &tab, Y);
+            p.close(1);
+            assert_eq!(listed(&p.w), [X], "{kind:?} {restart}");
+        }
+    }
+}
+
+#[test]
+fn a_tab_used_since_it_was_opened_and_never_clicked_again_is_listed() {
+    for kind in PINS {
+        for restart in [None, Some(false), Some(true)] {
+            let mut w = World::new();
+            let windows = vec![w.open(), w.open()];
+            w.open_tab(&windows[0], FRONT);
+            let key = w.open_tab(&windows[1], HOME);
+            pin(&mut w, &key, kind);
+            load(&mut w, &key, X);
+            w.open_tab(&windows[1], FRONT);
+            let mut p = Pinned { w, windows, key };
+            if let Some(restart) = restart {
+                rest(&mut p, restart);
+            }
+            p.close(1);
+            let there = is_open(&p.w, X) || listed(&p.w) == [X];
+            assert!(there, "{kind:?}, restart {restart:?}");
+        }
+    }
+}
+
+#[test]
+fn a_page_a_command_opened_in_a_tab_nobody_clicked_is_kept() {
+    for kind in PINS {
+        for rests in [None, Some(false), Some(true)] {
+            let mut p = Pinned::at_home(kind, 2);
+            rest(&mut p, false);
+            let tab = p.copy(1);
+            load(&mut p.w, &tab, X);
+            if let Some(restart) = rests {
+                rest(&mut p, restart);
+            }
+            p.close(1);
+            let there = is_open(&p.w, X) || listed(&p.w) == [X];
+            assert!(there, "{kind:?}, restart {rests:?}");
+        }
+    }
+}
+
 #[test]
 fn a_page_opened_in_a_split_is_listed_when_its_window_closes() {
     for kind in PINS {
