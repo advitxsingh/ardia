@@ -4,11 +4,11 @@ pub(in crate::import_run) fn zen_session_failure(
     dir: &Path,
     problem: String,
 ) -> Option<Result<Vec<ImportedTab>, String>> {
-    let gone = problem == crate::import_readers::zen::NO_SESSION
-        || (dir.is_dir()
-            && crate::import_readers::zen::session_files(dir).is_empty()
-            && crate::import_readers::firefox::session_problem(dir).is_none());
-    (!gone).then_some(Err(problem))
+    let nothing_saved = dir.is_dir()
+        && (problem == crate::import_readers::zen::NO_SESSION
+            || (crate::import_readers::zen::session_files(dir).is_empty()
+                && crate::import_readers::firefox::session_problem(dir).is_none()));
+    (!nothing_saved).then_some(Err(problem))
 }
 
 pub(super) fn read_firefox(
@@ -41,7 +41,10 @@ pub(super) fn read_firefox(
     match sidebar {
         Some(Ok(sidebar)) if !sidebar.spaces.is_empty() => {
             if wants(plan, "favorites") {
-                read.favorites = Some(Ok(sidebar.essentials.clone()));
+                read.favorites = Some(match sidebar.newer_session_failure {
+                    Some(problem) if sidebar.essentials.is_empty() => Err(problem),
+                    _ => Ok(sidebar.essentials.clone()),
+                });
             }
             read.separate_essentials = Some(sidebar.separate_essentials);
             read.every_container = sidebar

@@ -13,6 +13,7 @@ pub struct ZenSidebar {
     pub essentials: Vec<ImportedTab>,
     pub separate_essentials: bool,
     pub favicons: Vec<super::favicons::ImportedFavicon>,
+    pub newer_session_failure: Option<String>,
 }
 
 impl Default for ZenSidebar {
@@ -22,6 +23,7 @@ impl Default for ZenSidebar {
             essentials: Vec::new(),
             separate_essentials: true,
             favicons: Vec::new(),
+            newer_session_failure: None,
         }
     }
 }
@@ -70,6 +72,7 @@ pub fn load(profile: &Path, profile_id: &str) -> Result<ZenSidebar, String> {
                     parsed = true;
                     sidebar.separate_essentials = separate;
                     if !sidebar.spaces.is_empty() {
+                        sidebar.newer_session_failure = failure;
                         return Ok(sidebar);
                     }
                 }
