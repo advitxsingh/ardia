@@ -223,6 +223,7 @@ public final class WebTab: NSObject {
       pendingState = nil
       pendingURL = nil
     }
+    awaitsStart = false
     webView?.stopLoading()
   }
 
@@ -728,7 +729,8 @@ public final class WebTab: NSObject {
     Task { [weak self, weak webView] in
       webView?.callAsyncJavaScript("return location.href", arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
         guard let self, let webView, self.webView === webView, self.committedGeneration == generation,
-          let address = try? result.get() as? String, address == url.absoluteString, url != self.lastCommittedURL else { return }
+          let address = try? result.get() as? String, address == url.absoluteString, url == webView.committedURL,
+          url != self.lastCommittedURL else { return }
         self.saveMoveInPlace(to: url)
         self.commitMoveInPlace()
       }

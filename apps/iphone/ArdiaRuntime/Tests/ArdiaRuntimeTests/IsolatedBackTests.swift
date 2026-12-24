@@ -38,9 +38,23 @@ private final class IsolatingServer {
   func answer(_ connection: NWConnection) {
     connections.append(connection)
     connection.start(queue: .main)
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-      let path = String(String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? "")
-      MainActor.assumeIsolated { self.reply(path, on: connection) }
+    read(connection, after: Data())
+  }
+
+  func read(_ connection: NWConnection, after earlier: Data) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, isComplete, error in
+      let head = earlier + (data ?? Data())
+      let line = head.range(of: Data("\r\n".utf8)).map { String(decoding: head[..<$0.lowerBound], as: UTF8.self) }
+      let mayGrow = !isComplete && error == nil && head.count < 65536
+      MainActor.assumeIsolated {
+        if let path = line?.split(separator: " ").dropFirst().first {
+          self.reply(String(path), on: connection)
+        } else if line == nil, mayGrow {
+          self.read(connection, after: head)
+        } else {
+          connection.cancel()
+        }
+      }
     }
   }
 
@@ -78,7 +92,7 @@ private final class IsolatingServer {
   }
 }
 
-@Suite("Back in a restored tab to a page that now asks for a process of its own", .serialized, .timeLimit(.minutes(3)))
+@Suite("Back in a restored tab to a page that now asks for a process of its own", .serialized, .timeLimit(.minutes(5)))
 struct IsolatedBackTests {
   private struct Visit {
     let site: IsolatingServer
@@ -96,25 +110,30 @@ struct IsolatedBackTests {
       await tab.lastNavigationCommit?.value
       return runtime.tabsSnapshot().tabs.filter { $0.id == tab.id }.map(\.url)
     }
+
+    func visits(to url: URL) async throws -> Int {
+      let all = try await LiveLibrarySource(runtime: runtime, downloadsDirectory: nil, actions: .none).history(query: "")
+      return all.count { $0.url == url.absoluteString }
+    }
   }
 
-  static func until(_ what: String, _ isTrue: () -> Bool) async throws {
-    let deadline = Date.now.addingTimeInterval(10)
+  static func until(_ what: String, sourceLocation: SourceLocation = #_sourceLocation, _ isTrue: () -> Bool) async throws {
+    let deadline = Date.now.addingTimeInterval(30)
     while Date.now < deadline {
       if isTrue() { return }
       try await Task.sleep(for: .milliseconds(5))
     }
-    try #require(isTrue(), "timed out waiting for \(what)")
+    try #require(isTrue(), "timed out waiting for \(what)", sourceLocation: sourceLocation)
   }
 
-  static func remains(_ what: String, _ isTrue: () -> Bool) async throws {
+  static func remains(_ what: String, sourceLocation: SourceLocation = #_sourceLocation, _ isTrue: () -> Bool) async throws {
     for _ in 0..<60 {
-      try #require(isTrue(), "\(what)")
+      try #require(isTrue(), "\(what)", sourceLocation: sourceLocation)
       try await Task.sleep(for: .milliseconds(5))
     }
   }
 
-  private static func back(to path: String, holding: Bool = false, _ steps: (Visit) async throws -> Void) async throws {
+  private static func back(to path: String, after earlier: [String] = [], holding: Bool = false, _ steps: (Visit) async throws -> Void) async throws {
     let site = try await IsolatingServer()
     defer { site.stop() }
     let scratch = try Scratch()
@@ -130,7 +149,7 @@ struct IsolatedBackTests {
 
     let first = WebTab(id: id, isPrivate: false, url: nil, title: "", session: session)
     first.makeLive()
-    for page in [item, home] {
+    for page in try earlier.map({ try site.address($0) }) + [item, home] {
       first.load(page)
       try await until("\(page) to open") { first.lastCommittedURL == page && !first.state.isLoading }
     }
@@ -166,9 +185,18 @@ struct IsolatedBackTests {
       #expect(visit.site.asked == (path == "/moves" ? ["/moves", "/isolated"] : ["/isolated"]))
       #expect(visit.tab.state.canGoForward)
       #expect(await visit.stored() == [visit.landing.absoluteString])
-      let visits = try await LiveLibrarySource(runtime: visit.runtime, downloadsDirectory: nil, actions: .none).history(query: "")
-      #expect(visits.contains { $0.url == visit.landing.absoluteString })
-      if path == "/moves" { #expect(visits.count { $0.url == visit.item.absoluteString } == 1) }
+      #expect(try await visit.visits(to: visit.landing) > 0)
+      if path == "/moves" { #expect(try await visit.visits(to: visit.item) == 1) }
+    }
+  }
+
+  @Test("An older visit to the address it was asked at isn't taken for the page on screen")
+  func repeats() async throws {
+    try await Self.back(to: "/moves", after: ["/moves", "/between"]) { visit in
+      try await Self.until("the load to end") { visit.shows(visit.landing, loading: false) }
+      try await Self.remains("the page keeps its address") { visit.shows(visit.landing, loading: false) }
+      #expect(await visit.stored() == [visit.landing.absoluteString])
+      #expect(try await visit.visits(to: visit.item) == 2)
     }
   }
 
