@@ -332,7 +332,8 @@ fn a_set_aside_session_is_read_again_before_a_backup_opens_instead() {
             let urls = state.tabs.values().map(|tab| tab.url.as_str());
             let saved: Vec<&str> = urls.filter(|url| !url.is_empty()).collect();
             assert_eq!(saved, [url]);
-            if let Some(release) = locked.release.lock().take() {
+            let release = locked.release.lock().take();
+            if let Some(release) = release {
                 release();
             }
         }
