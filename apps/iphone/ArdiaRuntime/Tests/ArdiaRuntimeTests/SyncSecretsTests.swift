@@ -1,6 +1,8 @@
 import ArdiaCoreKit
 import CryptoKit
+import CryptoTokenKit
 import Foundation
+import LocalAuthentication
 import Synchronization
 import Testing
 @testable import ArdiaRuntime
@@ -216,6 +218,28 @@ struct SyncSecretsTests {
     await #expect(throws: VaultKeyProblem.keyLost) { try await secrets.entropy(deviceId: device, reason: "Fill") }
     #expect(items[sealed] != nil)
     #expect(try secrets.startSecret(deviceId: device) == (try derived(entropy)))
+  }
+
+  @Test(
+    "Only a key or phrase that can never be used again reads as lost",
+    arguments: [
+      (CryptoKitError.authenticationFailure, .keyLost), (CryptoKitError.incorrectParameterSize, .keyLost),
+      (TKError(.corruptedData), .keyLost), (TKError(.objectNotFound), .keyLost), (KeychainProblem.missing, .keyLost),
+      (CryptoKitError.underlyingCoreCryptoError(error: -1), .failed), (TKError(.communicationError), .failed),
+      (TKError(.tokenNotFound), .failed), (KeychainProblem.failed(errSecNotAvailable), .failed), (CancellationError(), .failed),
+      (KeychainProblem.unavailable, .unavailable), (LAError(.notInteractive), .unavailable), (KeychainProblem.denied, .cancelled),
+      (TKError(.canceledByUser), .cancelled), (HPKE.Errors.ciphertextTooShort, .keyLost),
+    ] as [(any Error, VaultKeyProblem)])
+  func lostOnlyWhenPermanent(error: any Error, problem: VaultKeyProblem) {
+    #expect(EnclavePresenceKeys.problem(error) == problem)
+  }
+
+  @Test("The software key is tried only when the enclave key is missing")
+  func softwareKeyIsAFallback() throws {
+    #expect(try EnclavePresenceKeys.unlessMissing { () throws(KeychainProblem) -> Data in throw .missing } == nil)
+    #expect(throws: KeychainProblem.unavailable) {
+      try EnclavePresenceKeys.unlessMissing { () throws(KeychainProblem) -> Data in throw .unavailable }
+    }
   }
 
   @Test("Cancelling Face ID changes nothing, even before the phrase has moved")
