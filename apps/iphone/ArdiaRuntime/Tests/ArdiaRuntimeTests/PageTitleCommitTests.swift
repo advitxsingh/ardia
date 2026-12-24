@@ -246,6 +246,38 @@ struct StepWhileWaitingTests {
     }
   }
 
+  static func endSwipe(to item: WKBackForwardListItem?, in view: WKWebView) {
+    let willEnd = NSSelectorFromString("_webViewWillEndNavigationGesture:withNavigationToBackForwardListItem:")
+    if let delegate = view.navigationDelegate, delegate.responds(to: willEnd) { _ = delegate.perform(willEnd, with: view, with: item) }
+    if let item { view.go(to: item) }
+  }
+
+  @Test("A swipe moves through the same list, and one let go of early leaves the other site's page loading", arguments: [false, true])
+  func swipesKeepTheList(byLink: Bool) async throws {
+    let server = try await PageServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, stored in
+      let first = try server.address("/untitled"), home = try server.address("/titled")
+      for page in [first, home] {
+        tab.load(page)
+        try await PageTitleCommitTests.waitUntil("\(page)", stored) { $0.first == page.absoluteString && !view.isLoading }
+      }
+      let other = try server.address("/unanswered", host: "localhost")
+      try await Self.open(other, byLink: byLink, untilRequested: true, in: tab, server)
+      Self.endSwipe(to: nil, in: view)
+      try await Task.sleep(for: .milliseconds(300))
+      #expect(view.isLoading && view.url == other)
+      Self.endSwipe(to: view.backForwardList.backItem, in: view)
+      try await PageTitleCommitTests.waitUntil("the swipe back", stored) { $0.first == first.absoluteString && !view.isLoading }
+      #expect(Self.history(view) == [[], [first], [home]])
+
+      try await Self.open(other, byLink: byLink, untilRequested: true, in: tab, server)
+      Self.endSwipe(to: view.backForwardList.forwardItem, in: view)
+      try await PageTitleCommitTests.waitUntil("the swipe forward", stored) { $0.first == home.absoluteString && !view.isLoading }
+      #expect(Self.history(view) == [[first], [home], []])
+    }
+  }
+
   @Test("Back within the page ends the other site's load", arguments: [false, true])
   func stepWithinThePage(byLink: Bool) async throws {
     let server = try await PageServer()

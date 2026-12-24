@@ -952,6 +952,12 @@ extension WebTab: WKNavigationDelegate {
     }
   }
 
+  @objc(_webViewWillEndNavigationGesture:withNavigationToBackForwardListItem:)
+  func swipeWillEnd(_ webView: WKWebView, item: WKBackForwardListItem?) {
+    guard webView === self.webView else { return }
+    stopUnshownPage(ifCanStep: item != nil)
+  }
+
   public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     guard webView === self.webView else { return }
     startedGeneration &+= 1

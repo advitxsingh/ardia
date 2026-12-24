@@ -213,8 +213,9 @@ UI
 - Back or Forward while another page hasn't shown yet loses the tab's history in WebKit: the page moves and its list
   doesn't. So `goBack()` and `goForward()` in `WebTab` stop that page first, and only then: stopping a page that has
   shown would cut off what it still loads. `hasAllowedPage` is there because `isLoading` is false while a link to another
-  site waits to start. Two gaps are left: WebKit can ignore the stop in the few milliseconds around its policy answer or
-  a redirect, and a swipe goes straight to WebKit, so it still loses the history (#16068, #15927).
+  site waits to start. One gap is left: WebKit can ignore the stop in the few milliseconds around its policy answer or a
+  redirect (#16068). A swipe steps inside WebKit, so `swipeWillEnd` stops the page there: WebKit calls it right before the
+  step. It is WebKit SPI. If WebKit drops it, it is never called and a swipe loses the history again (#15927).
 - Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
