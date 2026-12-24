@@ -302,12 +302,16 @@ the candidate exists (`run_in_background`; about 40 minutes), and start 4c on th
 scripts/benchmarks/desktop/stable-gate.sh dist/<version>-rc/export/Ardia.app   # or CI's Ardia-<version>.dmg or .zip
 ```
 
+To prepare earlier than you time, run it twice with the same candidate, control and `--out`: `--only-prepare`, then
+`--prepared` within 10 hours. The second makes no template and exits 12 when the preparation is missing, old or for
+another build. A copy whose startup components from Google never install is made again, four times at most.
+
 It takes the perflab lock for the whole run, so no other agent's timing shares the Mac; while another job holds it, it
 waits up to `GATE_LOCK_WAIT` seconds (default 3600), then gives up with exit 75 without starting anything. The control
 is the newest published stable below the candidate (its DMG from GitHub; `--previous <version>` names one, `--control`
 takes any app). It refuses a nightly on either side (a nightly takes `quick-gate.sh`) and a candidate that isn't the
 GPUI app. Both copies are signed ad hoc and prepared once (`native-bench --only prepare`), then each round, in a new
-folder, runs `native-bench --prepared --only launch,session,windows --launch-runs 6 --runs 2` on both, interleaved,
+folder, runs `native-bench --prepared --only launch,session,windows,energy --launch-runs 6 --runs 2` on both, interleaved,
 and `gate-verdict.mjs` reads the rounds pooled: a row fails when the pooled ranges separate, or when it's worse in
 every round by more than the previous release's own round-to-round spread. Exit 0 pass, 1 a row fails, 2 a round is
 invalid (a phase, run or sample missing, or the rounds measuring different builds: rerun it), 10 no candidate or
