@@ -6,6 +6,8 @@ enum Event {
     ProgressFilled,
     Stop { still_loading: bool },
     Flush { still_loading: bool },
+    Committed,
+    Finished { still_loading: bool },
     Settled,
 }
 
@@ -15,31 +17,70 @@ const STILL: Event = Event::Stop {
 const ENDED: Event = Event::Stop {
     still_loading: false,
 };
+const LEFTOVER: Event = Event::Finished {
+    still_loading: true,
+};
+const FINISHED: Event = Event::Finished {
+    still_loading: false,
+};
 
-fn expected(history: &[Event]) -> (bool, bool) {
-    let Some(start) = history.iter().rposition(|event| *event == Event::Started) else {
-        return (false, false);
-    };
-    let load = &history[start + 1..];
-    let filled = load
-        .iter()
-        .position(|event| *event == Event::ProgressFilled)
-        .unwrap_or(load.len());
-    let lost = (filled..load.len()).find(|at| load[*at] == STILL);
-    let over = load.iter().enumerate().any(|(at, event)| {
-        *event == Event::Settled || (*event == ENDED && lost.is_none_or(|lost| at < lost))
-    });
-    let owes = filled < load.len() && lost.is_none() && load[..filled].contains(&STILL);
-    (!over && lost.is_some(), !over && owes)
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen {
+    dropped: bool,
+    owes_stop: bool,
+    shows_committed: bool,
 }
 
-fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usize) {
-    *seen += 1;
-    assert_eq!(
-        (load.dropped(), load.owes_stop()),
-        expected(history),
-        "{history:?}"
-    );
+fn seen(load: StoppedLoad) -> Seen {
+    Seen {
+        dropped: load.dropped(),
+        owes_stop: load.owes_stop(),
+        shows_committed: load.shows_committed(),
+    }
+}
+
+fn position(events: &[Event], wanted: Event) -> Option<usize> {
+    events.iter().position(|event| *event == wanted)
+}
+
+fn expected(history: &[Event]) -> Seen {
+    let Some(start) = history.iter().rposition(|event| *event == Event::Started) else {
+        return Seen::default();
+    };
+    let mut current = Seen::default();
+    for (commits, part) in history[start + 1..]
+        .split(|event| *event == Event::Committed)
+        .enumerate()
+    {
+        let committed = commits > 0;
+        let filled = position(part, Event::ProgressFilled).unwrap_or(part.len());
+        let lost = if committed {
+            position(part, LEFTOVER)
+        } else {
+            position(&part[filled..], STILL).map(|at| filled + at)
+        };
+        let before_lost = &part[..lost.unwrap_or(part.len())];
+        if part.contains(&Event::Settled)
+            || before_lost.contains(&ENDED)
+            || (committed && before_lost.contains(&FINISHED))
+        {
+            return Seen::default();
+        }
+        current = Seen {
+            dropped: lost.is_some(),
+            owes_stop: !committed
+                && filled < part.len()
+                && lost.is_none()
+                && part[..filled].contains(&STILL),
+            shows_committed: committed || lost.is_some(),
+        };
+    }
+    current
+}
+
+fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, walked: &mut usize) {
+    *walked += 1;
+    assert_eq!(seen(load), expected(history), "{history:?}");
     if left == 0 {
         return;
     }
@@ -54,6 +95,9 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
         Event::Flush {
             still_loading: false,
         },
+        Event::Committed,
+        LEFTOVER,
+        FINISHED,
         Event::Settled,
     ] {
         let mut next = load;
@@ -64,6 +108,15 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
             }
             Event::ProgressFilled => {
                 assert_eq!(next.progress_filled(), next.owes_stop(), "{history:?}");
+                event
+            }
+            Event::Committed => {
+                next.committed();
+                event
+            }
+            LEFTOVER if load.dropped() => continue,
+            Event::Finished { still_loading } => {
+                next.finished(still_loading);
                 event
             }
             Event::Settled => {
@@ -84,14 +137,14 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usi
             }
         };
         history.push(recorded);
-        walk(next, history, left - 1, seen);
+        walk(next, history, left - 1, walked);
         history.pop();
     }
 }
 
 #[test]
-fn every_order_of_events_ends_only_a_stopped_load_whose_old_process_let_go() {
-    let mut seen = 0;
-    walk(StoppedLoad::default(), &mut Vec::new(), 7, &mut seen);
-    assert!(seen > 50_000, "walked only {seen} histories");
+fn every_order_of_events_ends_only_a_load_webkit_let_go_of_without_saying_so() {
+    let mut walked = 0;
+    walk(StoppedLoad::default(), &mut Vec::new(), 7, &mut walked);
+    assert!(walked > 1_000_000, "walked only {walked} histories");
 }

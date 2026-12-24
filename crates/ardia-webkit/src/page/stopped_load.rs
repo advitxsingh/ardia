@@ -4,6 +4,7 @@ enum Stage {
     Idle,
     Provisional,
     HandedOver,
+    Committed,
     Dropped,
 }
 
@@ -19,6 +20,22 @@ impl StoppedLoad {
             stage: Stage::Provisional,
             stopped: false,
         };
+    }
+
+    pub fn committed(&mut self) {
+        if self.stage != Stage::Idle {
+            self.stage = Stage::Committed;
+        }
+    }
+
+    pub fn finished(&mut self, still_loading: bool) {
+        if self.stage == Stage::Committed {
+            self.stage = if still_loading {
+                Stage::Dropped
+            } else {
+                Stage::Idle
+            };
+        }
     }
 
     pub fn settled(&mut self) -> bool {
@@ -52,6 +69,10 @@ impl StoppedLoad {
 
     pub fn dropped(self) -> bool {
         self.stage == Stage::Dropped
+    }
+
+    pub fn shows_committed(self) -> bool {
+        matches!(self.stage, Stage::Committed | Stage::Dropped)
     }
 }
 

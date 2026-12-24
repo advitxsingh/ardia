@@ -50,6 +50,7 @@ define_class!(
 
             #[unsafe(method(webView:didFinishNavigation:))]
             unsafe fn finished(&self, web: &WKWebView, navigation: Option<&WKNavigation>) {
+                note_finished(self, web);
                 if self.finish_site_data_navigation(navigation) {
                     self.emit(WebKitEvent::PendingLoadEnded);
                 }
@@ -83,6 +84,7 @@ define_class!(
                 _navigation: Option<&WKNavigation>,
                 error: &NSError,
             ) {
+                note_finished(self, web);
                 load_failed(self, web, error, true);
             }
 

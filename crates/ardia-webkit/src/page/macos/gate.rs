@@ -142,6 +142,11 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
     }
 }
 
+pub(super) fn note_finished(delegate: &PageDelegate, web: &WKWebView) {
+    let loading = still_loading(web);
+    delegate.track_stop(|load| load.finished(loading));
+}
+
 pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     delegate.track_stop(StoppedLoad::stop_pressed);
     unsafe { web.stopLoading() };

@@ -357,7 +357,14 @@ impl PageDelegate {
     }
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
-        self.track_stop(StoppedLoad::settled);
+        let showing_error = known_safety(self, |s| s.showing_error).unwrap_or(false);
+        self.track_stop(|load| {
+            if showing_error {
+                load.settled();
+            } else {
+                load.committed();
+            }
+        });
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);
@@ -372,9 +379,7 @@ impl PageDelegate {
         self.ivars().find.borrow_mut().active = 0;
         self.ivars().reported_theme.replace(None);
         self.ivars().sampled_tint_counted.set(false);
-        self.ivars()
-            .error_document
-            .set(known_safety(self, |s| s.showing_error).unwrap_or(false));
+        self.ivars().error_document.set(showing_error);
         let next = self.ivars().committed_document.get().saturating_add(1);
         self.ivars().committed_document.set(next);
         *self.ivars().committed_origin.borrow_mut() = crate::site_settings::origin_of(&url);
