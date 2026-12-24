@@ -1,6 +1,5 @@
-use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::Path;
+use std::fs;
+use std::io;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -131,19 +130,15 @@ fn set_aside_sessions(dir: &DataDir) -> Vec<SetAside> {
         .collect()
 }
 
-fn read_up_to_the_limit(path: &Path) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(Limits::SESSION.max_bytes as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn set_aside_session(dir: &DataDir, stamp: &str) -> Option<Vec<u8>> {
-    let path = dir.root().join(RECOVERY_FOLDER).join(stamp).join(SESSION);
-    fs::symlink_metadata(&path)
-        .is_ok_and(|found| found.is_file())
-        .then(|| read_up_to_the_limit(&path).unwrap_or_default())
+fn set_aside_session(dir: &DataDir, stamp: &str) -> Result<Option<String>, PersistError> {
+    let folder = dir.root().join(RECOVERY_FOLDER).join(stamp);
+    if !fs::symlink_metadata(folder.join(SESSION)).is_ok_and(|found| found.is_file()) {
+        return Ok(None);
+    }
+    match DataDir::new(folder).read_again(SESSION, Limits::SESSION.max_bytes) {
+        Err(PersistError::Json(_)) => Ok(Some(String::new())),
+        read => Ok(read?.map(|bytes| String::from_utf8(bytes).unwrap_or_default())),
+    }
 }
 
 fn tried(dir: &DataDir) -> Option<Try> {
@@ -164,13 +159,13 @@ fn reopen(
     first_try: bool,
     write_session: impl FnOnce(&str) -> Result<bool, PersistError>,
 ) -> Result<bool, PersistError> {
-    let Some(session) = set_aside_session(dir, stamp) else {
+    let Some(session) = set_aside_session(dir, stamp)? else {
         return Ok(false);
     };
     let Try { stamp, known } = Try::of(stamp, found);
     let memory = json!({ "setAside": stamp, "known": known }).to_string();
     dir.write_atomic(TRIED, memory.as_bytes())?;
-    let written = write_session(&String::from_utf8(session).unwrap_or_default());
+    let written = write_session(&session);
     if written.is_err() && first_try && !dir.exists(SESSION) {
         let _ = forget_the_try(dir);
     }
