@@ -225,7 +225,7 @@ public final class SyncCoordinator {
       return nil
     case .migrated(var adopted):
       if adopted.deviceId == current.deviceId {
-        adopted.ghosts = SyncStopping.unique(current.ghosts + adopted.ghosts, excluding: adopted.deviceId)
+        adopted.ghosts = SyncStopping.unique(adopted.ghosts + current.ghosts, excluding: adopted.deviceId)
         try? pairingStore.save(adopted)
       } else {
         try? SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
@@ -804,7 +804,7 @@ public final class SyncCoordinator {
       return await reconnect(to: url, bookmark: bookmark, pairing: pairing, secret: secret)
     }
     guard let entropy = pendingEntropy else {
-      folderProblem = String(localized: "Add the code from your Mac first.")
+      folderProblem = String(localized: "Add the code from your computer first.")
       return false
     }
     let check = await Self.check(secret: entropy, folder: url)
@@ -835,10 +835,12 @@ public final class SyncCoordinator {
       guard !Task.isCancelled else { return false }
       await setAsideDamagedSession()
       guard !Task.isCancelled else { return false }
-      let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
+      let stopping = SyncStopping.read(directory: paths.sync)
+      let stopped = stopping.list?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let retiring = (try? LegacySyncPairing.retiring(directory: paths.sync)) ?? []
-      let ghosts = SyncStopping.unique(replaced + retiring, excluding: deviceId)
+      let kept = [self.pairing?.deviceId, stopping.list?.pending?.deviceId].compactMap(\.self) + retiring
+      let ghosts = SyncStopping.unique(kept + replaced, excluding: deviceId)
       try syncPrepareFresh(store: ProtectedLocalStore(directory: paths.sync), deviceId: deviceId, ghosts: ghosts)
       let pairing = SyncPairing(
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,
@@ -846,7 +848,7 @@ public final class SyncCoordinator {
       try pairingStore.save(pairing)
       pairingUnread = false
       for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
-      SyncStopping.clear(directory: paths.sync)
+      stopping.clear()
       LegacySyncPairing.clearRetiring(directory: paths.sync)
       self.pairing = pairing
       installed = true
@@ -890,7 +892,7 @@ public final class SyncCoordinator {
     let check = await Self.check(secret: secret, folder: url)
     guard !Task.isCancelled else { return false }
     guard check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
+      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
       return false
     }
     var updated = pairing
@@ -914,7 +916,7 @@ public final class SyncCoordinator {
     let check = await Self.check(secret: secret, folder: url)
     guard !Task.isCancelled else { return false }
     guard check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
+      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
       health = .folderProblem
       return false
     }

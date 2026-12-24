@@ -12,6 +12,7 @@ pub mod edge_peek;
 pub mod empty_field;
 pub mod folders;
 pub mod footer;
+mod footer_corner;
 pub mod group_list;
 pub mod header;
 pub mod header_room;
@@ -32,6 +33,7 @@ pub mod peek_backdrop;
 pub mod pinned_grid;
 pub mod pinned_split;
 pub mod resize;
+mod row_hit;
 pub mod row_look;
 pub mod scroll_edge;
 pub mod scroll_hold;
@@ -950,7 +952,7 @@ fn native_rows(
                 .gap(px(sidebar::row_gap()))
                 .child(list_motion::section_edge_probe(
                     c.window.id.as_str(),
-                    c.window.profile_id.as_str(),
+                    profile.as_str(),
                     list_motion::SectionEdge::ListTop,
                 ))
                 .when(inline_new_tab && new_tab_shown && new_tab_at_top, |this| {

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use super::firefox::{decompress_mozlz4, session_file};
+use super::firefox::{decompress_mozlz4, session_file, session_problem};
 use super::sqlite::Snapshot;
 use super::{ImportedTab, PinNode, SpaceSuggestion, hex};
 
@@ -13,6 +13,7 @@ pub struct ZenSidebar {
     pub essentials: Vec<ImportedTab>,
     pub separate_essentials: bool,
     pub favicons: Vec<super::favicons::ImportedFavicon>,
+    pub newer_session_failure: Option<String>,
 }
 
 impl Default for ZenSidebar {
@@ -22,6 +23,7 @@ impl Default for ZenSidebar {
             essentials: Vec::new(),
             separate_essentials: true,
             favicons: Vec::new(),
+            newer_session_failure: None,
         }
     }
 }
@@ -50,14 +52,12 @@ pub fn session_files(profile: &Path) -> Vec<PathBuf> {
 
 pub const NO_SESSION: &str = "No Zen session in this profile";
 
-pub fn load(
-    profile: &Path,
-    profile_id: &str,
-    rasterize: fn(&[u8]) -> Option<Vec<u8>>,
-) -> Result<ZenSidebar, String> {
+pub type Rasterize = fn(&[u8]) -> Option<Vec<u8>>;
+
+pub fn load(profile: &Path, profile_id: &str, rasterize: Rasterize) -> Result<ZenSidebar, String> {
     let files = session_files(profile);
     if files.is_empty() {
-        return Err(NO_SESSION.into());
+        return Err(session_problem(profile).unwrap_or_else(|| NO_SESSION.into()));
     }
     let separate = separate_essentials(profile);
     let mut failure = None;
@@ -74,11 +74,15 @@ pub fn load(
                     parsed = true;
                     sidebar.separate_essentials = separate;
                     if !sidebar.spaces.is_empty() {
+                        sidebar.newer_session_failure = failure;
                         return Ok(sidebar);
                     }
                 }
                 Err(problem) => {
-                    failure.get_or_insert(problem);
+                    let vanished = profile.is_dir() && super::confirmed_absent(file);
+                    if !parsed && !vanished {
+                        failure.get_or_insert(problem);
+                    }
                 }
             }
         }
@@ -90,7 +94,7 @@ pub fn load(
             break;
         }
     }
-    if !parsed && let Some(failure) = failure {
+    if let Some(failure) = failure {
         return Err(failure);
     }
     Ok(ZenSidebar {
@@ -555,10 +559,7 @@ fn icon_png(
     if subtype.starts_with(';') || subtype.is_empty() || payload.len() > limit.div_ceil(3) * 4 {
         return None;
     }
-    let data = STANDARD
-        .decode(payload)
-        .ok()
-        .filter(|d| !d.is_empty() && d.len() <= limit)?;
+    let data = STANDARD.decode(payload).ok().filter(|d| d.len() <= limit)?;
     if data.starts_with(&super::favicons::PNG_SIGNATURE) {
         return Some(payload.to_owned());
     }
@@ -699,6 +700,21 @@ mod tests {
         .unwrap();
         assert_eq!(sidebar.favicons.len(), 1);
         assert_eq!(sidebar.favicons[0].page, "https://svg.example/");
+    }
+
+    #[test]
+    fn a_corrupt_session_fails_only_when_no_newer_one_was_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("zen-sessions.jsonlz4");
+        let backup = dir.path().join("zen-sessions-backup/clean.jsonlz4");
+        std::fs::create_dir(backup.parent().unwrap()).unwrap();
+        let empty = crate::firefox::mozlz4(br#"{"spaces": [], "tabs": []}"#);
+        std::fs::write(&main, b"not a session").unwrap();
+        std::fs::write(&backup, &empty).unwrap();
+        assert!(load(dir.path(), "zen", |_| None).is_err());
+        std::fs::write(&main, &empty).unwrap();
+        std::fs::write(&backup, b"not a session").unwrap();
+        assert_eq!(load(dir.path(), "zen", |_| None), Ok(ZenSidebar::default()));
     }
 
     #[test]
