@@ -449,27 +449,6 @@ fn front_window_showing(state: &BrowserState, profile: &ProfileId) -> Option<Win
         .cloned()
 }
 
-fn host_of(url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-        .map(|_| &url[url.find("://").map_or(0, |i| i + 3)..]);
-    let Some(rest) = rest else {
-        return url.to_owned();
-    };
-    let rest = rest
-        .strip_prefix("www.")
-        .or_else(|| rest.strip_prefix("WWW."))
-        .unwrap_or(rest);
-    let end = rest.find(['/', '?', '#', ':']).unwrap_or(rest.len());
-    if end == 0 {
-        url.to_owned()
-    } else {
-        rest[..end].to_owned()
-    }
-}
-
 pub fn plural(count: usize, noun: &str) -> String {
     if count == 1 {
         format!("1 {noun}")
@@ -501,7 +480,7 @@ pub fn received_toast_text(
     };
     let message = (count == 1).then(|| {
         if last.t.is_empty() {
-            host_of(&last.u)
+            ardia_state::omnibox::url::breadcrumb_host(&last.u)
         } else {
             last.t.clone()
         }
@@ -978,6 +957,29 @@ mod tests {
                 "https://two.example/",
             ]
         );
+    }
+
+    #[test]
+    fn an_untitled_sent_tab_names_the_site_it_opens() {
+        for url in [
+            "https://evil.example/",
+            "https://github.com:x@evil.example/",
+            "https://github.com@evil.example/",
+            r"https://evil.example\@github.com/",
+        ] {
+            let (cx, profile, win) = mac_window(None, "https://existing.example/");
+            let key = format!("{SEND}untitled");
+            let mut visible = IndexMap::new();
+            sent_to_mac(&mut visible, &key, url, 100);
+            let mut adapter = SentTabsAdapter::new(&cx, &profile);
+            assert!(apply_at(&mut adapter, &visible, &key_set([&key]), 1000));
+            let toasts = &cx.host.state().windows[&win].chrome.toasts;
+            assert_eq!(
+                toasts.back().and_then(|toast| toast.message.lines().nth(1)),
+                Some("evil.example"),
+                "{url}"
+            );
+        }
     }
 
     #[test]
