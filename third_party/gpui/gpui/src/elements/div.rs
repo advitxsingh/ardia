@@ -2446,6 +2446,7 @@ impl DivChildren {
 
 pub(crate) struct DivRare {
     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
+    prepaint_listener_ignores_scroll: bool,
     image_cache: Option<Box<dyn ImageCacheProvider>>,
     prepaint_order_fn: Option<Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>>,
     prepainted_flags: Option<Box<[bool]>>,
@@ -2620,6 +2621,7 @@ impl Div {
         self.ensure_extra().rare.get_or_insert_with(|| {
             Box::new(DivRare {
                 prepaint_listener: None,
+                prepaint_listener_ignores_scroll: false,
                 image_cache: None,
                 prepaint_order_fn: None,
                 prepainted_flags: None,
@@ -2634,6 +2636,12 @@ impl Div {
         listener: impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.ensure_rare().prepaint_listener = Some(Box::new(listener));
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn prepaint_listener_ignores_scroll(mut self, ignores: bool) -> Self {
+        self.ensure_rare().prepaint_listener_ignores_scroll = ignores;
         self
     }
 
@@ -4792,6 +4800,15 @@ impl Element for Div {
                 );
                 state.child_bounds.push(child_bounds);
             }
+            if state.nested_items
+                && let [only] = child_layout_ids
+            {
+                state.child_bounds = window
+                    .layout_children(*only)
+                    .into_iter()
+                    .map(|id| window.layout_bounds(id))
+                    .collect();
+            }
             (child_max - child_min).into()
         } else {
             for child_layout_id in child_layout_ids {
@@ -4900,10 +4917,17 @@ impl Element for Div {
                     });
                     crate::fast::layers::paint::end_children(window, cx, global_id, fast_layer);
 
-                    if let Some(listener) = rare.as_ref().and_then(|r| r.prepaint_listener.as_ref())
+                    if let Some(rare) = rare.as_ref()
+                        && let Some(listener) = rare.prepaint_listener.as_ref()
                     {
-                        crate::fast::layers::invalidate::note_uncarried(window);
-                        listener(children_bounds, window, cx);
+                        if rare.prepaint_listener_ignores_scroll {
+                            crate::fast::layers::invalidate::without_offset_reads(|| {
+                                listener(children_bounds, window, cx)
+                            });
+                        } else {
+                            crate::fast::layers::invalidate::note_uncarried(window);
+                            listener(children_bounds, window, cx);
+                        }
                     }
                 });
 
@@ -6086,7 +6110,13 @@ impl Interactivity {
                 .as_ref()
                 .and_then(|state| state.hover_state.clone())
         });
-        crate::fast::pointer::note_painted_hover(&hover_state, false, &hitbox.id, window);
+        crate::fast::pointer::note_painted_hover(
+            &hover_state,
+            self.hover_style.as_deref(),
+            false,
+            &hitbox.id,
+            window,
+        );
         if let Some(hover_state) = hover_state {
             let hitbox_id = hitbox.id;
             let current_view = window.current_view();
@@ -6113,6 +6143,7 @@ impl Interactivity {
                     .cloned();
                 crate::fast::pointer::note_painted_hover(
                     &hover_state,
+                    Some(&group_hover.style),
                     true,
                     &group_hitbox_id,
                     window,
@@ -7045,6 +7076,9 @@ pub struct ElementHoverState {
 
     /// True if this element is hovered, false otherwise
     pub element: bool,
+
+    pub(crate) group_flips: crate::fast::pointer::HoverFlips,
+    pub(crate) element_flips: crate::fast::pointer::HoverFlips,
 }
 
 pub(crate) enum ActiveTooltip {
@@ -8172,6 +8206,7 @@ pub(crate) struct ScrollHandleState {
     pub(crate) scroll_to_bottom: bool,
     pub(crate) overflow: Point<Overflow>,
     active_item: Option<ScrollActiveItem>,
+    nested_items: bool,
     pub(crate) version: crate::fast::dependencies::StateVersion,
 }
 
@@ -8212,6 +8247,13 @@ impl ScrollHandle {
     /// Construct a new scroll handle.
     pub fn new() -> Self {
         Self(Rc::default())
+    }
+
+    #[allow(missing_docs)]
+    pub fn with_nested_items() -> Self {
+        let handle = Self::new();
+        handle.0.borrow_mut().nested_items = true;
+        handle
     }
 
     /// Get the current scroll offset.

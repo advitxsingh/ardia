@@ -70,6 +70,11 @@ pub fn stop(tab: &TabId) {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn stop_waits_for_start_for_test(tab: &TabId) -> bool {
+    delegate_of(tab).is_some_and(|delegate| delegate.ivars().early_stop.borrow().holding())
+}
+
 fn apply_zoom(page: &Page, zoom: f64) {
     let profile = page.delegate.ivars().profile.borrow().clone();
     unsafe { page.web.setPageZoom(zoom) };

@@ -25,6 +25,15 @@ impl StoppedLoad {
         std::mem::take(self).dropped()
     }
 
+    pub fn replaced(&mut self) -> bool {
+        let dropped = self.dropped();
+        if dropped {
+            self.stage = Stage::HandedOver;
+        }
+        self.stopped = false;
+        dropped
+    }
+
     pub fn progress_filled(&mut self) -> bool {
         if self.stage == Stage::Provisional {
             self.stage = Stage::HandedOver;
