@@ -20,7 +20,7 @@ test("the Windows removal commands are exactly the ones Ardia's installer calls 
   expected.push(`foreach ($type in ${list(types.map(([, key]) => key.match(typeKey)[2]))}) { ${removeValue([types[0][1].replace(typeKey, "$1$$type$3")], types[0][2])} }`);
 
   expected.push(removeKey(`Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${setting(/^AppId=\{(.+)$/m)}_is1`));
-  expected.push(removeKey(`Software\\Classes\\AppUserModelId\\${setting(/AppUserModelID: "(.+?)"/)}`), removeKey(setting(/PendingOwnParentKey = '(.+)'/)));
+  expected.push(removeKey(`Software\\Classes\\AppUserModelId\\${setting(/AppUserModelID: "(.+?)"/)}`));
 
   const run = setting(/LoginItemsKey = '(.+)'/);
   const names = list([setting(/#define LoginItemName "(.+)"/), setting(/#define RetiredLoginItemName "(.+)"/)]);
@@ -28,6 +28,6 @@ test("the Windows removal commands are exactly the ones Ardia's installer calls 
   const startsThisCopy = `($run -replace '"' -replace '\\s+--ardia-shell=(webui|rnw)$') -eq "${program}"`;
   expected.push(`foreach ($name in ${names}) { $run = (Get-ItemProperty -LiteralPath "HKCU:\\${run}" -Name "$name" -ErrorAction SilentlyContinue).$name; if (${startsThisCopy}) { ${removeValue([run, setting(/LoginApprovalsKey = '(.+)'/)], "$name")} } }`);
 
-  const commands = [...page.matchAll(/^ *```powershell\n(.*?)^ *```$/gms)].flatMap(([, block]) => block.trim().split(/\n\s*/));
-  assert.deepEqual(commands.sort(), expected.sort());
+  const blocks = [...page.matchAll(/^ *```[^\n]*\n(.*?)^ *```$/gms)].map(([, block]) => block.trim().split(/\n\s*/).sort());
+  assert.deepEqual(blocks, [expected.sort(), [removeKey(setting(/PendingOwnParentKey = '(.+)'/))]]);
 });
