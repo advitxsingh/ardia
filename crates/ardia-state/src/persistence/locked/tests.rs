@@ -1,7 +1,8 @@
 use super::*;
 use crate::persistence::DataDir;
 use crate::persistence::session::{
-    BACKUP_EVERY_MS, LoadOptions, Loaded, SESSION, SessionData, SessionSource, load,
+    BACKUP_EVERY_MS, DAILY_BACKUPS_KEPT, LoadOptions, Loaded, SESSION, SessionData, SessionFiles,
+    SessionSource, load,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -237,6 +238,68 @@ fn a_damaged_session_waits_for_backups_that_can_t_be_listed_yet() {
     assert_eq!(waited, Duration::from_secs(1));
     locked.release.lock().take().unwrap()();
     opened(&locked.data);
+}
+
+#[test]
+fn a_damaged_session_waits_for_its_newest_backup_to_be_readable() {
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (newer, newest) = ("session-backup-2.json", "session-backup-3.json");
+    let texts = ["older", "newer", "newest"].map(backup);
+    let files = [
+        (SESSION, "{broken"),
+        (BACKUP, texts[0].as_str()),
+        (newer, texts[1].as_str()),
+        (newest, texts[2].as_str()),
+    ];
+    for lock in LOCKS {
+        let unread = |released_at| {
+            let mut locked = locked(&files, newest, lock, released_at);
+            locked.data.locks.held = platform::held_by_another_program;
+            locked
+        };
+        for released_at in [1, PAUSES] {
+            let locked = unread(released_at);
+            let (url, loaded) = open(&locked.data);
+            assert_eq!(url, "https://newest.example/");
+            assert!(loaded.report.backups_unread.is_empty());
+            assert_eq!(locked.pauses.lock().len(), released_at);
+        }
+        let locked = unread(usize::MAX);
+        let release_newer = (lock.0)(&locked.data.path(newer).unwrap());
+        let (url, loaded) = open(&locked.data);
+        release_newer();
+        assert_eq!(url, "https://older.example/");
+        let problem = io::Error::from_raw_os_error(lock.1).to_string();
+        let reported = [newer, newest].map(|name| (name.to_owned(), problem.clone()));
+        assert_eq!(loaded.report.backups_unread, reported);
+        let waited: Duration = locked.pauses.lock().iter().sum();
+        assert_eq!(waited, Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn pruning_keeps_a_backup_that_can_t_be_read() {
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let text = backup("older");
+    let names: Vec<String> = (1..=DAILY_BACKUPS_KEPT + 1)
+        .map(|n| format!("session-backup-{n}.json"))
+        .collect();
+    let backups: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), text.as_str())).collect();
+    for lock in LOCKS {
+        let locked = locked(&backups, BACKUP, lock, usize::MAX);
+        let mut files = SessionFiles::new(locked.data.clone(), SESSION.to_owned());
+        files.save(&session("next"), NOW + BACKUP_EVERY_MS).unwrap();
+        let left = locked.data.list("session-backup-");
+        assert!(left.contains(&names[0]));
+        assert!(!left.contains(&names[1]));
+        assert_eq!(left.len(), DAILY_BACKUPS_KEPT + 1);
+    }
 }
 
 #[test]

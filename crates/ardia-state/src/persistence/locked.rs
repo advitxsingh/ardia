@@ -46,26 +46,37 @@ fn open_regular(path: &Path) -> io::Result<Option<File>> {
 }
 
 impl LockWait {
-    fn retry_when<T>(
-        &self,
-        waits_for: impl Fn(&io::Error) -> bool,
-        mut attempt: impl FnMut() -> io::Result<T>,
-    ) -> io::Result<T> {
+    fn retry<T>(&self, mut attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
         for _ in 0..PAUSES {
             match attempt() {
-                Err(e) if waits_for(&e) => (self.pause)(PAUSE),
+                Err(e) if (self.held)(&e) => (self.pause)(PAUSE),
                 settled => return settled,
             }
         }
         attempt()
     }
 
-    fn retry<T>(&self, attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-        self.retry_when(self.held, attempt)
+    pub(super) fn retry_until<T>(
+        &self,
+        mut state: T,
+        settled: impl Fn(&T) -> bool,
+        again: impl Fn(&mut T),
+    ) -> T {
+        for _ in 0..PAUSES {
+            if settled(&state) {
+                break;
+            }
+            (self.pause)(PAUSE);
+            again(&mut state);
+        }
+        state
     }
 
-    pub(super) fn retry_any<T>(&self, attempt: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-        self.retry_when(|_| true, attempt)
+    pub(super) fn without_waits(&self) -> LockWait {
+        LockWait {
+            held: |_| false,
+            pause: Arc::clone(&self.pause),
+        }
     }
 
     pub(super) fn open(&self, path: &Path) -> io::Result<Option<File>> {

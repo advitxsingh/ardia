@@ -259,6 +259,13 @@ impl DataDir {
             .map(DataDir::new)
     }
 
+    fn without_lock_waits(&self) -> DataDir {
+        DataDir {
+            locks: self.locks.without_waits(),
+            ..self.clone()
+        }
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

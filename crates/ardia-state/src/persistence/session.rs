@@ -17,9 +17,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+mod backup_list;
 mod numbering;
 mod unchanged;
 
+use backup_list::{Backups, backups, backups_after_waiting};
 use numbering::{backup_seq, next_seq};
 
 pub const SESSION: &str = "session.json";
@@ -117,6 +119,7 @@ pub struct LoadReport {
     pub dropped_rows: usize,
     pub problem: Option<&'static str>,
     pub backups_unlisted: Option<String>,
+    pub backups_unread: Vec<(String, String)>,
     pub newer_build: bool,
     pub windows_realigned_to_auto_hide_tabs: usize,
 }
@@ -453,10 +456,22 @@ thread_local! {
     static FULL_BACKUP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn backup_session(dir: &DataDir, name: &str) -> Option<(Map<String, Value>, Millis)> {
+type BackupSession = (Map<String, Value>, Millis);
+
+fn backup_session(dir: &DataDir, name: &str) -> std::io::Result<Option<BackupSession>> {
     #[cfg(test)]
     FULL_BACKUP_READS.with(|reads| reads.set(reads.get() + 1));
-    let value = dir.read_json(name, Limits::SESSION).ok()??;
+    match dir.read_json(name, Limits::SESSION) {
+        Err(PersistError::Io(problem)) if !not_a_regular_file(&problem) => Err(problem),
+        read => Ok(read.ok().flatten().and_then(whole_backup)),
+    }
+}
+
+fn not_a_regular_file(problem: &std::io::Error) -> bool {
+    problem.kind() == std::io::ErrorKind::InvalidInput && problem.raw_os_error().is_none()
+}
+
+fn whole_backup(value: Value) -> Option<BackupSession> {
     let at = value.get("backupAt").and_then(crate::json::as_millis)?;
     let session = value.get("session")?.clone();
     upgraded(session).ok().map(|(doc, _)| (doc, at))
@@ -483,7 +498,7 @@ fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> std::io::Resul
             let seq = backup_seq(prefix, &name)?;
             let (at, read_in_full) = match backup_stamp(dir, &name) {
                 Some(at) => (at, false),
-                None => (backup_session(dir, &name)?.1, true),
+                None => (backup_session(dir, &name).ok()??.1, true),
             };
             recent(at).then_some((at, seq, name, read_in_full))
         })
@@ -496,6 +511,8 @@ fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> std::io::Resul
                 return Some((now - at).abs());
             }
             backup_session(dir, &name)
+                .ok()
+                .flatten()
                 .map(|(_, at)| (now - at).abs())
                 .filter(|age| *age < BACKUP_EVERY_MS)
         }))
@@ -503,35 +520,6 @@ fn recent_backup_age(dir: &DataDir, prefix: &str, now: Millis) -> std::io::Resul
 
 fn plausible(at: Millis, now: Millis) -> bool {
     at <= now.saturating_add(BACKUP_EVERY_MS)
-}
-
-struct Backup {
-    name: String,
-    seq: u64,
-    at: Millis,
-    doc: Map<String, Value>,
-}
-
-struct Backups {
-    parsed: Vec<Backup>,
-    malformed: Vec<(u64, String)>,
-}
-
-fn backups(dir: &DataDir, prefixes: &[&str], now: Millis) -> std::io::Result<Backups> {
-    let mut parsed: Vec<Backup> = Vec::new();
-    let mut malformed: Vec<(u64, String)> = Vec::new();
-    for name in dir.try_list("")? {
-        let Some(seq) = prefixes.iter().find_map(|prefix| backup_seq(prefix, &name)) else {
-            continue;
-        };
-        match backup_session(dir, &name) {
-            Some((doc, at)) => parsed.push(Backup { name, seq, at, doc }),
-            None => malformed.push((seq, name)),
-        }
-    }
-    parsed.sort_by_key(|b| std::cmp::Reverse((plausible(b.at, now), b.at, b.seq)));
-    malformed.sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
-    Ok(Backups { parsed, malformed })
 }
 
 enum Found {
@@ -576,6 +564,7 @@ pub fn load<T>(
         dropped_rows: 0,
         problem: None,
         backups_unlisted: None,
+        backups_unread: Vec::new(),
         newer_build: false,
         windows_realigned_to_auto_hide_tabs: 0,
     };
@@ -659,9 +648,15 @@ pub fn load<T>(
             partial = Some((value, source, lost, realigned));
         }
         if report.problem.is_some() || report.newer_build {
-            let list = || backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now);
-            let found = match dir.locks.retry_any(list) {
-                Ok(found) => found.parsed,
+            let found = match backups_after_waiting(dir, now) {
+                Ok(found) => {
+                    report.backups_unread = found
+                        .unread
+                        .into_iter()
+                        .map(|(_, name, problem)| (name, problem.to_string()))
+                        .collect();
+                    found.parsed
+                }
                 Err(problem) => {
                     report.backups_unlisted = Some(problem.to_string());
                     Vec::new()
@@ -777,7 +772,9 @@ impl SessionFiles {
         if self.recovering {
             return Ok(());
         }
-        let Backups { parsed, malformed } = backups(&self.dir, &[prefix], now)?;
+        let Backups {
+            parsed, malformed, ..
+        } = backups(&self.dir, &[prefix], now)?;
         let newest_whole = parsed
             .iter()
             .find(|b| plausible(b.at, now))
@@ -1037,7 +1034,7 @@ mod tests {
             .unwrap();
         let backups = dir.list(DAILY_BACKUP);
         assert_eq!(backups.len(), 1);
-        assert!(backup_session(&dir, &backups[0]).is_some());
+        assert!(backup_session(&dir, &backups[0]).unwrap().is_some());
     }
 
     #[test]
