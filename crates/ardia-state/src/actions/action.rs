@@ -22,6 +22,7 @@ pub struct PageUpdate {
     pub engine_tab_id: Option<Option<String>>,
     pub fullscreen: Option<bool>,
     pub requested: Option<String>,
+    pub history_taken: bool,
 }
 
 mod group_patch;

@@ -258,7 +258,9 @@ fn merge_update(into: &mut PageUpdate, from: PageUpdate) {
         engine_tab_id,
         fullscreen,
         requested,
+        history_taken,
     } = from;
+    into.history_taken |= history_taken;
     if favicon.is_some() {
         into.favicon_navigation = favicon_navigation;
     }

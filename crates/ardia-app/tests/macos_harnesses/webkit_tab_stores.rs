@@ -825,12 +825,20 @@ mod macos {
         let (closed, reopened) = outcome.reopened_tabs.first().expect("a reopened tab");
         let restored = settled_in(&h, reopened, PageEngine::Webkit, &c)
             && page::pages_before(reopened) == [a.clone(), b.clone()];
+        let keeps_its_own_list = h
+            .state()
+            .tab(reopened.as_str())
+            .is_some_and(|listed| listed.page.pending_restore().is_none());
         check_seen(
             run,
             &h,
             reopened,
             "a closed WebKit tab reopens under a new id with the pages before it",
             visited && saved && *closed == tab && *reopened != tab && restored,
+        );
+        run.check(
+            "the reopened tab's next wake reads its own pages, not the closed tab's",
+            keeps_its_own_list,
         );
         back_walks(run, &h, reopened, &[&b, &a]);
         page::close(reopened);

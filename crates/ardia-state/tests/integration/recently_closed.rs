@@ -150,7 +150,7 @@ fn a_reopened_tab_uses_its_own_id_once_the_engine_takes_its_page() {
         ..PageUpdate::default()
     };
     let webkit_commits = PageUpdate {
-        url: Some(address.into()),
+        history_taken: true,
         ..PageUpdate::default()
     };
     for update in [chromium_binds, webkit_commits] {
@@ -168,7 +168,18 @@ fn a_reopened_tab_uses_its_own_id_once_the_engine_takes_its_page() {
                 .tab(reopened.as_str())
                 .and_then(|t| t.page.pending_restore().map(str::to_owned))
         };
-        assert_eq!(pending(&w).as_deref(), Some(first.as_str()));
+        w.act(Action::UpdatePage {
+            tab: reopened.clone(),
+            update: PageUpdate {
+                url: Some(address.into()),
+                ..PageUpdate::default()
+            },
+        });
+        assert_eq!(
+            pending(&w).as_deref(),
+            Some(first.as_str()),
+            "an address alone takes no history"
+        );
         let taken = w.act(Action::UpdatePage {
             tab: reopened.clone(),
             update,

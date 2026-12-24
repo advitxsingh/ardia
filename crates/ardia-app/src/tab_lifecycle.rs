@@ -3322,7 +3322,11 @@ pub(crate) mod tests {
         drop(started);
     }
 
-    fn reopen_with_saved_file(chromium: Option<&'static str>) -> (usize, bool, bool) {
+    fn reopen_with_saved_file(
+        chromium: Option<&'static str>,
+        reload_before_it_has_a_page: bool,
+    ) -> (usize, bool, bool) {
+        use ardia_ui::{HostCommand, UiHost};
         let world = World::new(1);
         let tab = world.hidden[0].clone();
         let dir = tempfile::tempdir().unwrap();
@@ -3345,7 +3349,9 @@ pub(crate) mod tests {
         engine.set_service_handler("ac_tab_history_generation", move |_, _| {
             Ok(generation.clone())
         });
-        let window = world.app.store().snapshot().tabs[&tab].window_id.clone();
+        let state = world.app.store().snapshot();
+        let window = state.tabs[&tab].window_id.clone();
+        let front = state.active_tab(window.as_str()).unwrap().id.clone();
         let (tabs, last_closes_window) = (vec![tab], false);
         world.app.dispatch_quietly(Action::CloseTabs {
             tabs,
@@ -3355,14 +3361,21 @@ pub(crate) mod tests {
         world.app.dispatch_quietly(Action::ReopenClosed {
             window: Some(window),
         });
-        world.pump();
-        world.pump();
         let state = world.app.store().snapshot();
         let back = state
             .tabs
             .values()
             .find(|t| t.url.contains("hidden-0"))
             .unwrap();
+        if reload_before_it_has_a_page {
+            assert_eq!(world.app.engine_tab(&back.id), None);
+            world
+                .app
+                .dispatch_quietly(Action::ActivateTab { tab: front });
+            world.app.send(HostCommand::Reload(back.id.clone(), false));
+        }
+        world.pump();
+        world.pump();
         let page = world.app.engine_tab(&back.id).expect("the page came back");
         let entries = world.engine.navigation_entries(page).unwrap().len();
         let moved = crate::saved_history::history_file(&folder, &back.id).exists();
@@ -3373,16 +3386,18 @@ pub(crate) mod tests {
     fn a_reopened_tab_takes_chromiums_history_first_and_its_saved_file_only_without_it() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
-        let from_file = reopen_with_saved_file(None);
-        assert_eq!(
-            from_file,
-            (2, false, true),
-            "restored from the file, which moves"
-        );
-        let restored = field(&taken(consent.as_ref()), "reopen_history_from_file");
-        assert_eq!(restored, 1);
+        for reload in [false, true] {
+            let from_file = reopen_with_saved_file(None, reload);
+            assert_eq!(
+                from_file,
+                (2, false, true),
+                "restored from the file, which moves; reloaded early: {reload}"
+            );
+            let restored = field(&taken(consent.as_ref()), "reopen_history_from_file");
+            assert_eq!(restored, 1);
+        }
         let chromium = r#"["https://a.example/","https://b.example/","https://hidden-0.example/"]"#;
-        let from_chromium = reopen_with_saved_file(Some(chromium));
+        let from_chromium = reopen_with_saved_file(Some(chromium), false);
         assert_eq!(
             from_chromium,
             (3, false, false),
