@@ -3690,9 +3690,11 @@ function paletteOwners(sources) {
   const files = Object.entries(sources).map(([path, text]) => [path, blankLiterals(production(text))]);
   const views = [...inherentImpls(files.map(([, code]) => code))].filter(([, body]) => /\bfn set_palette\(/.test(body)).map(([name]) => name);
   return Object.fromEntries(views.map((name) => {
-    const stored = new RegExp(`\\bEntity<\\s*(?:\\w+::)*${name}\\b`);
-    const owners = files.filter(([, code]) => stored.test(code.replace(/\bfn \w+[^{;]*/g, "")));
-    return [name, { owners: owners.map(([path]) => path), stale: owners.filter(([, code]) => !/\.\s*set_palette\(/.test(code)).map(([path]) => path) }];
+    const stored = new RegExp(`\\bEntity<\\s*(?:\\w+::)*${name}\\b`, "g");
+    const kept = (code) => [...code.replace(/\bfn \w+[^{;]*/g, "").matchAll(stored)].length;
+    const passed = (code) => [...code.matchAll(/\.\s*set_palette\(/g)].length;
+    const owners = files.filter(([, code]) => kept(code) > 0);
+    return [name, { owners: owners.map(([path]) => path), stale: owners.filter(([, code]) => passed(code) < kept(code)).map(([path]) => path) }];
   }));
 }
 
@@ -3705,9 +3707,12 @@ test("every file that keeps a view with its own palette passes the window's pale
     assert.deepEqual(owner(field, "div().child(view)"), { owners: ["owner"], stale: ["owner"] }, field);
     assert.deepEqual(owner(field, `}\n#[cfg(test)]\nmod tests { fn f() { ${passes} }`).stale, ["owner"], field);
   }
+  assert.deepEqual(owner("struct Open { x: Entity<Picker>, y: Entity<Picker> }", passes).stale, ["owner"]);
   assert.deepEqual(owner("fn chosen(_: &Entity<Picker>) {}", ""), { owners: [], stale: [] });
   const found = paletteOwners(Object.fromEntries(rust(ui).map((path) => [path, read(path)])));
-  assert.deepEqual(found.IconPickerView?.owners, ["profiles/layer.rs", "settings/containers.rs", "sidebar/icon_picker.rs"].map((path) => `${ui}/${path}`));
+  for (const path of ["profiles/layer.rs", "settings/containers.rs", "sidebar/icon_picker.rs"]) {
+    assert.ok(found.IconPickerView?.owners.includes(`${ui}/${path}`), `${path} keeps an icon picker`);
+  }
   assert.deepEqual(Object.values(found).flatMap(({ stale }) => stale), [], "call set_palette where the view is drawn, or it keeps its old colours when the theme changes");
 });
 

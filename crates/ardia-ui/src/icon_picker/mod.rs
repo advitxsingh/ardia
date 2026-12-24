@@ -832,6 +832,7 @@ mod tests {
         use crate::sidebar::icon_picker::{Target, open};
         use crate::tests::support::{Browser, OpenWindow, settings_window};
         use ardia_state::settings::SettingsPatch;
+        use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
         use std::{cell::RefCell, rc::Rc};
 
         let opened: Rc<RefCell<Option<Entity<TextInput>>>> = Rc::default();
@@ -872,5 +873,14 @@ mod tests {
         let light = settings.read_view(cx, |view, _| InputStyle::palette(&view.look.p));
         assert_ne!(light, dark, "the settings window turns light");
         assert_eq!(drawn(cx), light, "the container picker turns light with it");
+
+        let edited =
+            r##"{"light": {"textPrimary": "#7A1F4B"}, "dark": {"textPrimary": "#B8F2C9"}}"##;
+        let _theme = base_theme_here(parse_theme_file("custom.json", edited).roles);
+        browser.host.set_official_plugins(None, None);
+        cx.run_until_parked();
+        let themed = settings.read_view(cx, |view, _| InputStyle::palette(&view.look.p));
+        assert_ne!(themed, light, "the settings window takes the theme file");
+        assert_eq!(drawn(cx), themed, "the container picker takes it too");
     }
 }
