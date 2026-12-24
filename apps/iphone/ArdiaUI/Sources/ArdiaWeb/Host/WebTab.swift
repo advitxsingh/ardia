@@ -169,8 +169,10 @@ public final class WebTab: NSObject {
       }
       pendingURL = nil
       pendingState = nil
-      session?.blocker.prepare(webView.configuration.userContentController, forHost: url.host(), isPrivate: isPrivate)
-      afterHistoryRepair { $0.load(URLRequest(url: url)) }
+      afterHistoryRepair { [weak session = session, isPrivate = isPrivate] in
+        session?.blocker.prepare($0.configuration.userContentController, forHost: url.host(), isPrivate: isPrivate)
+        $0.load(URLRequest(url: url))
+      }
     } else {
       pendingURL = url
       pendingState = nil
@@ -233,7 +235,9 @@ public final class WebTab: NSObject {
     if webView.go(to: unreached) == nil { historyRepair = nil }
   }
 
-  private func afterHistoryRepair(_ step: @escaping (WKWebView) -> Void) {
+  var shownURL: URL? { historyRepair == nil ? webView?.url : state.url }
+
+  func afterHistoryRepair(_ step: @escaping (WKWebView) -> Void) {
     guard let webView else { return }
     guard let historyRepair else { return step(webView) }
     historyRepair.next = step
@@ -363,7 +367,7 @@ public final class WebTab: NSObject {
   func unload() {
     guard let webView else { return }
     captureSnapshot()
-    if let url = historyRepair == nil ? webView.url : state.url {
+    if let url = shownURL {
       pendingState = saveState(forUnload: true)
       pendingURL = url
     } else if pendingURL == nil {

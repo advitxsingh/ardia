@@ -7,7 +7,7 @@ import WebKit
 @Suite("Stop during Back or Forward keeps the shown page's place in history", .serialized, .timeLimit(.minutes(2)))
 struct StoppedHistoryMoveTests {
   enum Next: CaseIterable {
-    case back, backAtOnce, forward, link, addressAtOnce
+    case back, backAtOnce, forward, link, addressAtOnce, desktopSiteAtOnce
   }
 
   static func places(_ view: WKWebView) -> String {
@@ -40,7 +40,7 @@ struct StoppedHistoryMoveTests {
     try await visit(url, tab, view) { $0.reload() }
   }
 
-  @Test("The next Back, Forward, link or address after it starts from the shown page", arguments: Next.allCases, [false, true])
+  @Test("The next Back, Forward, link, address or Desktop Site after it starts from the shown page", arguments: Next.allCases, [false, true])
   func nextMoveStartsFromTheShownPage(next: Next, isPrivate: Bool) async throws {
     let server = try await SiteServer()
     defer { server.stop() }
@@ -57,7 +57,7 @@ struct StoppedHistoryMoveTests {
         try await Self.visit(shown, tab, view) { $0.load(shown) }
       }
       let before = Self.places(view)
-      _ = try await view.evaluateJavaScript("window.isKept = true; 1")
+      _ = try await view.evaluateJavaScript("window.isKept = true; window.isStale = \(next == .desktopSiteAtOnce); 1")
 
       server.silentPath = other.path
       if next == .forward { tab.goForward() } else { tab.goBack() }
@@ -65,7 +65,7 @@ struct StoppedHistoryMoveTests {
       tab.stopLoading()
       #expect(tab.state.url == shown)
       #expect(!tab.state.isLoading)
-      if ![.backAtOnce, .addressAtOnce].contains(next) {
+      if ![.backAtOnce, .addressAtOnce, .desktopSiteAtOnce].contains(next) {
         try await Self.until("history to return to the shown page", view) {
           #expect(tab.state.url == shown)
           #expect(!tab.state.isLoading)
@@ -88,6 +88,10 @@ struct StoppedHistoryMoveTests {
       case .addressAtOnce:
         try await Self.visit(linked, tab, view) { $0.load(linked) }
         #expect(Self.places(view) == "titled untitled shown [titled]")
+      case .desktopSiteAtOnce:
+        try await Self.visit(shown, tab, view) { $0.setDesktopSite(true) }
+        #expect(tab.desktopSite(for: shown))
+        #expect(Self.places(view) == before)
       }
       #expect(tab.state.url == view.url)
     }

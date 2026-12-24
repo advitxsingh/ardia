@@ -65,7 +65,7 @@ extension WebTab {
   }
 
   public func setDesktopSite(_ enabled: Bool) {
-    guard let url = webView?.url, NavigationPolicy.isWebPage(url), let host = url.host(percentEncoded: false),
+    guard let url = shownURL, NavigationPolicy.isWebPage(url), let host = url.host(percentEncoded: false),
       state.isDesktopSite != enabled else { return }
     if let sites = session?.sites {
       sites.update(host, isPrivate: isPrivate) { $0.desktopSite = enabled ? true : nil }
@@ -73,7 +73,7 @@ extension WebTab {
       desktopSiteHost = enabled ? host : nil
     }
     state.isDesktopSite = enabled
-    webView?.load(URLRequest(url: url))
+    afterHistoryRepair { $0.load(URLRequest(url: url)) }
   }
 
   public func printPage() {
