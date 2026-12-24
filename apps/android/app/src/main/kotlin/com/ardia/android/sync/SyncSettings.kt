@@ -589,7 +589,7 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
             confirmButton = {
                 TextButton(onClick = {
                     confirmStop = false
-                    scope.launch { sync.stop() }
+                    sync.stop()
                 }) { Text("Stop syncing", color = scheme.error) }
             },
             dismissButton = { TextButton(onClick = { confirmStop = false }) { Text("Cancel") } },
