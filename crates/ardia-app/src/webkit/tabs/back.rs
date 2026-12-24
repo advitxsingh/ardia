@@ -7,10 +7,10 @@ use ardia_state::engines::{
 };
 use ardia_state::history::same_entry;
 use ardia_state::model::PageEngine;
-use ardia_state::{Action, ProfileId, TabId};
+use ardia_state::{Action, BrowserState, ProfileId, TabId};
 
 use crate::coordinator::AppCoordinator;
-use crate::webkit::page::{self, OpeningHistory};
+use crate::webkit::page::{self, OpeningHistory, PageSpec};
 
 pub type KeptPages = HashMap<TabId, Vec<((PageEngine, String), bool)>>;
 
@@ -25,6 +25,17 @@ fn last_from_webkit(kept: &KeptPages, tab: &TabId) -> usize {
 
 fn reopens(url: &str) -> bool {
     can_switch_engine(url) || needs_chromium(url)
+}
+
+pub(super) fn open_with_closed_tab_history(state: &BrowserState, spec: PageSpec) -> bool {
+    let closed = state
+        .tab(spec.tab.as_str())
+        .filter(|_| !spec.private)
+        .and_then(|listed| listed.page.pending_restore());
+    if let Some(closed) = closed {
+        page::copy_history(&spec.tab, &TabId::new(closed), &spec.profile);
+    }
+    page::open(spec).is_some()
 }
 
 impl AppCoordinator {

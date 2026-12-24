@@ -396,7 +396,7 @@ impl AppCoordinator {
                     .stores
                     .insert(tab.clone(), (spec.profile.clone(), spec.private));
             }
-            if page::open(spec).is_some() {
+            if back::open_with_closed_tab_history(state, spec) {
                 log::debug!("{tab} opens in WebKit");
                 self.mark_dirty();
             }
