@@ -490,12 +490,15 @@ fn a_browsed_pin_moved_after_a_relaunch_brings_its_page() {
             order.retain(|t| w.state.in_pinned_container(t.as_str()));
             order
         };
-        if lone {
-            let mut rest = w.order(from);
-            rest.retain(|t| !w.state.in_pinned_container(t.as_str()));
-            w.act(Action::ForgetTabs { tabs: rest });
-        }
         let tabs = pinned(&w, from);
+        if lone {
+            let shown = tabs.last().expect("a pin").clone();
+            w.act(Action::ActivateTab { tab: shown });
+            let mut rest = w.order(from);
+            rest.retain(|t| !tabs.contains(t));
+            w.act(Action::ForgetTabs { tabs: rest });
+            assert_eq!(w.order(from), tabs, "{why}");
+        }
         for copy in pinned(&w, to).iter().filter(|_| live) {
             load(&mut w, copy);
         }
