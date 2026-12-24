@@ -2075,3 +2075,79 @@ test("a mid-fetch head or base move is returned as unknown and never cached unde
   assert.match(pullBaseMoved.uiSurface.detail, /head or base moved while its UI diff was read/);
   assert.deepEqual(cache, {});
 });
+
+test("serve() reuses issue, visual, and UI surface caches across passes and into gateHead(), while retrying transient issue errors", async () => {
+  const clock = serveClock();
+  const cleanPatch = "@@ -1 +1 @@\n-    .px(px(8.0))\n+    .px(px(10.0))";
+  const uiPull = graphNode({
+    number: 1,
+    base: "stack/a",
+    closing: [],
+    body: "Closes #12",
+    bodyHTML: `<p>Closes #12</p><video src="${PRIVATE_VIDEO}"></video>`,
+    files: [UI_FILE],
+    contexts: [conventionsNode, mergeNode, runningNode, waitingGate()],
+  });
+  const waitingGate2 = () => gateNode("IN_PROGRESS", null, "Waiting: Running: Mac / late", 10);
+  const pagedPull = graphNode({
+    number: 2,
+    head: sha(2),
+    files: ["crates/ardia-state/src/lib.rs"],
+    moreFiles: true,
+    fileTotal: 2,
+    body: "Closes #12",
+    bodyHTML: "<p>Closes #12</p>",
+    contexts: [conventionsNode, mergeNode, runningNode, waitingGate2()],
+  });
+  let fileQueries = 0;
+  let issueQueries = 0;
+  const github = fakeGithub({
+    queue: () => {
+      if (clock.minutes() >= 5) {
+        const done = { ...failedNode, conclusion: "SUCCESS" };
+        uiPull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [conventionsNode, mergeNode, done, writes(github).some((w) => w.params.head_sha === sha(1) || w.params.check_run_id === 9) ? greenGate() : waitingGate()];
+        pagedPull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [conventionsNode, mergeNode, done, writes(github).some((w) => w.params.head_sha === sha(2) || w.params.check_run_id === 10) ? greenGate() : waitingGate2()];
+      }
+      return [uiPull, pagedPull];
+    },
+    sweepPages: Array.from({ length: 20 }, () => ({ nodes: [] })),
+    pulls: { 1: uiPull, 2: pagedPull },
+    issues: { 12: "Issue" },
+    filePages: {
+      2: { f1: [sha(2), ["crates/ardia-state/src/other.rs"], false, undefined, sha(9), 2] },
+    },
+    prFiles: {
+      1: [{ filename: UI_FILE, patch: cleanPatch, changes: 2, additions: 1, deletions: 1 }],
+      2: [{ filename: "crates/ardia-state/src/lib.rs", patch: "@@ -1 +1 @@\n-a\n+b", changes: 2, additions: 1, deletions: 1 }],
+    },
+  });
+  const rawGraphql = github.graphql;
+  github.graphql = async (query, variables) => {
+    if (query.includes("files(first:") && query.includes("$after: String") && query.includes("$number: Int!") && !query.includes("statusCheckRollup")) fileQueries += 1;
+    if (query.includes("issueOrPullRequest")) issueQueries += 1;
+    return rawGraphql(query, variables);
+  };
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.equal(clock.minutes(), 6);
+  assert.equal(github.calls.filter((call) => call.kind === "listFiles").length, 2);
+  assert.equal(fileQueries, 1);
+  assert.equal(issueQueries, 1);
+
+  const issueCache = new Map();
+  let attempts = 0;
+  const flakyIssue = {
+    graphql: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("502 Bad Gateway");
+      return { repository: { i0: { __typename: "Issue" } } };
+    },
+  };
+  const stacked = { issue: { state: "lookup", base: "stack/a", numbers: [12] } };
+  const firstTry = await gate.resolveIssue(flakyIssue, REPO, stacked, issueCache);
+  assert.equal(firstTry.issue.state, "unknown");
+  const secondTry = await gate.resolveIssue(flakyIssue, REPO, stacked, issueCache);
+  assert.deepEqual(secondTry.issue, { state: "linked", numbers: [12] });
+  const thirdTry = await gate.resolveIssue(flakyIssue, REPO, stacked, issueCache);
+  assert.deepEqual(thirdTry.issue, { state: "linked", numbers: [12] });
+  assert.equal(attempts, 2);
+});

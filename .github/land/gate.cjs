@@ -93,6 +93,7 @@ const PASS_WINDOW_MS = 20 * MINUTE_MS;
 const PASS_OVERLAP_MS = 2 * MINUTE_MS;
 const PASS_LIMIT_MS = 50 * MINUTE_MS;
 const SILENCE_LIMIT_MS = 2 * MINUTE_MS;
+const CACHE_LIMIT = 500;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
 
 const CONTEXT_FIELDS = `
@@ -351,18 +352,26 @@ async function readIssueKinds(github, repo, numbers) {
   });
 }
 
+function setBounded(cache, key, value) {
+  if (cache.has(key)) cache.delete(key);
+  else if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+}
+
 async function resolveIssue(github, repo, pull, cache = new Map()) {
   if (!pull || !pull.issue || pull.issue.state !== "lookup") return pull;
   const { base, numbers } = pull.issue;
   const checked = numbers.slice(0, BODY_REFERENCE_LIMIT);
   const key = checked.join(",");
-  if (!cache.has(key)) cache.set(key, readIssueKinds(github, repo, checked));
+  if (!cache.has(key)) setBounded(cache, key, readIssueKinds(github, repo, checked));
   let kinds;
   try {
     kinds = await cache.get(key);
   } catch (error) {
+    cache.delete(key);
     return { ...pull, issue: { state: "unknown", detail: String((error && error.message) || error).slice(0, 200) } };
   }
+  if (kinds.includes("Unknown") || kinds.includes("Missing")) cache.delete(key);
   const issues = checked.filter((number, index) => kinds[index] === "Issue");
   if (issues.length) return { ...pull, issue: { state: "linked", numbers: issues } };
   if (kinds.includes("Unknown")) return { ...pull, issue: { state: "unknown", detail: "GitHub didn't return every issue lookup result" } };
@@ -696,7 +705,7 @@ function cachedVisual(cache, key, proof) {
 
 function storeVisual(cache, key, entry) {
   if (!cache || !key) return;
-  if (cache instanceof Map) cache.set(key, entry);
+  if (cache instanceof Map) setBounded(cache, key, entry);
   else cache[key] = entry;
 }
 
@@ -1153,13 +1162,14 @@ async function openPullsAtHead(github, repo, sha) {
   return nodes.filter((node) => node && node.state === "OPEN" && node.headRefOid === sha).map((node) => node.number);
 }
 
-async function gateHead(github, repo, sha, known, core) {
+async function gateHead(github, repo, sha, known, core, caches = {}) {
+  const { issueCache, visualCache, uiSurfaceCache } = caches || {};
   let numbers = [...new Set(known || [])];
   const pulls = [];
   try {
     numbers = [...new Set([...numbers, ...(await openPullsAtHead(github, repo, sha))])].sort((a, b) => a - b);
     for (const number of numbers) {
-      const pull = await readPull(github, repo, number);
+      const pull = await readPull(github, repo, number, issueCache, visualCache, uiSurfaceCache);
       if (!pull) throw new Error(`#${number} couldn't be read`);
       if (pull.state === "OPEN" && pull.head === sha) pulls.push(pull);
     }
@@ -1193,14 +1203,11 @@ function pullRequestsOf(data) {
   return connection;
 }
 
-async function sweep(github, repo, core, { now = Date.now(), since = now - SWEEP_DAYS * DAY_MS, autoMerge = true, write }) {
+async function sweep(github, repo, core, { now = Date.now(), since = now - SWEEP_DAYS * DAY_MS, autoMerge = true, write, issueCache = new Map(), visualCache = new Map(), uiSurfaceCache = new Map() }) {
   const changed = [];
   const failed = [];
   const seenHeads = new Set();
   let waiting = false;
-  const issueCache = new Map();
-  const visualCache = new Map();
-  const uiSurfaceCache = new Map();
   const send = async (sha, label, numbers) => {
     try {
       const plan = await write(sha, numbers);
@@ -1293,19 +1300,20 @@ async function serve({ github, context, core, sha = "", numbers = "", watchdog =
   requireTarget(sha, numbers);
   const started = now();
   const everything = !sha && Boolean(eventTargets(context.eventName, context.payload).sweep);
+  const caches = { issueCache: new Map(), visualCache: new Map(), uiSurfaceCache: new Map() };
   let eventFailure = null;
   let failure = null;
   if (!everything) {
     arm();
     try {
-      await run({ github, context, core, sha, numbers });
+      await run({ github, context, core, sha, numbers, caches });
     } catch (error) {
       eventFailure = error;
     } finally {
       disarm();
     }
   }
-  const write = (head, known) => gateHead(github, repo, head, known, core);
+  const write = (head, known) => gateHead(github, repo, head, known, core, caches);
   let since = Math.min(started, eventTime(context.payload) || started) - PASS_WINDOW_MS;
   let full = everything;
   for (;;) {
@@ -1313,7 +1321,7 @@ async function serve({ github, context, core, sha = "", numbers = "", watchdog =
     let settled = false;
     arm();
     try {
-      const { changed, waiting } = await sweep(github, repo, core, { now: at, since: full ? at - SWEEP_DAYS * DAY_MS : since, autoMerge: full, write });
+      const { changed, waiting } = await sweep(github, repo, core, { now: at, since: full ? at - SWEEP_DAYS * DAY_MS : since, autoMerge: full, write, ...caches });
       settled = !changed.length && !waiting;
       since = at - PASS_OVERLAP_MS;
       failure = null;
@@ -1376,12 +1384,12 @@ async function labels({ github, context }) {
   await ensureLabels(github, context.repo);
 }
 
-async function run({ github, context, core, sha = "", numbers = "" }) {
+async function run({ github, context, core, sha = "", numbers = "", caches }) {
   github = tolerateIpAllowList(github, (message) => core && core.warning(message));
   const repo = context.repo;
   requireTarget(sha, numbers);
   if (sha) {
-    await gateHead(github, repo, sha, parseNumbers(numbers), core);
+    await gateHead(github, repo, sha, parseNumbers(numbers), core, caches);
     return;
   }
   const target = eventTargets(context.eventName, context.payload);
@@ -1390,11 +1398,11 @@ async function run({ github, context, core, sha = "", numbers = "" }) {
     const data = await github.graphql(PULL_REVISIONS_QUERY, { owner: repo.owner, name: repo.repo, number: target.pull });
     const node = data && data.repository && data.repository.pullRequest;
     if (!node || !node.headRefOid) return;
-    await gateHead(github, repo, node.headRefOid, [target.pull], core);
+    await gateHead(github, repo, node.headRefOid, [target.pull], core, caches);
     return;
   }
   if (target.sweep) throw new Error("A scheduled run has no head of its own: serve it");
-  await gateHead(github, repo, target.sha, target.numbers, core);
+  await gateHead(github, repo, target.sha, target.numbers, core, caches);
 }
 
 module.exports = {

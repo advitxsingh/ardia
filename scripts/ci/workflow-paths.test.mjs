@@ -4113,20 +4113,18 @@ print(json.dumps([p for p in paths if not planner.is_gpui_input(packages, p)]))
   assert.match(workflow("release.yml"), /if \(sub\(\/\^!\/, ""\)\) print ":\(exclude,glob\)" \$0; else print ":\(glob\)" \$0;/, "release preflight translates negated gpui paths into git exclude pathspecs");
 });
 
-test("Checks keeps every root test and downloads release movies only on shard one", (t) => {
+test("Checks keeps every root test and never downloads release movies on any shard", (t) => {
   const checkout = YAML.parse(workflow("checks.yml")).jobs.repo.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   const rules = checkout["sparse-checkout"];
-  const conditional = /\$\{\{ matrix.shard == 1 && '([^']+)' \|\| '([^']+)' \}\}/;
-  assert.match(rules, conditional);
-  const selected = sparseSelection(t, (id) => ({ ...checkout, "sparse-checkout": rules.replace(conditional, id === "one" ? "$1" : "$2") }));
+  assert.match(rules, /^!\/apps\/site\/public\/release-videos\/\*\.mp4$/m);
+  const selected = sparseSelection(t, () => checkout);
   const files = tracked();
   const tests = readRootTestGlobs().map(globToRegExp);
   const required = files.filter((file) => tests.some((pattern) => pattern.test(file)));
   const videos = files.filter((file) => /^apps\/site\/public\/release-videos\/.*\.mp4$/.test(file));
   assert.ok(required.length > 100 && videos.length > 0);
   const probe = [...required, ...videos, "apps/videos/public/launch/daybreak.mp4", "apps/iphone/store/screenshots/phone/example.png"];
-  assert.deepEqual(selected("one", probe), [...required, ...videos]);
-  assert.deepEqual(selected("others", probe), required);
+  assert.deepEqual(selected("repo", probe), required);
 
   const checkCheckout = YAML.parse(workflow("checks.yml")).jobs.check.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   assert.equal(checkCheckout.filter, "blob:none");
@@ -4151,8 +4149,12 @@ test("Checks keeps every root test and downloads release movies only on shard on
     checkRequired,
   );
 
-  const convCheckout = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
+  const convSteps = YAML.parse(workflow("conventions.yml")).jobs.conventions.steps;
+  const convCheckout = convSteps.find((step) => step.uses?.startsWith("actions/checkout@")).with;
   assert.equal(convCheckout.filter, "blob:none");
+  assert.equal(convCheckout["fetch-depth"], "${{ github.event_name == 'pull_request' && 2 || 1 }}");
+  const parityStep = convSteps.find((step) => step.name === "Tracked parity gaps point at open issues");
+  assert.match(parityStep.run, /git rev-parse --verify -q HEAD\^1/);
   const convSelected = sparseSelection(t, () => convCheckout);
   const convRequired = [
     "apps/browser/src/conventions.test.mjs",

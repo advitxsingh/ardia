@@ -125,7 +125,6 @@ test("every root test lands exactly once with balanced work including shard one'
     assert.equal(buckets.length, 4);
     for (const size of fullShards) {
       const shards = partitionFiles(files, size, penalty);
-      assert.ok(shards[0].files.includes("scripts/lib/release-note.test.mjs"));
       assert.deepEqual(shards.flatMap((bucket) => bucket.files).sort(), files);
     }
     assert.deepEqual(buckets.flatMap((bucket) => bucket.files).sort(), files);

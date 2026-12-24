@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const gate = require("./gate.cjs");
+const { MERGED_FILES } = require("./json-merge.cjs");
 const mergeMainModule = require("./merge-main.cjs");
 
 const STALLED = "stalled";
@@ -188,10 +189,21 @@ function failedRuns(prs, examined) {
   return [...runs.values()].slice(0, MAX_FLAKE_RUNS);
 }
 
+function mayConflictInMergedFiles(pr) {
+  const files = pr && pr.files;
+  if (!files || !Array.isArray(files.nodes)) return true;
+  const info = files.pageInfo;
+  if (!info || info.hasNextPage) return true;
+  if (!files.nodes.every(Boolean)) return true;
+  if (Number.isInteger(files.totalCount) && files.nodes.length < files.totalCount) return true;
+  return files.nodes.some((file) => MERGED_FILES.includes(file.path));
+}
+
 function jsonCandidates(prs, tried, mainSha, defaultBranch) {
   const candidates = [];
   for (const pr of prs) {
     if (pr.mergeable !== "CONFLICTING" || pr.base !== defaultBranch || pr.crossRepo || untracked(pr) || !pr.labels.includes(TRUSTED)) continue;
+    if (!mayConflictInMergedFiles(pr)) continue;
     const attempt = tried[pr.number];
     if (attempt && attempt.key === `${pr.head}:${mainSha}`) continue;
     candidates.push({ number: pr.number, branch: pr.branch, head: pr.head });

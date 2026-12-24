@@ -14,7 +14,7 @@ import {
   validateDesktopStubs,
 } from "./desktop-stubs.mjs";
 
-import { closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
+import { checkOpenIssues, closedIssueErrors, errorsAfterMerge, issuesClosedBy, trackedIssueRefs } from "./parity-open-issues.mjs";
 
 import {
   ALLOWED_DESKTOP_ONLY_REASONS,
@@ -238,6 +238,38 @@ test("an issue the pull request closes counts as closed, even when it leaves the
   const answering = (pullRequest) => ({ repository: "o/n", token: "t", request: async () => ({ status: 200, json: async () => ({ data: { repository: { pullRequest } } }) }) });
   assert.deepEqual(await issuesClosedBy(7, answering({ closingIssuesReferences: { nodes: [{ number: 1, repository: { nameWithOwner: "O/n" } }, { number: 4, repository: { nameWithOwner: "o/other" } }] } })), [1]);
   await assert.rejects(issuesClosedBy(7, answering(null)), /didn't find pull request #7/);
+
+  const calls = [];
+  const spyRequest = (closingNumbers, stateMap = { 1: "OPEN", 2: "CLOSED", 3: "OPEN" }) => async (_url, init) => {
+    const query = JSON.parse(init.body).query;
+    calls.push(query);
+    if (query.includes("closingIssuesReferences")) {
+      return { status: 200, json: async () => ({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: closingNumbers.map((number) => ({ number, repository: { nameWithOwner: "o/n" } })) } } } } }) };
+    }
+    const repository = {};
+    for (const [, num] of query.matchAll(/i(\d+): issue\(number: \d+\)/g)) {
+      repository[`i${num}`] = stateMap[Number(num)] ? { state: stateMap[Number(num)] } : null;
+    }
+    return { status: 200, json: async () => ({ data: { repository } }) };
+  };
+
+  calls.length = 0;
+  assert.deepEqual(await checkOpenIssues({ refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: false, request: spyRequest([99]) }), []);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /closingIssuesReferences/);
+
+  calls.length = 0;
+  const overlapping = await checkOpenIssues({ refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: false, request: spyRequest([1, 99]) });
+  assert.equal(overlapping.length, 1);
+  assert.match(overlapping[0], /^#1 is closed/);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /i1: issue\(number: 1\)/);
+  assert.doesNotMatch(calls[1], /i2: issue/);
+
+  calls.length = 0;
+  const changed = await checkOpenIssues({ refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: true, request: spyRequest([1]) });
+  assert.deepEqual(changed.map((error) => error.split(" ")[0]), ["#1", "#2"]);
+  assert.equal(calls.length, 2);
 });
 
 test("an iPhone setting that nothing reads can't be claimed as working", () => {

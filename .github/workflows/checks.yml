@@ -378,7 +378,7 @@ jobs:
             !/apps/videos/public/**/*.jpg
             !/apps/videos/public/**/*.png
             !/apps/iphone/store/screenshots/**/*.png
-            ${{ matrix.shard == 1 && '/apps/site/public/release-videos/*.mp4' || '!/apps/site/public/release-videos/*.mp4' }}
+            !/apps/site/public/release-videos/*.mp4
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
