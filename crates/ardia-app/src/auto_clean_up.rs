@@ -490,6 +490,12 @@ mod tests {
 
         clean_up_now(&*world.app, &window);
         assert_eq!(announced(), shown, "nothing closed, so no new toast");
+
+        world
+            .engine
+            .report_backend(ardia_engine::EngineBackend::Windows);
+        clean_up_now(&*world.app, &window);
+        assert!(!kept.iter().any(listed));
     }
 
     #[test]

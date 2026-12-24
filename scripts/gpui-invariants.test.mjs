@@ -490,7 +490,9 @@ test("every clean-up asks the engine which pages hold typed text before it close
     if (built) cleanUps[path] = built.length;
   }
   assert.deepEqual(cleanUps, { [`${app}/auto_clean_up.rs`]: 1, [`${ui}/sidebar/clean_up_upsell.rs`]: 1 },
-    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs with typed text open, and on Windows pages the engine can't answer for; leave warnings are #16032 and WebKit tabs #15957");
+    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs with typed text open on the Mac and Linux; Windows still closes them until #16038, leave warnings are #16032 and WebKit tabs #15957");
+  const switched = [...rust(app), ...rust(ui)].filter((path) => production(read(path)).includes(".sleep_answer_names_typed_text()"));
+  assert.deepEqual(switched, [`${app}/tab_lifecycle/typed_text.rs`], "EngineBackend::sleep_answer_names_typed_text is the one switch that turns this on for Windows (#16038)");
   const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
   assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
   assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_typed_text\(tabs\)/);

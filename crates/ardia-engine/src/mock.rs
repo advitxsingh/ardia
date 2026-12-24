@@ -9,6 +9,7 @@ mod extension_tabs;
 pub mod navigation;
 mod page_chrome;
 mod services;
+mod sleep;
 
 use crate::BrowserEngine;
 use crate::commands::*;
@@ -483,8 +484,12 @@ impl MockBrowserEngine {
     }
 
     pub fn reporting(self, backend: EngineBackend) -> Self {
-        *self.reported_backend.write() = backend;
+        self.report_backend(backend);
         self
+    }
+
+    pub fn report_backend(&self, backend: EngineBackend) {
+        *self.reported_backend.write() = backend;
     }
 
     fn install_builtin_services(&self) {
@@ -552,18 +557,6 @@ impl MockBrowserEngine {
 
     pub fn calls(&self) -> Vec<MockCall> {
         self.state.lock().calls.clone()
-    }
-
-    pub fn set_soft_keeps(&self, tab: EngineTabId, codes: Vec<i32>) {
-        self.state.lock().soft_keeps.insert(tab, codes);
-    }
-
-    pub fn set_hidden_seconds(&self, tab: EngineTabId, seconds: f64) {
-        self.state.lock().hidden_seconds.insert(tab, seconds);
-    }
-
-    pub fn set_sleeps_unused_natively(&self, natively: bool) {
-        self.state.lock().lacks_sleep_if_unused = !natively;
     }
 
     pub fn profile_loaded_at(&self, path: &str) -> bool {
@@ -2361,11 +2354,7 @@ impl BrowserEngine for MockBrowserEngine {
         let shown = entry.shown;
         let capture = entry.capture;
         let discarded = entry.info.discarded;
-        let mut soft = state.soft_keeps.get(&tab).cloned().unwrap_or_default();
-        let hidden = state.hidden_seconds.get(&tab);
-        if hidden.is_some_and(|hidden| *hidden >= seconds) {
-            soft.retain(|code| *code != 7);
-        }
+        let soft = state.soft_keeps_when_asked(tab, seconds);
         Ok(if discarded {
             Vec::new()
         } else if shown {
