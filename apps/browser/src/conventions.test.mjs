@@ -1628,6 +1628,14 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(deadAgentDocPaths(REPO, [asDoc("- Kept (MIT, see third_party/bangs/LICENSE), and gone: apps/gone/\n  notices.json, https://example.com/apps/x")]), ["NOTICE:1 -> apps/gone/notices.json"]);
     assert.deepEqual(deadAgentDocPaths(REPO, [asDoc(readFileSync(REPO + "NOTICE", "utf8"))]), [], "Point NOTICE at where each file moved, and restore any licence text that went with it");
   });
+  test("an iPhone tab stops a page that hasn't shown before it steps Back or Forward (#15876)", () => {
+    const bare = (text) => count(scanFile(text, "swift").code, /(?<!stopUnshownPage\(ifCanStep: \w+\?\.canGo(?:Back|Forward)\)\s*(?:\w+\()?)\b(?:view|webView)[?!]?\s*\.\s*go(?:Back|Forward)?\s*\(/g);
+    assert.equal(bare("webView?.goBack()\nview\n  .goForward()\nstate.failure = nil\nwebView!.go(to: item)"), 3);
+    assert.equal(bare("stopUnshownPage(ifCanStep: webView?.canGoBack)\nwebView?.goBack()\ntab.goForward()"), 0);
+    const files = git(["ls-files", "-z", "--", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources"]).toString().split("\0").filter((path) => path.endsWith(".swift"));
+    assert.ok(files.length > 100);
+    assert.deepEqual(files.filter((path) => bare(readFileSync(REPO + path, "utf8"))), [], "call stopUnshownPage(ifCanStep:) first, as WebTab.goBack() does");
+  });
   test("the iPhone's Talk to Me notices are for the PhononCore release every iPhone package pins", () => {
     const { revision, version } = JSON.parse(readFileSync(REPO + "apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json", "utf8"));
     const resolved = git(["ls-files", "-z", "--", "apps/iphone/**/Package.resolved"]).toString().split("\0").filter(Boolean);

@@ -15,6 +15,7 @@ private final class PageServer {
   ]
   let listener: NWListener
   var connections: [NWConnection] = []
+  var requests: [String] = []
 
   init() async throws {
     listener = try NWListener(using: .tcp, on: .any)
@@ -39,9 +40,10 @@ private final class PageServer {
   func answer(_ connection: NWConnection) {
     connections.append(connection)
     connection.start(queue: .main)
-    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
       let target = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
       MainActor.assumeIsolated {
+        self?.requests.append(String(target))
         guard let page = Self.pages[String(target.prefix { $0 != "?" })] else { return }
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         connection.send(content: Data((head + page).utf8), completion: .contentProcessed { _ in connection.cancel() })
@@ -195,6 +197,71 @@ struct PageTitleCommitTests {
         await tab.lastNavigationCommit?.value
         try #require(stored() != [untitled.absoluteString, "Article"], "round \(round)")
       }
+    }
+  }
+}
+
+@Suite("Back and Forward keep the tab's history while another site's page is waiting", .serialized, .timeLimit(.minutes(2)))
+struct StepWhileWaitingTests {
+  static func history(_ view: WKWebView) -> [[URL]] {
+    let list = view.backForwardList
+    return [list.backList.map(\.url), [list.currentItem?.url].compactMap(\.self), list.forwardList.map(\.url)]
+  }
+
+  fileprivate static func open(_ url: URL, byLink: Bool, untilRequested: Bool, in tab: WebTab, _ server: PageServer) async throws {
+    var isAllowed = false
+    tab.session?.prepareNavigation = { _, host, _ in isAllowed = isAllowed || host == url.host() }
+    let earlier = server.requests.count
+    if byLink {
+      _ = try await tab.webView?.evaluateJavaScript("location.href = '\(url)'; 1")
+    } else {
+      tab.load(url)
+    }
+    try await PageTitleCommitTests.waitUntil("the other site's page to be waiting", { [] }) { _ in
+      isAllowed && (!untilRequested || server.requests.dropFirst(earlier).contains(url.path()))
+    }
+    try await Task.sleep(for: .milliseconds(100))
+  }
+
+  @Test("Back, then Forward, moves through the same list", arguments: [false, true], [false, true])
+  func stepsKeepTheList(byLink: Bool, untilRequested: Bool) async throws {
+    let server = try await PageServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, stored in
+      let first = try server.address("/untitled"), home = try server.address("/titled")
+      for page in [first, home] {
+        tab.load(page)
+        try await PageTitleCommitTests.waitUntil("\(page)", stored) { $0.first == page.absoluteString && !view.isLoading }
+      }
+      let other = try server.address("/unanswered", host: "localhost")
+      try await Self.open(other, byLink: byLink, untilRequested: untilRequested, in: tab, server)
+      tab.goBack()
+      try await PageTitleCommitTests.waitUntil("Back", stored) { $0.first == first.absoluteString && !view.isLoading }
+      #expect(Self.history(view) == [[], [first], [home]])
+
+      try await Self.open(other, byLink: byLink, untilRequested: untilRequested, in: tab, server)
+      tab.goForward()
+      try await PageTitleCommitTests.waitUntil("Forward", stored) { $0.first == home.absoluteString && !view.isLoading }
+      #expect(Self.history(view) == [[first], [home], []])
+    }
+  }
+
+  @Test("Back within the page ends the other site's load", arguments: [false, true])
+  func stepWithinThePage(byLink: Bool) async throws {
+    let server = try await PageServer()
+    defer { server.stop() }
+    try await PageTitleCommitTests.browse(title: "") { _, tab, view, stored in
+      let page = try server.address("/titled"), moved = try server.address("/moved")
+      tab.load(page)
+      try await PageTitleCommitTests.waitUntil("the page", stored) { $0.first == page.absoluteString && !view.isLoading }
+      _ = try await view.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+      try await PageTitleCommitTests.waitUntil("the moved address", stored) { $0.first == moved.absoluteString }
+      try await Self.open(try server.address("/unanswered", host: "localhost"), byLink: byLink, untilRequested: false, in: tab, server)
+      tab.goBack()
+      try await Task.sleep(for: .seconds(1))
+      #expect(!view.isLoading)
+      #expect(view.url == page)
+      #expect(Self.history(view) == [[], [page], [moved]])
     }
   }
 }
