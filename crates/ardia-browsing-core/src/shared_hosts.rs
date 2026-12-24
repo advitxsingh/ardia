@@ -1,4 +1,6 @@
-use crate::omnibox::url::host_of;
+use ardia_omnibox::url::host_of;
+
+use crate::url::is_syncable_url;
 
 struct SharedHost {
     host: &'static str,
@@ -44,8 +46,32 @@ fn app_on_shared_host(url: &str) -> Option<&'static str> {
     Some(app.copied().unwrap_or(OTHER_PAGES))
 }
 
+#[must_use]
 pub fn same_app(one: &str, other: &str) -> bool {
     host_of(one) == host_of(other) && app_on_shared_host(one) == app_on_shared_host(other)
+}
+
+#[must_use]
+pub fn app_icon(url: &str) -> Option<&'static str> {
+    if !is_syncable_url(url) {
+        return None;
+    }
+    match app_on_shared_host(url)? {
+        "document" => {
+            Some("https://ssl.gstatic.com/docs/documents/images/docs-favicon-2026-v2.ico")
+        }
+        "spreadsheets" => {
+            Some("https://ssl.gstatic.com/docs/spreadsheets/spreadsheets-2026-v3.ico")
+        }
+        "presentation" => {
+            Some("https://ssl.gstatic.com/docs/presentations/images/favicon-2026-v2.ico")
+        }
+        "forms" => Some(
+            "https://ssl.gstatic.com/images/branding/productlogos/forms_2026q3/v1/web-96dp/logo_forms_2026q3_color_2x_web_96dp.png",
+        ),
+        "drawings" => Some("https://ssl.gstatic.com/docs/drawings/images/favicon5.ico"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -84,6 +110,26 @@ mod tests {
         for root in ["", "/", "/u/0/", "/a/example.com/"] {
             let root = format!("{DOCS}{root}");
             assert!(same_app(&root, &format!("{DOCS}/document/u/0/")), "{root}");
+        }
+    }
+
+    #[test]
+    fn only_a_listed_docs_app_has_its_own_icon() {
+        let mut icons = std::collections::HashSet::new();
+        for app in SHARED_HOSTS[0].apps {
+            let icon = app_icon(&format!("{DOCS}/{app}/u/0/d/1/edit?usp=sharing"));
+            assert!(icons.insert(icon.expect(app)), "{app}");
+        }
+        assert_eq!(app_icon(DOCS), app_icon(&format!("{DOCS}/document/d/1")));
+        for other in [
+            "https://docs.google.com/open?id=1",
+            "https://www.google.com/maps",
+            "https://www.google.com/forms/about/",
+            "https://sheets.example/spreadsheets/d/1",
+            "ftp://docs.google.com/document/d/1",
+            "",
+        ] {
+            assert_eq!(app_icon(other), None, "{other}");
         }
     }
 

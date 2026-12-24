@@ -38,6 +38,9 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
   case blockingTrackers = "blocking.trackers"
   case blockingCookieBanners = "blocking.cookieBanners"
   case pageSummaries = "pageSummaries.enabled"
+  case talkToMe = "talkToMe.enabled"
+  case talkToMeVoice = "talkToMe.voice"
+  case talkToMeSpeed = "talkToMe.speed"
   case telemetrySharing = "telemetry.sharing"
 
   public var defaultValue: SettingsValue {
@@ -68,6 +71,9 @@ nonisolated public enum SettingsKey: String, CaseIterable, Sendable {
     case .clearDataOnExit: .bool(false)
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: .bool(true)
     case .pageSummaries: .bool(true)
+    case .talkToMe: .bool(false)
+    case .talkToMeVoice: .text("Harper")
+    case .talkToMeSpeed: .number(1)
     case .telemetrySharing: .bool(false)
     }
   }
