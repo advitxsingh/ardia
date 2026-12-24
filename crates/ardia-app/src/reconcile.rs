@@ -4953,6 +4953,16 @@ mod little_frame_tests {
                 but(|s| (s.enabled, s.errors) = (false, vec!["unreadable".into()])),
                 true,
             ),
+            (
+                "store that can't be opened",
+                but(|s| (s.enabled, s.engine.state) = (false, SyncState::Stalled)),
+                true,
+            ),
+            (
+                "turned off, the disk hasn't confirmed it",
+                but(|s| (s.enabled, s.engine.error) = (false, Some("not confirmed".into()))),
+                false,
+            ),
             ("sync turned off", but(|s| s.enabled = false), false),
             (
                 "profile taken out",
