@@ -179,10 +179,14 @@ public final class AppModel {
 
   private func followSelectedPage() {
     guard let selected = tabs.selected, selected.hasPage else { return }
+    followMode(of: selected)
+  }
+
+  public func followMode(of tab: CoreTab) {
     if modeBeforeDetour == nil {
-      isIncognito = selected.isPrivate
+      isIncognito = tab.isPrivate
     } else {
-      modeBeforeDetour = selected.isPrivate
+      modeBeforeDetour = tab.isPrivate
     }
   }
 

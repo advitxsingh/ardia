@@ -89,7 +89,7 @@ struct DuoSidebar: View {
 
   private func resetIncognito() {
     chosenIncognito = nil
-    model.isIncognito = incognito
+    if let selected = model.selectedTab { model.followMode(of: selected) }
   }
 
   private struct PinsLoad: Hashable {

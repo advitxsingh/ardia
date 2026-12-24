@@ -244,4 +244,24 @@ struct BrowsingModeTests {
     model.send(.closeSearch)
     #expect(model.isIncognito)
   }
+
+  @Test func `a plain search link replaces an Incognito search after the page under it closed`() throws {
+    let model = model(on: "regular")
+    model.openPage(try page())
+    let closing = try #require(model.selectedTab)
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    _ = try core.apply(.select(id: "regular"), nowMs: 3)
+    model.closeTab(id: closing.id)
+    let selected = try #require(model.selectedTab)
+    #expect(selected.id == "regular")
+    model.followMode(of: selected)
+    #expect(model.isIncognito)
+    let epoch = model.searchEpoch
+    model.receive(url: try #require(URL(string: "ardiarust://search")))
+    #expect(model.searchEpoch == epoch + 1)
+    #expect(model.shell.search == SearchSession(anchor: nil, incognito: false))
+    #expect(!model.isIncognito)
+    model.send(.closeSearch)
+    #expect(!model.isIncognito)
+  }
 }
