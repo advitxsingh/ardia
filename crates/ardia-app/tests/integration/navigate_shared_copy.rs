@@ -1,3 +1,4 @@
+use ardia_app::control_scope::ControlScope;
 use ardia_engine::TabCommand;
 use ardia_engine::mock::MockCall;
 use ardia_state::actions::{Action, NewTab};
@@ -83,6 +84,7 @@ impl Shared {
 
 #[test]
 fn an_address_typed_into_a_blank_copy_loads_in_the_page_that_moves_there() {
+    let _scope = ControlScope::isolated();
     let shared = page_loaded_elsewhere_while_a_blank_copy_is_on_screen();
     let Shared {
         h,
@@ -102,6 +104,7 @@ fn an_address_typed_into_a_blank_copy_loads_in_the_page_that_moves_there() {
 
 #[test]
 fn navigating_a_hidden_copy_loads_in_the_page_that_is_open() {
+    let _scope = ControlScope::isolated();
     let shared = page_loaded_elsewhere_while_a_blank_copy_is_on_screen();
     let Shared { h, copy, .. } = &shared;
     h.act(Action::Navigate {
