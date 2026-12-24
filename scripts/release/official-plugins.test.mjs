@@ -8,6 +8,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import "../lib/scratch-git.mjs";
 import { testFolder } from "../lib/test-folder.mjs";
+import { compareVersions } from "../../apps/site/src/data/versions.ts";
+import { channelOf } from "./preflight.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/official-plugins.py");
@@ -232,6 +234,16 @@ test("the signed pin carries each plugin's earlier pinned artifacts and shipped 
     assert.deepEqual(plugin.trusted.bundledDigests, [...new Set(entries.filter((e) => e.bundledDigest).map((e) => e.bundledDigest))].sort());
   }
   assert.ok(signed.plugins.find((p) => p.name === "cli").trusted.bundledDigests.length >= 1, "0.2.47's kept Command Line is covered");
+});
+
+test("every release with notes has a history row for each plugin in the pin, without tags", () => {
+  const history = JSON.parse(readFileSync(historyFile, "utf8"));
+  const released = readdirSync(join(root, "apps/site/src/content/release-notes")).map((file) => file.replace(/\.md$/, "")).filter(channelOf);
+  const missing = realPin.plugins.filter((plugin) => plugin.artifacts["macos-arm64"]?.sha256).flatMap(({ name }) => {
+    const rows = (history.plugins[name] ?? []).map((entry) => entry.release.slice(1)).sort(compareVersions);
+    return released.filter((version) => rows.length && compareVersions(version, rows[0]) >= 0 && !rows.includes(version)).map((version) => `plugins.${name} missing v${version}`);
+  });
+  assert.deepEqual(missing, [], `apps/browser/official-plugins-history.json lacks rows for releases that have notes. Copy each from that release's own commit:\n${missing.join("\n")}`);
 });
 
 test("the history lists every release tag that pinned an official plugin still in the pin", { skip: !hasTags && "no v* tags in this clone" }, () => {
