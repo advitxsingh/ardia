@@ -826,4 +826,51 @@ mod tests {
         assert_eq!(centered.left, 500.0 - 152.5);
         assert_eq!(clamp_top(700.0, 343.0, room), 449.0);
     }
+
+    #[gpui::test]
+    fn an_open_picker_follows_its_windows_colours(cx: &mut gpui::TestAppContext) {
+        use crate::sidebar::icon_picker::{Target, open};
+        use crate::tests::support::{Browser, OpenWindow, settings_window};
+        use ardia_state::settings::SettingsPatch;
+        use std::{cell::RefCell, rc::Rc};
+
+        let opened: Rc<RefCell<Option<Entity<TextInput>>>> = Rc::default();
+        let seen = opened.clone();
+        let _created = cx.update(|cx| {
+            cx.observe_new(move |picker: &mut IconPickerView, _, _| {
+                *seen.borrow_mut() = Some(picker.search.clone());
+            })
+        });
+        let drawn = |cx: &gpui::TestAppContext| {
+            let search = opened.borrow().clone().expect("a picker opens");
+            cx.read(|app| *search.read(app).style())
+        };
+
+        let browser = Browser::open(cx);
+        browser.patch(cx, SettingsPatch::new().set("appearance", "light"));
+        let tab = Target::Tab(browser.active());
+        browser.update(cx, |view, window, cx| open(view, tab, window, cx));
+        cx.run_until_parked();
+        let light = drawn(cx);
+        browser.patch(cx, SettingsPatch::new().set("appearance", "dark"));
+        let dark = browser
+            .handle
+            .read_view(cx, |view, _| InputStyle::palette(&view.look.p));
+        assert_ne!(dark, light, "the browser window turns dark");
+        assert_eq!(drawn(cx), dark, "the sidebar picker turns dark with it");
+
+        *opened.borrow_mut() = None;
+        let settings = settings_window(cx, browser.host.clone());
+        for command in ["settings:containerAdd", "settings:containerIcon"] {
+            settings.with_view(cx, |view, window, cx| {
+                view.run_container_command(command, window, cx)
+            });
+            cx.run_until_parked();
+        }
+        let dark = drawn(cx);
+        browser.patch(cx, SettingsPatch::new().set("appearance", "light"));
+        let light = settings.read_view(cx, |view, _| InputStyle::palette(&view.look.p));
+        assert_ne!(light, dark, "the settings window turns light");
+        assert_eq!(drawn(cx), light, "the container picker turns light with it");
+    }
 }

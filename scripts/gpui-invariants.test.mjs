@@ -3675,9 +3675,7 @@ test("Rust files stay within 600 production lines and structs within three bool 
   checkRustStructure(crateRustPaths, JSON.parse(read("scripts/gpui-structure-baseline.json")));
 });
 
-function viewsByAppearance(sources) {
-  const builtLook = /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/g;
-  const codes = sources.map((text) => blankLiterals(production(text)));
+function inherentImpls(codes) {
   const inherent = new Map();
   for (const code of codes) {
     for (const match of code.matchAll(/\bimpl(?:<[^{}]*?>)?\s+(\w+)(?:<(?:(?!\sfor\s)[^{}])*>)?\s*(?:where\b[^{}]*)?\{/g)) {
@@ -3685,6 +3683,38 @@ function viewsByAppearance(sources) {
       inherent.set(match[1], (inherent.get(match[1]) ?? "") + body);
     }
   }
+  return inherent;
+}
+
+function paletteOwners(sources) {
+  const files = Object.entries(sources).map(([path, text]) => [path, blankLiterals(production(text))]);
+  const views = [...inherentImpls(files.map(([, code]) => code))].filter(([, body]) => /\bfn set_palette\(/.test(body)).map(([name]) => name);
+  return Object.fromEntries(views.map((name) => {
+    const stored = new RegExp(`\\bEntity<\\s*(?:\\w+::)*${name}\\b`);
+    const owners = files.filter(([, code]) => stored.test(code.replace(/\bfn \w+[^{;]*/g, "")));
+    return [name, { owners: owners.map(([path]) => path), stale: owners.filter(([, code]) => !/\.\s*set_palette\(/.test(code)).map(([path]) => path) }];
+  }));
+}
+
+test("every file that keeps a view with its own palette passes the window's palette on (#15687)", () => {
+  const picker = "struct Picker { p: Palette }\nimpl Picker { pub fn set_palette(&mut self, p: Palette) {} }";
+  const owner = (field, draw) => paletteOwners({ picker, owner: `${field}\nfn layer(c: &Chrome, cx: &mut App) { ${draw} }` }).Picker;
+  const passes = "view.update(cx, |view, cx| view.set_palette(*c.p, cx));";
+  for (const field of ["struct Open { view: Entity<Picker> }", "struct Open(Option<Entity<picker::Picker>>);"]) {
+    assert.deepEqual(owner(field, passes), { owners: ["owner"], stale: [] }, field);
+    assert.deepEqual(owner(field, "div().child(view)"), { owners: ["owner"], stale: ["owner"] }, field);
+    assert.deepEqual(owner(field, `}\n#[cfg(test)]\nmod tests { fn f() { ${passes} }`).stale, ["owner"], field);
+  }
+  assert.deepEqual(owner("fn chosen(_: &Entity<Picker>) {}", ""), { owners: [], stale: [] });
+  const found = paletteOwners(Object.fromEntries(rust(ui).map((path) => [path, read(path)])));
+  assert.deepEqual(found.IconPickerView?.owners, ["profiles/layer.rs", "settings/containers.rs", "sidebar/icon_picker.rs"].map((path) => `${ui}/${path}`));
+  assert.deepEqual(Object.values(found).flatMap(({ stale }) => stale), [], "call set_palette where the view is drawn, or it keeps its old colours when the theme changes");
+});
+
+function viewsByAppearance(sources) {
+  const builtLook = /\bLook::(?:new|uncounted)\([^;{}]*\bwindow\.appearance\(\)/g;
+  const codes = sources.map((text) => blankLiterals(production(text)));
+  const inherent = inherentImpls(codes);
   const keepsLook = (code, match) => {
     const open = structBodyStart(code, match.index + match[0].length);
     return open >= 0 && /[\s{]\w+\s*:\s*(?:crate::look::)?Look\s*[,}]/.test(code.slice(open, closingBrace(code, open) + 1));

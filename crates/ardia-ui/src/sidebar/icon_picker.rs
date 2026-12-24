@@ -4,7 +4,7 @@ use std::sync::Arc;
 use ardia_state::actions::GroupPatch;
 use ardia_state::{Action, BrowserState, GroupId, TabId};
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, MouseButton, SharedString, Styled, Subscription,
+    AnyElement, App, Context, Entity, IntoElement, MouseButton, SharedString, Styled, Subscription,
     Window, div, prelude::*,
 };
 
@@ -312,7 +312,7 @@ pub fn close(window: &str) {
     OPEN.with(|o| o.borrow_mut().remove(window));
 }
 
-pub fn layer(c: &Chrome) -> Option<AnyElement> {
+pub fn layer(c: &Chrome, cx: &mut App) -> Option<AnyElement> {
     let key = c.window.id.as_str().to_owned();
     let (view, target) = OPEN.with(|o| {
         o.borrow()
@@ -327,6 +327,7 @@ pub fn layer(c: &Chrome) -> Option<AnyElement> {
         close(&key);
         return None;
     }
+    view.update(cx, |view, cx| view.set_palette(*c.p, cx));
     Some(
         div()
             .id("sidebar-icon-picker-layer")

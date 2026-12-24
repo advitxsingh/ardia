@@ -2765,7 +2765,7 @@ impl SettingsWindowView {
             .when(self.rename_sheet.is_some(), |this| {
                 this.child(panes::rename_sheet(self))
             })
-            .children(containers::sheet(self))
+            .children(containers::sheet(self, cx))
             .children(caption_buttons::caption_buttons(
                 ardia_theme::layout::lights::SETTINGS_CENTER,
                 &p,

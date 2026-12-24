@@ -6666,7 +6666,7 @@ impl BrowserWindowView {
                 |this, search| this.child(deferred(search).with_priority(2)),
             )
             .when_some(
-                crate::sidebar::icon_picker::layer(&chrome),
+                crate::sidebar::icon_picker::layer(&chrome, cx),
                 |this, picker| this.child(deferred(picker).with_priority(3)),
             )
             .children(crate::sidebar::tile_letters::tile_letters_panel(&chrome))

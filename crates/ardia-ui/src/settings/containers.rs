@@ -4,8 +4,8 @@ use ardia_state::profiles::{ColorChoice, Container};
 use ardia_state::{Action, ProfileId};
 use ardia_theme::ProfileColor;
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, MouseButton, ParentElement, SharedString, Styled,
-    Subscription, Window, div, prelude::*,
+    AnyElement, App, Context, Entity, IntoElement, MouseButton, ParentElement, SharedString,
+    Styled, Subscription, Window, div, prelude::*,
 };
 
 use crate::host::UiHost;
@@ -210,7 +210,7 @@ fn icon_glyph(view: &SettingsWindowView, icon: Option<&str>) -> AnyElement {
     }
 }
 
-pub fn sheet(view: &SettingsWindowView) -> Vec<AnyElement> {
+pub fn sheet(view: &SettingsWindowView, cx: &mut App) -> Vec<AnyElement> {
     let Some(sheet) = view.container_sheet.as_ref() else {
         return Vec::new();
     };
@@ -312,6 +312,7 @@ pub fn sheet(view: &SettingsWindowView) -> Vec<AnyElement> {
         .into_any_element();
     let mut out = vec![dialog];
     if let Some(picker) = sheet.picker.as_ref() {
+        picker.view.update(cx, |view, cx| view.set_palette(p, cx));
         let emit = view.emit.clone();
         out.push(
             div()
