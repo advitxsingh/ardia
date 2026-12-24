@@ -6116,6 +6116,16 @@ test("a summoned Little Ardia asks which app is in front, never whether Ardia is
   assert.doesNotMatch(summon, /app_active\(\)/);
 });
 
+test("a video in Picture in Picture never pulls the browser past a Little Ardia or a link on its way", () => {
+  const pip = production(read(`${app}/pip_activation/macos.rs`));
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(pip, "became_active"), /came_forward\(\)[^]*?settle_focus\(generation, came\)/);
+  assert.match(functionBody(pip, "came_forward"), /little_ardia_expected\(\)[^]*?activation_may_bring_a_link\(\)/);
+  assert.match(functionBody(pip, "settle_focus"), /came\.next\([^]*?browser_candidates\(/);
+  assert.match(functionBody(links, "little_ardia_expected"), /shortcut_at[^]*?little_link_expected/);
+  assert.match(functionBody(links, "will_become_active"), /let expected = little_ardia_expected\(\);/);
+});
+
 test("a summoned Little Ardia is brought to the Space being looked at before Ardia takes the front", () => {
   const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
   assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
