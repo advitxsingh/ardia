@@ -145,6 +145,46 @@ fn a_page_woken_in_one_window_moves_to_the_other_instead_of_opening_twice() {
     let open = tabs.iter().filter_map(|t| world.app.engine_tab(t));
     let awake = open.filter(|page| !world.engine.tab_info(*page).unwrap().discarded);
     assert_eq!(awake.count(), 1);
+
+    let shows_the_page = |tab: &TabId| {
+        let holder = PageKind::Frozen {
+            holder: tabs[1].clone(),
+        };
+        assert_eq!(page_kind(&world, tab), holder);
+        assert!(state().tabs[&tabs[1]].page.has_page());
+    };
+    shows_the_page(&tabs[0]);
+    world.app.mark_woken_page(&tabs[0]);
+    shows_the_page(&tabs[0]);
+    world.pump();
+    shows_the_page(&tabs[0]);
+}
+
+#[test]
+fn a_new_tab_without_an_address_stays_an_untouched_one_after_it_woke() {
+    let world = World::new(1);
+    let window = world.app.store().snapshot().window_order[0].clone();
+    let opened = world.app.dispatch_action(Action::NewTab {
+        window,
+        tab: NewTab::default(),
+    });
+    let blank = opened.unwrap().tab.unwrap();
+    let untouched = || {
+        let state = world.app.store().snapshot();
+        state.is_empty_card_tab(&state.tabs[&blank])
+    };
+    assert!(untouched());
+    world.activate(&world.front);
+    world.app.dispatch_quietly(Action::SleepTabs {
+        tabs: vec![blank.clone()],
+    });
+    assert!(world.asleep(&blank));
+    world
+        .app
+        .dispatch_quietly(Action::ActivateTab { tab: blank.clone() });
+    world.app.mark_woken_page(&blank);
+    assert!(untouched());
+    assert_eq!(page_kind(&world, &blank), PageKind::Idle);
 }
 
 #[test]
