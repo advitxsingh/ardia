@@ -392,6 +392,7 @@ fn a_failed_search_for_the_set_aside_session_is_not_an_empty_one() {
         fs::create_dir(locked.data.root().join(&later)).unwrap();
         for (folder, pauses) in [
             (older.as_str(), 0),
+            (newest.as_str(), 0),
             (later.as_str(), 0),
             (RECOVERY_FOLDER, PAUSES),
         ] {
