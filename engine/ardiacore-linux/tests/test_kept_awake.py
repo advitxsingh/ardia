@@ -159,7 +159,7 @@ class KeptAwakeTests(unittest.TestCase):
             output = compile_and_run(self, 'kept-awake', [
                 LINUX / 'ac_linux_kept_awake.cc',
                 LINUX / 'ac_linux_tab_sleep.cc',
-                DESKTOP / 'ac_desktop_kept_awake.cc',
+                DESKTOP / 'ac_desktop_page_in_use.cc',
                 DESKTOP / 'ac_desktop_sleep_core.cc',
                 ROOT / 'tests/fixtures/kept_awake_scenarios.cc',
             ], extra_includes=[include])

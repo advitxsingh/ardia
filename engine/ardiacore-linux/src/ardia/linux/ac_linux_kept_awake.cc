@@ -2,7 +2,7 @@
 
 #include <optional>
 
-#include "ardia/desktop/ac_desktop_kept_awake.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "base/functional/function_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "components/performance_manager/public/graph/frame_node.h"

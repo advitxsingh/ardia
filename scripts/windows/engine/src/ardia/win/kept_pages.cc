@@ -1,6 +1,6 @@
 #include "ardia/win/kept_pages.h"
 
-#include "ardia/desktop/ac_desktop_kept_awake.h"
+#include "ardia/desktop/ac_desktop_page_in_use.h"
 #include "ardia/win/host.h"
 #include "ardia/win/tab_calls.h"
 #include "base/functional/function_ref.h"
