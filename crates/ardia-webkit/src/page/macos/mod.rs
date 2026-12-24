@@ -129,6 +129,7 @@ pub struct Ivars {
     own_requests: RefCell<OwnNavigations<String>>,
     list_repair: RefCell<Option<(Retained<WKNavigation>, usize)>>,
     kept_address: RefCell<Option<Retained<NSURL>>>,
+    kept_load: RefCell<Option<KeptLoad>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -189,6 +190,7 @@ impl Ivars {
             own_requests: RefCell::new(OwnNavigations::default()),
             list_repair: RefCell::new(None),
             kept_address: RefCell::new(None),
+            kept_load: RefCell::new(None),
         }
     }
 }

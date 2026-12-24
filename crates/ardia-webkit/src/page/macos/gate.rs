@@ -2,11 +2,20 @@ use super::*;
 
 pub(super) fn queue_step(tab: TabId, web: &Retained<WKWebView>, ticket: u64, step: Step) {
     let target = Weak::from_retained(web);
+    let page = target.clone();
     begin_step(
         ticket,
         step,
         move || target.load().map(|web| OpeningPage { tab, web }),
-        |run| crate::content_rules::when_ready(1.0, run),
+        |run| {
+            crate::content_rules::when_ready(
+                1.0,
+                match step {
+                    Step::Reload { .. } => once_list_is_back(page, ticket, None, run),
+                    _ => run,
+                },
+            )
+        },
         note_step,
     );
 }
@@ -160,7 +169,7 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     let loading = still_loading(web);
     if !delegate.track_stop(|load| load.stop_sent(loading)) {
         if was_loading && !loading {
-            repair_list(delegate, web);
+            repair_list(delegate, web, shown_address(web));
         }
         return;
     }
@@ -175,15 +184,78 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
 
 const ANSWERS_UNTIL_SETTLED: u8 = 3;
 
-pub(super) fn repair_list(delegate: &PageDelegate, web: &WKWebView) {
+pub(super) struct KeptLoad {
+    ticket: u64,
+    pub(super) next: Option<Retained<NSURL>>,
+    send: Box<dyn FnOnce()>,
+}
+
+pub(super) fn once_list_is_back(
+    page: Weak<WKWebView>,
+    ticket: u64,
+    next: Option<Retained<NSURL>>,
+    send: Box<dyn FnOnce()>,
+) -> Box<dyn FnOnce()> {
+    Box::new(move || {
+        let delegate = page.load().and_then(|web| page_delegate(&web));
+        let armed = delegate.filter(|delegate| delegate.ivars().first_load.holds(ticket));
+        let Some(delegate) = armed.filter(|delegate| stop_move_and_await_list(delegate)) else {
+            return send();
+        };
+        let kept = KeptLoad { ticket, next, send };
+        delegate.ivars().kept_load.replace(Some(kept));
+        delegate.queue_navigation();
+        unsafe {
+            let _: () = msg_send![
+                objc2::class!(NSObject),
+                cancelPreviousPerformRequestsWithTarget: &*delegate,
+                selector: sel!(ardiaSendKeptLoad),
+                object: None::<&AnyObject>
+            ];
+            let _: () = msg_send![
+                &*delegate,
+                performSelector: sel!(ardiaSendKeptLoad),
+                withObject: None::<&AnyObject>,
+                afterDelay: 1.0f64
+            ];
+        }
+    })
+}
+
+fn stop_move_and_await_list(delegate: &PageDelegate) -> bool {
+    delegate.web().is_some_and(|web| {
+        if still_loading(&web) && list_left_page(&web) {
+            stop_load(delegate, &web);
+        }
+        kept_address(&web).is_some()
+    })
+}
+
+pub(super) fn load_kept(delegate: &PageDelegate) -> bool {
+    let kept = delegate.ivars().kept_load.borrow();
+    kept.as_ref()
+        .is_some_and(|kept| delegate.ivars().first_load.holds(kept.ticket))
+}
+
+pub(super) fn send_kept_load(delegate: &PageDelegate) {
+    let kept = delegate.ivars().kept_load.take();
+    if let Some(kept) = kept {
+        (kept.send)();
+    }
+}
+
+pub(super) fn repair_list(
+    delegate: &PageDelegate,
+    web: &WKWebView,
+    shown: Option<Retained<NSURL>>,
+) {
     let refusable = [sel!(mainFrameNavigation), sel!(_mainFrameNavigation)]
         .into_iter()
         .any(|name| WKNavigationAction::class().responds_to(name));
     let listed = unsafe { web.backForwardList().currentItem() };
-    let Some((shown, item)) = shown_address(web)
-        .zip(listed)
-        .filter(|(_, item)| refusable && item_url(item) != current_url(web))
-    else {
+    let Some((shown, item)) = shown.zip(listed).filter(|(shown, item)| {
+        refusable && unsafe { item.URL() }.absoluteString() != shown.absoluteString()
+    }) else {
         return;
     };
     delegate.ivars().kept_address.replace(Some(shown));
@@ -234,6 +306,7 @@ fn end_list_repair_after(
         }
         delegate.ivars().kept_address.take();
         delegate.queue_navigation();
+        send_kept_load(&delegate);
     });
     crate::services::run(&tab, None, "", Some(answered));
 }
@@ -252,7 +325,7 @@ fn beside_kept_page(
     web: &WKWebView,
     by: isize,
 ) -> Option<Retained<objc2_web_kit::WKBackForwardListItem>> {
-    let kept = current_url(web);
+    let kept = committed_url(web);
     let list = unsafe { web.backForwardList() };
     let reach = unsafe { list.backList().count().max(list.forwardList().count()) } as isize;
     let kept_at = (0..=reach)
@@ -292,7 +365,7 @@ pub(super) fn drop_waiting_for_page_navigation(
         .own_navigations
         .borrow_mut()
         .started_by_page(|sent| std::ptr::eq(&**sent, navigation));
-    if by_page && delegate.ivars().first_load.waiting() {
+    if by_page && delegate.ivars().first_load.waiting() && !load_kept(delegate) {
         delegate.ivars().first_load.drop_own();
         ardia_telemetry::counts::count("webkit_queued_requests_dropped_for_page_navigation");
     }

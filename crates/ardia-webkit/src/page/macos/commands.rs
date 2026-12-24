@@ -60,6 +60,9 @@ fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) 
 pub fn stop(tab: &TabId) {
     let page = with_page(tab, |page| (page.web.clone(), page.delegate.clone()));
     if let Some((web, delegate)) = page {
+        if load_kept(&delegate) {
+            delegate.queue_navigation();
+        }
         delegate.ivars().first_load.disarm();
         if !hold_stop_until_start(&delegate, &web) {
             stop_load(&delegate, &web);

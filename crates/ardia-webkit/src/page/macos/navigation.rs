@@ -173,11 +173,13 @@ pub(super) fn decide_navigation(
         && unsafe { action.navigationType() } == WKNavigationType::BackForward
     {
         handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        send_kept_load(delegate);
         return;
     }
+    let mut interrupted = None;
     if repair.is_some() {
         delegate.ivars().list_repair.take();
-        delegate.ivars().kept_address.take();
+        interrupted = delegate.ivars().kept_address.take();
     }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
@@ -194,12 +196,19 @@ pub(super) fn decide_navigation(
             });
         return;
     }
-    let policy = delegate.policy_for(web, action, preferences);
+    let policy = if load_kept(delegate) && main_frame_url(action).is_some() {
+        WKNavigationActionPolicy::Cancel
+    } else {
+        delegate.policy_for(web, action, preferences)
+    };
     let Some(url) = main_frame_url(action).filter(|_| policy == WKNavigationActionPolicy::Allow)
     else {
         handler.call((policy, NonNull::from(preferences)));
-        if repair.is_some() {
-            repair_list(delegate, web);
+        if repair.is_some() && (interrupted.is_some() || !still_loading(web)) {
+            repair_list(delegate, web, interrupted.or_else(|| shown_address(web)));
+        }
+        if kept_address(web).is_none() {
+            send_kept_load(delegate);
         }
         return;
     };
@@ -404,7 +413,7 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
-fn page_delegate(web: &WKWebView) -> Option<Retained<PageDelegate>> {
+pub(super) fn page_delegate(web: &WKWebView) -> Option<Retained<PageDelegate>> {
     unsafe { web.navigationDelegate() }.and_then(|delegate| delegate.downcast().ok())
 }
 
@@ -417,7 +426,8 @@ pub(super) fn kept_address(web: &WKWebView) -> Option<Retained<NSURL>> {
 }
 
 pub fn still_loading(web: &WKWebView) -> bool {
-    kept_address(web).is_none() && !load_dropped(web) && unsafe { web.isLoading() }
+    page_delegate(web).is_some_and(|delegate| load_kept(&delegate))
+        || kept_address(web).is_none() && !load_dropped(web) && unsafe { web.isLoading() }
 }
 
 fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
@@ -431,13 +441,32 @@ fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     if !load_dropped(web) {
         return listed_address(web);
     }
+    document_address(web)
+}
+
+fn document_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     if !responds(web, sel!(_committedURL)) {
         return None;
     }
     unsafe { msg_send![web, _committedURL] }
 }
 
+pub(super) fn list_left_page(web: &WKWebView) -> bool {
+    document_address(web)
+        .zip(listed_address(web))
+        .is_some_and(|(shown, listed)| shown.absoluteString() != listed.absoluteString())
+}
+
+fn next_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    let delegate = page_delegate(web).filter(|delegate| load_kept(delegate))?;
+    let kept = delegate.ivars().kept_load.borrow();
+    kept.as_ref().and_then(|kept| kept.next.clone())
+}
+
 pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if let Some(next) = next_address(web) {
+        return Some(next);
+    }
     if load_dropped(web) || kept_address(web).is_some() {
         return committed_address(web).or_else(|| listed_address(web));
     }

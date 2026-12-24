@@ -182,11 +182,13 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
 
 pub(super) fn queue_navigation(tab: TabId, web: &Retained<WKWebView>, ticket: u64, url: String) {
     let target = Weak::from_retained(web);
+    let next = NSURL::URLWithString(&NSString::from_str(&url));
+    let page = target.clone();
     begin_navigation(
         ticket,
         url,
         move || target.load().map(|web| OpeningPage { tab, web }),
-        |run| crate::content_rules::when_ready(1.0, run),
+        |run| crate::content_rules::when_ready(1.0, once_list_is_back(page, ticket, next, run)),
         note_navigation,
     );
 }

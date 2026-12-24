@@ -628,7 +628,7 @@ fn frame_host(frame: &WKFrameInfo) -> String {
 
 fn present_script(delegate: &PageDelegate, request: DialogRequest) {
     let blocked = with_safety(delegate, |s| s.suppressed || s.closing || s.retired) || background();
-    if blocked {
+    if blocked || load_kept(delegate) {
         (request.cancelled)();
         return;
     }

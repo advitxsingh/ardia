@@ -31,6 +31,7 @@ define_class!(
                 drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
                 self.queue_navigation();
+                send_kept_load(self);
                 pass_on_held_stop(self, web);
             }
 
@@ -102,6 +103,7 @@ define_class!(
                 cancel_dialogs(self);
                 self.emit(WebKitEvent::Crashed);
                 self.queue_navigation();
+                send_kept_load(self);
             }
         }
 
@@ -381,6 +383,11 @@ crate::context_menu::mac::present(
             #[unsafe(method(ardiaSaveHistory))]
             fn save_history(&self) {
                 run_scheduled_history_save(self);
+            }
+
+            #[unsafe(method(ardiaSendKeptLoad))]
+            fn stop_keeping_load(&self) {
+                send_kept_load(self);
             }
 
             #[unsafe(method(ardiaLoadUrl:))]
