@@ -6116,6 +6116,16 @@ test("a summoned Little Ardia asks which app is in front, never whether Ardia is
   assert.doesNotMatch(summon, /app_active\(\)/);
 });
 
+test("a video in Picture in Picture never pulls the browser past a Little Ardia or a link on its way", () => {
+  const pip = production(read(`${app}/pip_activation/macos.rs`));
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(pip, "became_active"), /came_forward\(\)[^]*?settle_focus\(generation, came\)/);
+  assert.match(functionBody(pip, "came_forward"), /little_ardia_expected\(\)[^]*?activation_may_bring_a_link\(\)/);
+  assert.match(functionBody(pip, "settle_focus"), /came\.next\([^]*?browser_candidates\(/);
+  assert.match(functionBody(links, "little_ardia_expected"), /shortcut_at[^]*?little_link_expected/);
+  assert.match(functionBody(links, "will_become_active"), /let expected = little_ardia_expected\(\);/);
+});
+
 test("a summoned Little Ardia is brought to the Space being looked at before Ardia takes the front", () => {
   const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
   assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
@@ -6933,6 +6943,18 @@ test("the app renames the very file in which Windows' launch guard counts starts
   assert.ok(counted, "launch_guard.cc names no file for its count");
   assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
   assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
+});
+
+test("every Settings call goes through the one gate that opens a profile the engine closed", () => {
+  const gate = read("crates/ardia-app/src/reconcile/service_profile.rs").match(/fn run_settings_call\([\s\S]*?\n    }\n/)?.[0] ?? "";
+  assert.match(gate, /call\.profile\(\)/);
+  assert.match(gate, /self\.with_service_profile\(&profile,/);
+  const calls = (text) => text.match(/\.settings_call_in\(/g)?.length ?? 0;
+  const app = rust("crates/ardia-app/src").reduce((sum, path) => sum + calls(read(path)), 0);
+  assert.equal(app, calls(gate), "call run_settings_call instead of settings_call_in");
+  const profiles = read("crates/ardia-ui/src/settings/data.rs").match(/impl SettingsCall \{\s*pub fn profile\([\s\S]*?\n    }\n/)?.[0] ?? "";
+  assert.match(profiles, /SettingsCall::SaveCard/);
+  assert.doesNotMatch(profiles, /\b_ =>/, "name the profile of a new Settings call");
 });
 
 test("every promisor stdin blob fetch disables negotiation and blob filtering", () => {
