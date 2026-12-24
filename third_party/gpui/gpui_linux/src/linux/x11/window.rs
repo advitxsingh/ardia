@@ -1445,7 +1445,7 @@ impl X11WindowStatePtr {
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            input_handler.replace_and_mark_text_in_range(None, &text, None);
+            apply_preedit(&mut input_handler, &text);
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
         }
@@ -2543,6 +2543,15 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
         (self.callback)();
     }
 }
+
+fn apply_preedit(input_handler: &mut PlatformInputHandler, text: &str) {
+    if !text.is_empty() || input_handler.marked_text_range().is_some() {
+        input_handler.replace_and_mark_text_in_range(None, text, None);
+    }
+}
+
+#[cfg(test)]
+mod preedit_tests;
 
 #[cfg(test)]
 mod zoom_tests {
