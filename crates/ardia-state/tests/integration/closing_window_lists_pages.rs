@@ -195,6 +195,39 @@ fn a_page_only_one_window_ever_had_survives_whichever_window_closes() {
 }
 
 #[test]
+fn a_sleeping_pin_closed_by_hand_with_its_window_is_never_listed_twice() {
+    for kind in PINS {
+        for windows in [2, 3] {
+            for restarted in [false, true] {
+                for pin_first in [false, true] {
+                    let pages = [Y, X, Z];
+                    let mut p = Pinned::holding(kind, &pages[..windows]);
+                    if restarted {
+                        p.w.state = reloaded(&p.w.state, p.w.now + 1);
+                    }
+                    let window = p.windows[1].clone();
+                    let pinned = p.copy(1);
+                    let order = p.w.order(&window);
+                    let regular = order.into_iter().filter(|t| *t != pinned);
+                    let mut tabs: Vec<TabId> = regular.collect();
+                    tabs.insert(if pin_first { 0 } else { tabs.len() }, pinned);
+                    p.w.act(Action::CloseTabs {
+                        tabs,
+                        last_closes_window: true,
+                    });
+                    let why = format!("{kind:?}, {windows} windows, {restarted}, {pin_first}");
+                    assert!(!p.w.state.windows.contains_key(&window), "{why}");
+                    let entries = listed(&p.w).iter().filter(|url| **url == X).count();
+                    println!("TWICE {why}: {entries}");
+                    assert!(entries <= 1, "{why}");
+                    check_invariants(&p.w.state);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_page_opened_in_a_split_is_listed_when_its_window_closes() {
     for kind in PINS {
         for shared_tabs in [false, true] {
