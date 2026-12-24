@@ -137,6 +137,7 @@ document. The Incognito rules below are the same.
   - Pages an extension deletes, or that are deleted in Chromium's own settings (#15907).
   - The Back list of a closed WebKit tab when a single page is deleted (#15908).
   - The addresses in the list of downloads (#15934).
+  - A page deleted on another device that this computer's own history doesn't know (#15996).
 
 ## Which crashes an instance may send
 
