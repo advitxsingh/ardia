@@ -84,6 +84,8 @@ mod macos {
         static PAGE_GESTURES: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
         static SHEET_END_HOOK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
         static TEST_FULLSCREEN: Cell<bool> = const { Cell::new(false) };
+        static MODAL_TICK: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+        static WINDOW_ORDERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
     pub fn run() {
@@ -157,6 +159,10 @@ mod macos {
             println!("Resize, pinch, swipe and deferred Metal presentation passed");
             return;
         }
+        if std::env::args().any(|arg| arg == "--modal-activation") {
+            an_activated_window_leaves_the_keyboard_with_an_app_modal_alert();
+            return;
+        }
         if std::env::args().any(|arg| arg == "--fullscreen-backdrop") {
             a_native_fullscreen_window_uses_an_opaque_backdrop();
             a_native_fullscreen_window_keeps_behind_window_effects_opaque();
@@ -201,6 +207,7 @@ mod macos {
             appkit_retiling_the_titlebar_leaves_the_traffic_lights_placed();
             traffic_lights_hold_still_while_a_sheet_is_attached();
             a_hosted_window_dropped_during_a_sheet_gives_the_host_its_buttons_back_after_it();
+            an_activated_window_leaves_the_keyboard_with_an_app_modal_alert();
         });
         std::thread::scope(|scope| {
             let fallback = scope.spawn(|| {
@@ -7618,6 +7625,187 @@ mod macos {
             ];
             observer
         }
+    }
+
+    unsafe extern "C" {
+        static NSRunLoopCommonModes: *mut AnyObject;
+        static NSModalPanelRunLoopMode: *mut AnyObject;
+    }
+
+    extern "C" fn record_window_order(_: &AnyObject, order: Sel, _: *mut AnyObject) {
+        WINDOW_ORDERS.with_borrow_mut(|orders| {
+            orders.push(order.name().to_string_lossy().into_owned());
+        });
+    }
+
+    fn modal_alert_driver() -> Retained<AnyObject> {
+        extern "C" fn tick(_: &AnyObject, _: Sel, _: *mut AnyObject) {
+            let Some(mut hook) = MODAL_TICK.take() else {
+                return;
+            };
+            hook();
+            MODAL_TICK.set(Some(hook));
+        }
+        extern "C" fn alert_ended(
+            _: &AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+            _: isize,
+            _: *mut c_void,
+        ) {
+        }
+        let mut builder = ClassBuilder::new(c"GPUITestModalAlertDriver", class!(NSObject))
+            .expect("a fresh driver class");
+        unsafe {
+            builder.add_method(sel!(tick:), tick as extern "C" fn(_, Sel, *mut AnyObject));
+            builder.add_method(
+                sel!(alertDidEnd:returnCode:contextInfo:),
+                alert_ended as extern "C" fn(_, Sel, *mut AnyObject, isize, *mut c_void),
+            );
+            msg_send![builder.register(), new]
+        }
+    }
+
+    fn end_app_modal_window(app: *mut AnyObject, window: &AnyObject) {
+        unsafe {
+            let _: () = msg_send![app, stopModalWithCode: -1001isize];
+            let _: () = msg_send![window, orderOut: ptr::null_mut::<AnyObject>()];
+            let event: *mut AnyObject = msg_send![
+                class!(NSEvent),
+                otherEventWithType: 15usize,
+                location: Point { x: 0., y: 0. },
+                modifierFlags: 0usize,
+                timestamp: 0f64,
+                windowNumber: 0isize,
+                context: ptr::null_mut::<AnyObject>(),
+                subtype: 0i16,
+                data1: 0isize,
+                data2: 0isize
+            ];
+            let _: () = msg_send![app, postEvent: event, atStart: Bool::YES];
+        }
+    }
+
+    fn an_activated_window_leaves_the_keyboard_with_an_app_modal_alert() {
+        const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+        let platform = MacPlatform::new_attached();
+        let window: Rc<dyn PlatformWindow> = platform
+            .open_window(
+                WindowHandle::<Blank>::new(WindowId::from(146)).into(),
+                window_params(None),
+            )
+            .expect("a GPUI window of its own")
+            .into();
+        let ns_window = gpui_ns_window(&*window);
+        unsafe {
+            let mut subclass =
+                ClassBuilder::new(c"GPUITestWindowOrderRecorder", (*ns_window).class()).unwrap();
+            for order in [sel!(makeKeyAndOrderFront:), sel!(orderFront:)] {
+                subclass.add_method(
+                    order,
+                    record_window_order as extern "C" fn(_, Sel, *mut AnyObject),
+                );
+            }
+            AnyObject::set_class(&*ns_window, subclass.register());
+        }
+        let ordered = || WINDOW_ORDERS.with_borrow(|orders| !orders.is_empty());
+        window.activate();
+        assert!(run_main_queue_until(ordered), "the window activates");
+        assert_eq!(
+            WINDOW_ORDERS.take(),
+            ["makeKeyAndOrderFront:"],
+            "without a modal window, activation takes the keyboard"
+        );
+
+        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
+        let modal_window = move || -> *mut AnyObject { unsafe { msg_send![app, modalWindow] } };
+        assert!(modal_window().is_null(), "nothing is modal yet");
+        let alert: Retained<AnyObject> = unsafe { msg_send![class!(NSAlert), new] };
+        let alert_window: Retained<AnyObject> = unsafe {
+            let _: () = msg_send![&*alert, setMessageText: &*ns_string(c"Leave site?")];
+            for title in [c"Leave", c"Cancel"] {
+                let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*ns_string(title)];
+            }
+            let _: () = msg_send![&*alert, layout];
+            msg_send![&*alert, window]
+        };
+
+        let alert_was_modal = Rc::new(Cell::new(false));
+        let ending = Rc::new(Cell::new(false));
+        let finished = Rc::new(Cell::new(false));
+        let give_up = std::time::Instant::now() + TIME_LIMIT;
+        MODAL_TICK.set(Some(Box::new({
+            let window = window.clone();
+            let alert_window = alert_window.clone();
+            let alert_was_modal = alert_was_modal.clone();
+            let ending = ending.clone();
+            let finished = finished.clone();
+            move || {
+                let modal = modal_window();
+                if ending.get() {
+                    if modal.is_null() {
+                        finished.set(true);
+                    } else {
+                        end_app_modal_window(app, unsafe { &*modal });
+                    }
+                    return;
+                }
+                if !alert_was_modal.get() && ptr::eq(modal, &*alert_window) {
+                    alert_was_modal.set(true);
+                    window.activate();
+                }
+                if ordered() || std::time::Instant::now() >= give_up {
+                    ending.set(true);
+                    unsafe {
+                        let _: () = msg_send![app, endSheet: &*alert_window];
+                        let _: () =
+                            msg_send![&*alert_window, orderOut: ptr::null_mut::<AnyObject>()];
+                    }
+                }
+            }
+        })));
+        let driver = modal_alert_driver();
+        let timer: Retained<AnyObject> = unsafe {
+            let timer: Retained<AnyObject> = msg_send![
+                class!(NSTimer),
+                timerWithTimeInterval: 0.02f64,
+                target: &*driver,
+                selector: sel!(tick:),
+                userInfo: ptr::null_mut::<AnyObject>(),
+                repeats: Bool::YES
+            ];
+            let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+            let _: () = msg_send![run_loop, addTimer: &*timer, forMode: NSRunLoopCommonModes];
+            let _: () = msg_send![run_loop, addTimer: &*timer, forMode: NSModalPanelRunLoopMode];
+            timer
+        };
+        unsafe {
+            let _: () = msg_send![
+                &*alert,
+                beginSheetModalForWindow: ptr::null_mut::<AnyObject>(),
+                modalDelegate: &*driver,
+                didEndSelector: sel!(alertDidEnd:returnCode:contextInfo:),
+                contextInfo: ptr::null_mut::<c_void>()
+            ];
+        }
+        let ended = run_main_queue_until(|| finished.get());
+        unsafe {
+            let _: () = msg_send![&*timer, invalidate];
+        }
+        MODAL_TICK.set(None);
+        let orders = WINDOW_ORDERS.take();
+        assert!(
+            alert_was_modal.get(),
+            "an alert begun without a parent window is NSApp.modalWindow"
+        );
+        assert_eq!(
+            orders,
+            ["orderFront:"],
+            "a window activated behind an app-modal alert comes forward without the keyboard"
+        );
+        assert!(ended, "the alert's modal session ends");
+        drop(window);
+        drain_window_teardown(platform.as_ref());
     }
 
     fn appearance_change_defers_traffic_light_layout() {

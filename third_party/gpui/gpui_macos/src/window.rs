@@ -3281,7 +3281,12 @@ impl PlatformWindow for MacWindow {
                         let view = unsafe { &*view.cast::<NSView>() };
                         view.setNeedsDisplay(true);
                     }
-                    window.makeKeyAndOrderFront(None);
+                    let modal: *const AnyObject = unsafe { msg_send![app, modalWindow] };
+                    if activation_takes_key(modal, ptr::from_ref(window).cast()) {
+                        window.makeKeyAndOrderFront(None);
+                    } else {
+                        window.orderFront(None);
+                    }
                 }
             })
             .detach();
@@ -7256,6 +7261,10 @@ fn activation_is_redundant(
     app_active && key && visible && !miniaturized && ordered_index == 0
 }
 
+fn activation_takes_key(modal: *const AnyObject, window: *const AnyObject) -> bool {
+    modal.is_null() || ptr::eq(modal, window)
+}
+
 fn paces_with_metal_frames(metal_available: bool, films_while_hidden: bool) -> bool {
     metal_available && !films_while_hidden
 }
@@ -7490,6 +7499,11 @@ mod tests {
         assert!(!activation_is_redundant(true, true, true, true, 0));
         assert!(!activation_is_redundant(true, true, true, false, 1));
         assert!(!activation_is_redundant(true, true, true, false, -1));
+
+        let [window, alert] = [1, 2].map(ptr::without_provenance::<AnyObject>);
+        assert!(activation_takes_key(ptr::null(), window));
+        assert!(activation_takes_key(window, window));
+        assert!(!activation_takes_key(alert, window));
     }
 
     #[test]
