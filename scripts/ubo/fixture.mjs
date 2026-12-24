@@ -26,6 +26,7 @@ export function writeSeededBlocker(dir, { seed = fixtureSeed(), compiled = { "ca
   writeFileSync(join(dir, "manifest.json"), JSON.stringify({ manifest_version: 2, key: "k", version: FIXTURE_MANIFEST_VERSION }));
   writeFileSync(join(dir, "assets/assets.json"), JSON.stringify({ easylist: { content: "filters" }, "DEU-0": { content: "filters", off: true, lang: "de" } }));
   writeFileSync(join(dir, "js/storage.js"), FIXTURE_KEYS.map((key) => `io.toCache('${key.slice("cache/".length)}', {});`).join("\n"));
+  writeFileSync(join(dir, "js/background.js"), "compiledMagic: 174,\n");
   writeFileSync(join(dir, "js/start.js"), loader ? patchStart(FIXTURE_START, readFileSync(UBO_SCRIPT, "utf8")) : FIXTURE_START);
   if (seed) {
     mkdirSync(join(dir, "ardia-seed"), { recursive: true });

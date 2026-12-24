@@ -2047,11 +2047,12 @@ longer reached from the GPUI app.
   uBlock Origin starts, when the seed is from the same build, was compiled in the same uBlock Origin environment
   (`vAPI.webextFlavor.env`, so no filter the runtime would compile is missing) and the profile's languages select no
   list the seed lacks. When they select one (German selects `DEU-0`), it copies the default lists' compiled output from
-  `ardia-seed/compiled.json.gz` and the seed without its engine and list selection, so uBlock Origin selects the lists
-  itself, compiles only the missing ones and builds the engine as usual. Adding a list to the seeded engine would
-  change what is blocked: `$badfilter` only removes filters that aren't in the engine yet. Any other profile compiles
-  its own lists. `scripts/ubo/seed.mjs` makes both files in one run: it runs the packaged engine headless and offline
-  with a copy of the blocker and a non-headless user agent (a `HeadlessChrome`
+  `ardia-seed/compiled.json.gz` and the seed without its engine, list selection and version, so uBlock Origin selects
+  the lists itself, compiles only the missing ones and builds the engine as usual. Without a stored version it still
+  counts as a first install, which lets requests through while lists load, so a slow list download holds no page.
+  Adding a list to the seeded engine would change what is blocked: `$badfilter` only removes filters that aren't in the
+  engine yet. Any other profile compiles its own lists. `scripts/ubo/seed.mjs` makes both files in one run: it runs the
+  packaged engine headless and offline with a copy of the blocker and a non-headless user agent (a `HeadlessChrome`
   agent drops `chromium` from the environment), waits until all three engine parts are saved and listed in the asset
   cache registry (uBlock Origin ignores a cached entry the registry doesn't list, so the check also wants every
   compiled default list there), and keeps only what a new profile can't rebuild. CI's Linux X11 package job seeds the

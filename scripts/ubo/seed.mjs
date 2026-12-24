@@ -82,7 +82,7 @@ export function patchStart(source, uboScript) {
 }
 
 export function loaderProblems(startSource) {
-  return startSource.includes(`        ${SEED_LOADER_CALL}\n`) && startSource.includes("const ardiaSeedFromPackage = ") ? [] : ["js/start.js doesn't load the package seed (rebuild it with crates/ardia-app/resources/ubo.sh)"];
+  return startSource.includes(`        ${SEED_LOADER_CALL}\n`) && startSource.includes("const ardiaSeedFromPackage = ") && startSource.includes(`fetch('/${COMPILED_PATH}')`) ? [] : ["js/start.js doesn't load the package seed (rebuild it with crates/ardia-app/resources/ubo.sh)"];
 }
 
 export function defaultLists(assets) {
@@ -93,17 +93,18 @@ export function compiledKeys(assets) {
   return defaultLists(assets).filter((key) => key !== "user-filters").map((key) => `cache/compiled/${key}`);
 }
 
-export function compiledProblems(file, assets) {
+export function compiledProblems(file, assets, background) {
   let compiled;
   try {
     compiled = JSON.parse(gunzipSync(file));
   } catch {}
   if (!compiled || typeof compiled !== "object") return [`no readable ${COMPILED_PATH}`];
   const wanted = compiledKeys(assets);
-  const missing = wanted.filter((key) => typeof compiled[key] !== "string" || !compiled[key]);
+  const format = /\bcompiledMagic:\s*(\d+)/.exec(background)?.[1];
+  const missing = wanted.filter((key) => typeof compiled[key] !== "string" || !compiled[key].startsWith(`${format}\n`));
   const extra = Object.keys(compiled).filter((key) => !wanted.includes(key));
   return [
-    ...(missing.length ? [`${COMPILED_PATH} lacks ${missing.join(", ")}`] : []),
+    ...(missing.length ? [`${COMPILED_PATH} lacks ${missing.join(", ")} in compiled format ${format}`] : []),
     ...(extra.length ? [`${COMPILED_PATH} holds more than the default lists: ${extra.join(", ")}`] : []),
   ];
 }
@@ -165,13 +166,14 @@ export function seedFileProblems(seedText, { assets, keys, manifestVersion }) {
 }
 
 export async function blockerSeedProblems(blocker) {
-  const [start, assets, storageSource, manifest, seedText, compiled] = await Promise.all([
+  const [start, assets, storageSource, manifest, seedText, compiled, background] = await Promise.all([
     readFile(join(blocker, "js/start.js"), "utf8").catch(() => ""),
     readFile(join(blocker, "assets/assets.json"), "utf8").then(JSON.parse).catch(() => null),
     readFile(join(blocker, "js/storage.js"), "utf8").catch(() => ""),
     readFile(join(blocker, "manifest.json"), "utf8").then(JSON.parse).catch(() => null),
     readFile(join(blocker, SEED_PATH), "utf8").catch(() => null),
     readFile(join(blocker, COMPILED_PATH)).catch(() => null),
+    readFile(join(blocker, "js/background.js"), "utf8").catch(() => ""),
   ]);
   const problems = loaderProblems(start);
   if (!assets || !manifest) return [...problems, "not a prepared uBlock Origin directory (no assets/assets.json or manifest.json)"];
@@ -181,7 +183,7 @@ export async function blockerSeedProblems(blocker) {
   } catch (error) {
     return [...problems, error.message];
   }
-  return [...problems, ...seedFileProblems(seedText, { assets, keys, manifestVersion: manifest.version }), ...compiledProblems(compiled, assets)];
+  return [...problems, ...seedFileProblems(seedText, { assets, keys, manifestVersion: manifest.version }), ...compiledProblems(compiled, assets, background)];
 }
 
 export function seedStorage(storage, assets) {
