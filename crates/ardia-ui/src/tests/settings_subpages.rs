@@ -273,6 +273,20 @@ fn unlocking_lists_passwords_and_a_click_opens_the_sheet(cx: &mut TestAppContext
     let profile = profile(&host);
     click(cx, handle.into(), "settings-pane:Profiles");
     send(cx, handle, "settings:sub:open:passwords");
+    let refused =
+        |cx: &mut TestAppContext| handle.read_view(cx, |view, _| view.sub.unlock_refused.clone());
+    for (unlocked, remembered) in [
+        (false, Some(&profile)),
+        (true, None),
+        (false, Some(&profile)),
+    ] {
+        host.reply_to_settings("UnlockPasswords", json!({"unlocked": unlocked}));
+        click(cx, handle.into(), "passwords-unlock");
+        assert_eq!(refused(cx).as_ref(), remembered);
+    }
+    send(cx, handle, "settings:sub:open:sites");
+    assert_eq!(refused(cx), None);
+    send(cx, handle, "settings:sub:open:passwords");
     click(cx, handle.into(), "passwords-unlock");
     assert!(
         host.settings_calls()

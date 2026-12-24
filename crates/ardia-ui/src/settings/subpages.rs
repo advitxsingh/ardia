@@ -1,4 +1,5 @@
 mod address_rows;
+mod unlock;
 
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
@@ -9,7 +10,7 @@ use gpui::{
 };
 use serde_json::Value;
 
-use crate::login_check::{LoginCheck, passwords_locked_detail};
+use crate::login_check::LoginCheck;
 use crate::look::Palette;
 use crate::msg::Msg;
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton, Toggle, text_field};
@@ -118,6 +119,7 @@ pub struct SubState {
     pub query: String,
     pub import_status: Option<String>,
     pub export_status: Option<String>,
+    pub unlock_refused: Option<ProfileId>,
     pub site_status: Option<(String, String)>,
     pub bookmarks_status: Option<String>,
     pub bookmarks_busy: bool,
@@ -207,6 +209,7 @@ pub fn prepare_detail(
     view.sub.query.clear();
     view.sub.import_status = None;
     view.sub.export_status = None;
+    view.sub.unlock_refused = None;
     view.sub.site_status = None;
     if detail == Some(&Detail::Passwords) {
         let search = view
@@ -551,12 +554,7 @@ fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement 
                     crate::primitives::list::empty_state(
                         Icon::LockFill,
                         crate::i18n::t("Passwords are locked"),
-                        Some(
-                            crate::i18n::t(LoginCheck::UnlockPasswords.flatpak_note().unwrap_or(
-                                passwords_locked_detail(crate::platform_copy::PLATFORM),
-                            ))
-                            .into(),
-                        ),
+                        Some(unlock::locked_detail(view, profile).into()),
                         &p,
                     )
                     .child(tagged(
@@ -2545,7 +2543,7 @@ pub fn run(
         return;
     };
     match rest {
-        "unlock" => fire(view, SettingsCall::UnlockPasswords(profile), cx),
+        "unlock" => unlock::ask(view, profile, cx),
         "importPasswords" => {
             call(
                 view,
