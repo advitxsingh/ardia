@@ -5,7 +5,7 @@ use ardia_state::closed::{
 };
 use ardia_state::history::History;
 use ardia_state::ids::{ProfileId, TabId, WindowId};
-use ardia_state::model::{Millis, TabPin};
+use ardia_state::model::{Millis, PageKind, TabPin};
 use ardia_state::persistence::session::{LoadOptions, session_from_doc};
 use ardia_state::state::BrowserState;
 use ardia_state::windows::WindowKind;
@@ -365,6 +365,42 @@ fn a_parked_pin_stays_and_only_forgets_the_page_it_was_on() {
         assert_eq!(away.custom_title.as_deref(), Some("Mine"));
         assert!(away.favicon.is_none() && pins[0].restore_from.is_none());
         assert_eq!(pins[1].snapshot.url, url("gone"));
+    }
+}
+
+#[test]
+fn a_sleeping_pin_closed_by_hand_stays_pinned_and_its_listed_page_goes_with_the_history() {
+    for action in single().into_iter().chain([clear(None, T0 + HOUR)]) {
+        let mut w = World::new();
+        w.set_setting("pinnedTabsReopenAtPinnedUrl", true);
+        let window = w.open();
+        let pin = w.open_tab(&window, &url("home"));
+        w.set_pin(&pin, Some(TabPin::Row));
+        let update = PageUpdate {
+            url: Some(url("gone")),
+            ..PageUpdate::default()
+        };
+        w.act(Action::UpdatePage {
+            tab: pin.clone(),
+            update,
+        });
+        w.open_tab(&window, &url("front"));
+        w.act(Action::SleepTabs {
+            tabs: vec![pin.clone()],
+        });
+        assert_eq!(w.state.tabs[&pin].page.kind, PageKind::Asleep);
+        w.close(&[&pin]);
+        let pages: Vec<_> = w.state.closed.snapshots().map(|t| t.url.clone()).collect();
+        assert_eq!(pages, [url("gone")]);
+        let outcome = w.act(action);
+        assert!(outcome.changes.persists_session());
+        for state in [&w.state, &reloaded(&w.state, w.now)] {
+            assert_eq!(state.closed.snapshots().count(), 0);
+            assert!(state.tabs[&pin].is_pinned());
+            assert_eq!(state.tabs[&pin].url, url("home"));
+        }
+        assert!(!w.state.session_json().contains("gone.example"));
+        check_invariants(&w.state);
     }
 }
 
