@@ -125,10 +125,11 @@ document. The Incognito rules below are the same.
   or else the time it was closed.
 - A pin stays. If it was away from its pinned address on a deleted page while no window showed it, it goes back to its
   pinned address and forgets that page's title and icon. A name given by hand stays.
-- **While a profile really syncs All Open Tabs, its tabs in Recently Cleaned keep their address and title, and Undo after
-  a clean-up still brings them back,** until they drop out after a week or because newer ones take their place (#15910).
-  Without them, sync would open the deleted page again here while another computer still has it open. This ends when the
-  person turns sync, the profile or Open Tabs off; being offline, a sync error or a missing sign-in doesn't end it.
+- **While a profile really syncs All Open Tabs, its tabs in Recently Cleaned keep their address and title, and Undo
+  after a clean-up still brings them back,** until newer ones take their place or they are a week old (#15910). Their
+  age is checked at the next clean-up and when Ardia starts. Without them, sync would open the deleted page again here
+  while another computer still has it open. This ends when the person turns sync, the profile or Open Tabs off; being
+  offline, a sync error or a missing sign-in doesn't end it.
 - Not covered:
   - Older copies of the session that Ardia keeps on this computer in case the newest can't be read, and `pins-backup.json`
     with its copies. A pin that is set to keep its last page, or that has no pinned address, is kept there with the page

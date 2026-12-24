@@ -4963,6 +4963,11 @@ mod little_frame_tests {
                 but(|s| (s.enabled, s.engine.error) = (false, Some("not confirmed".into()))),
                 false,
             ),
+            (
+                "turned off while joining",
+                but(|s| (s.enabled, s.joining) = (false, true)),
+                false,
+            ),
             ("sync turned off", but(|s| s.enabled = false), false),
             (
                 "profile taken out",

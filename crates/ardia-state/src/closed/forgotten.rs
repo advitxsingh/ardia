@@ -129,6 +129,7 @@ pub fn forget_removed_pages(
     let mut closed = (*state.closed).clone();
     let mut cleared = (*state.cleared).clone();
     let mut parked = state.persisted.parked_pins.clone();
+    let mut pins_moved = false;
     closed.tabs.retain(|c| !gone(&c.tab, c.closed_at));
     closed
         .cleaned_tabs
@@ -157,10 +158,11 @@ pub fn forget_removed_pages(
         tab.favicon = seen.and_then(|page| page.favicon.clone());
         tab.opening_link = Default::default();
         pin.restore_from = None;
+        pins_moved = true;
     }
-    let changed = closed != *state.closed
+    let changed = pins_moved
         || cleared.len() != state.cleared.len()
-        || parked != state.persisted.parked_pins;
+        || closed.snapshots().count() != state.closed.snapshots().count();
     if changed {
         state.closed = Arc::new(closed);
         state.cleared = Arc::new(cleared);
