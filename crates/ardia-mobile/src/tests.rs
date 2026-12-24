@@ -225,6 +225,41 @@ async fn the_outbox_opens_shared_pages_once() {
     assert_eq!(core.tabs().snapshot().open.len(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_page_stays_in_the_outbox_until_its_tab_is_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = tempfile::tempdir().unwrap();
+    let id = outbox_enqueue(
+        group.path().to_string_lossy().into_owned(),
+        OutboxAction::Open {
+            url: "https://shared.example/".into(),
+        },
+        ardia_mobile_store::now_ms(),
+    )
+    .unwrap();
+    let item = outbox::outbox_dir(group.path()).join(format!("{id}.json"));
+    let core = Core::open(config(dir.path(), Some(group.path())))
+        .await
+        .unwrap();
+    crate::omnibox::refresh_index(&core.inner).unwrap();
+    let log = dir.path().join("Core").join("browser.sqlite-wal");
+    let aside = dir.path().join("wal-aside");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 1);
+    assert!(item.is_file());
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 0);
+    assert!(item.is_file());
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 0);
+    assert!(!item.exists());
+    let open = core.tabs().snapshot().open;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].url, "https://shared.example/");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_round_trip_and_reject_bad_values() {
     let dir = tempfile::tempdir().unwrap();

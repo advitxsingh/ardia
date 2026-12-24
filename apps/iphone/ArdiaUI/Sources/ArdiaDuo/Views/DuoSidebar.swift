@@ -80,6 +80,7 @@ struct DuoSidebar: View {
     .task(id: PinsLoad(spaceID: spaces?.currentSpaceID, opening: sidebar.openings)) { await loadPins() }
     .onChange(of: sidebar.openings) { resetIncognito() }
     .onChange(of: model.selectedTab?.id) { resetIncognito() }
+    .hidesInAppSwitcher(whileShowingIncognito: incognito && (variant == .panel || sidebar.isOnScreen))
   }
 
   private var visiblePins: [OmniboxPin] {
