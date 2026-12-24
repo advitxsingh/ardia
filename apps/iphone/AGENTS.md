@@ -138,6 +138,8 @@ Storage
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
   Before a changed Expo `sync.json` replaces or drops a pairing, its ids are saved here. If that fails, the pairing and
   the Expo key stay, sync waits, and it is tried again.
+- Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
+  Only `retire.json` is oldest first on disk, as released builds write it.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
   again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and

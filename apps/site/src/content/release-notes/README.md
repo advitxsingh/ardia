@@ -154,7 +154,10 @@ user's expense.
 4. Sort each section by how many people it affects; crashes and data loss first.
 5. Credit outside contributors. When a change came from someone's pull request, or a commit has a
    `Co-authored-by:` who isn't the owner or Claude, end its item with `Thanks, [@handle](<PR url>).` (their
-   GitHub handle, linking the PR). One credit per item, even when several commits fed it.
+   GitHub handle, linking the PR). One credit per item, unless a second person built a
+   real part of it. When a maintainer carried a contributor's PR over into a new one, thank the contributor
+   and link the PR that was merged. `scripts/release/note-credits.mjs <notes file>` finds the ones you
+   missed.
 6. Pick the headline from the top item.
 7. Check it renders: `pnpm -C apps/site build`, then `pnpm -C apps/site preview` and open
    `http://localhost:4321/release-notes#<version>`.

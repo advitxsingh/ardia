@@ -48,8 +48,11 @@ mod ops;
 mod page_chrome;
 #[path = "desktop_peek.rs"]
 mod peek;
+mod profile_folder;
 #[path = "desktop_window_flags.rs"]
 mod window_flags;
+
+pub use profile_folder::profile_folder_on_disk;
 
 pub type Done = Box<dyn FnOnce(EngineResult<Value>) + Send>;
 
