@@ -721,4 +721,11 @@ struct SearchGeometryTests {
     #expect(toggle.contains("SearchFieldAccessoryButton("))
     #expect(toggle.contains(#"title: "Voice Search""#))
   }
+
+  @Test func `the app switcher follows the Incognito switch inside search`() throws {
+    let stage = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaSearch/Stage/SearchStage.swift").standardizedFileURL
+    let text = try String(contentsOf: stage, encoding: .utf8)
+    #expect(text.contains("private var incognito: Bool { query.incognito }"))
+    #expect(text.contains(".hidesInAppSwitcher(whileShowingIncognito: incognito)"))
+  }
 }

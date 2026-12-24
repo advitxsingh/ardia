@@ -123,6 +123,7 @@ struct SearchStage: View {
       if was == nil, now != nil { model.haptics.play(.selection) }
     }
     .task { await query.start() }
+    .hidesInAppSwitcher(whileShowingIncognito: incognito)
   }
 
   private func commandBarPlacement(container proxy: GeometryProxy) -> DuoMetrics.CommandBarPlacement? {
