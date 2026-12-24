@@ -1607,22 +1607,65 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
   });
   test("Android sync makes one connection at a time and always lets go of it, so no key is blanked and no page stays on Connecting (#15360, #15361)", () => {
-    const folder = "apps/android/app/src/main/kotlin/com/ardia/android/sync/";
-    const sync = readFileSync(`${REPO}${folder}AndroidSync.kt`, "utf8");
-    const page = readFileSync(`${REPO}${folder}SyncSettings.kt`, "utf8");
-    const claims = sync.split(/^ {4}(?=(?:private )?(?:suspend )?fun )/m).flatMap((body) => {
-      const claim = /claimConnection\(Connector\.(\w+)\)/.exec(body);
-      if (!claim) return [];
-      const waitsFirst = /previousAppRefusal\(|\bio \{|\bdrive\.|\bconnect\(/.test(body.slice(0, claim.index));
-      const letsGo = new RegExp(`finally \\{[^{}]*releaseConnection\\(Connector\\.${claim[1]}\\)`).test(body.slice(claim.index));
-      return [`${/fun (\w+)/.exec(body)[1]} ${claim[1]}${waitsFirst ? ", claimed after waiting" : ""}${letsGo ? "" : ", not released in finally"}`];
-    });
-    assert.deepEqual(claims, ["useFolder Folder", "beginGoogleDrive Drive", "useDrive Drive"]);
-    assert.deepEqual(sync.match(/\bconnecting = (?!connector != null).*/g) ?? [], [], "only claimConnection and releaseConnection change connecting");
-    assert.deepEqual(sync.match(/\.value = SyncState\((?!connecting = connector != null).*/g) ?? [], [], "a reset keeps connecting while a connection is claimed");
-    assert.deepEqual(sync.match(/(?:val \w+ = |[(,]\s*)pendingEntropy\b(?!\?\.copyOf\(\)| [!=]= null).*/g) ?? [], [], "pair with a copy of the key, because forgetPhrase zero-fills this one");
-    assert.match(page, /signInDue = true\s+try \{\s+signIn\.launch\(/);
-    assert.match(page, /onDispose \{ if \(signInDue\) sync\.googleDriveCancelled\(\) \}/);
+    const folder = `${REPO}apps/android/app/src/main/kotlin/com/ardia/android/sync/`;
+    const files = ["AndroidSync.kt", "SyncSettings.kt"].map((name) => readFileSync(folder + name, "utf8"));
+    const lastly = (text) => [...text.matchAll(/^( *).*\bfinally \{(.*\}$|[\s\S]*?^\1\})/gm)].map(([, , block]) => block).join("\n");
+    const problems = (sync, page) => {
+      const members = sync.split(/^ {4}(?=[\w@])/m).map((text) => ({ text, name: /\b(?:fun|va[lr]) (\w+)/.exec(text)?.[1] }));
+      const member = (name) => members.find((each) => each.name === name)?.text ?? "";
+      const claims = members.flatMap(({ text, name }) => {
+        const claim = /claimConnection\(Connector\.(\w+)\)/.exec(text);
+        if (!claim) return [];
+        const waitsFirst = /previousAppRefusal\(|\bio \{|\bdrive\.|\bconnect\(/.test(text.slice(0, claim.index));
+        const letsGo = lastly(text.slice(claim.index)).includes(`releaseConnection(Connector.${claim[1]})`);
+        const keeps = /(?<!DriveSignIn\.Resolve -> \{[^}]*)\b(\w+)(?:: Boolean)? = true\b[\s\S]*\bfinally \{[\s\S]*if \(!\1\)/.test(text);
+        return [`${name} ${claim[1]}${waitsFirst ? ", claimed after waiting" : ""}${letsGo ? "" : ", not released in finally"}${keeps ? ", kept without a sign-in to wait for" : ""}`];
+      });
+      const unclaimed = members.filter(({ text }) => /(?<!fun |(?<!this)\.)\bconnect\(/.test(text.split("claimConnection(")[0]));
+      const unwiped = members.filter(({ text }) => {
+        const copy = /(?:va[lr] (\w+)(?:: ByteArray\?)? = )?pendingEntropy(?:\?|!!)?\.copyOf\(/.exec(text);
+        return copy && !new RegExp(`(?:Arrays\\.fill\\(${copy[1]}, |\\b${copy[1]}\\??\\.fill\\()0`).test(lastly(text.slice(copy.index)));
+      });
+      const found = {
+        "the claims changed, or one isn't taken first and released in finally": [claims.join("; ")].filter((list) => list !== "useFolder Folder; beginGoogleDrive Drive; useDrive Drive"),
+        "claimConnection must refuse while a connection is claimed": /\((\w+): (?:(?!\bconnector = )[\s\S])*if \(connector != null\) (?:\{\s*)?return false\b[\s\S]*\bconnector = \1\b/.test(member("claimConnection")) ? [] : ["claimConnection"],
+        "releaseConnection must leave another connector's claim alone": /\((\w+): (?:(?!\bconnector = )[\s\S])*if \(connector != \1\) (?:\{\s*)?return\b[\s\S]*\bconnector = null\b/.test(member("releaseConnection")) ? [] : ["releaseConnection"],
+        "a cancelled sign-in must release its claim": member("googleDriveCancelled").includes("releaseConnection(Connector.Drive)") ? [] : ["googleDriveCancelled"],
+        "claim the connection before calling connect": unclaimed.map(({ name }) => name),
+        "only claimConnection and releaseConnection may change connecting": sync.match(/\bconnecting = (?!connector != null).*/g) ?? [],
+        "a reset must keep connecting while a connection is claimed": sync.match(/\.value = SyncState\((?!(?:[^()]|\([^()]*\))*\bconnecting = connector != null).*/g) ?? [],
+        "pair with a copy of the key, because forgetPhrase zero-fills this one": sync.match(/\bpendingEntropy\b(?!: | = | [!=]==? |(?:\?|!!)?\.(?!(?:let|also|run|apply|takeIf|takeUnless)\b)|\?\.(?:let|also|run|apply) \{\s*(?:Arrays\.fill\(it\b|(?:it\.|this\.)?(?:fill|copyOf)\()).*/g) ?? [],
+        "wipe the copy of the key in finally": unwiped.map(({ name }) => name),
+        "the page must cancel a sign-in it leaves, from its launch until its result is handled": [
+          /signInDue = true\s(?:(?!signInDue)[^{}])*try \{\s+signIn\.launch\(/,
+          /scope\.launch \{[^{}]*signInDue = false\b[^{}]*sync\.finishGoogleDrive\(/,
+          /onDispose \{ if \(signInDue\) sync\.googleDriveCancelled\(\) \}/,
+        ].filter((step) => !step.test(page)).map(String),
+      };
+      return Object.entries(found).flatMap(([rule, places]) => places.map((place) => `${rule}: ${place}`));
+    };
+    const edited = (from, to) => {
+      const texts = files.map((text) => text.replace(from, to));
+      assert.notDeepEqual(texts, files, `${from} matches nothing, so update this edit`);
+      return problems(...texts);
+    };
+    assert.deepEqual(problems(...files), []);
+    for (const [from, to] of [
+      [/if \(connector != null\) return false/, ""],
+      [/if \(connector != (?!null)\w+\) return/, ""],
+      [/(fun googleDriveCancelled\(\)[^}]*?)releaseConnection\(Connector\.Drive\)/, "$1"],
+      [/(\} finally \{\s+)(?:Arrays\.fill\(\w+, 0\)|\w+\.fill\(0\))/, "$1"],
+      [/signInDue = false\s+(?=sync\.finishGoogleDrive\()/, ""],
+      [/(var \w+) = false(?=\s+try \{)/, "$1 = true"],
+      [/(?=suspend fun useFolder\()/, "suspend fun useAny(place: SyncLocation) = connect(place, false)\n\n    "],
+      [/pair\(location, \w+\)/, "pendingEntropy!!.let { pair(location, it) }"],
+      [/va[lr] (\w+) = pendingEntropy\?\.copyOf\(\)/, "var $1 = pendingEntropy"],
+    ]) assert.notDeepEqual(edited(from, to), [], `${from} -> ${to}`);
+    for (const [from, to] of [
+      [/\.value = SyncState\(/, "$&view = lastView(), "],
+      [/signInDue = true\n/, "$&                Log.d(TAG, pending.creatorPackage)\n"],
+      [/releaseConnection\(Connector\.Folder\)/, "run {\n                $&\n            }"],
+    ]) assert.deepEqual(edited(from, to), [], `${from} -> ${to}`);
   });
 
   test("Swift tests open their UserDefaults with ScratchDefaults, because a named suite leaves a plist in ~/Library/Preferences", () => {
