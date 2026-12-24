@@ -16,6 +16,8 @@ const PULLS = {
   12059: { login: "Trixmas", title: "Add compact command bar mode", body: "Closes #11990", commits: [by("Trixmas"), by("shivamhwp"), by("claude")] },
   14843: { login: "mantrakp04", title: "Linux X11: a Save dialog gets the keyboard", body: "", commits: [by("mantrakp04", "Fix it\n\nCo-authored-by: Someone <12+some-one@users.noreply.github.com>\nCo-authored-by: Claude <noreply@anthropic.com>")] },
   300: { login: "narasaka", title: "Move tabs", body: "It takes over the keyboard as in #301, and continues #302.", commits: [by(null)] },
+  400: { login: "shivamhwp", title: "Part two", body: "Continues #401.", commits: [by("shivamhwp"), by("someone")] },
+  401: { login: "shivamhwp", title: "Part one", body: "", commits: [by("shivamhwp")] },
   302: { login: "mantrakp04", title: "Plan", body: "", commits: [] },
 };
 const github = { pull: async (number) => PULLS[number], commits: async (number) => PULLS[number].commits, team: list("TEAM"), owner: list("OWNER") };
@@ -31,6 +33,9 @@ const CASES = [
   ["another item thanks the author for the same PR", `${thanks(["araeyn", 10663])}\n${thanks(["hariprasadiit", 10663])}`, []],
   ["another item thanks the author for the PR this one names", `${thanks(["araeyn", 10663])}\n${thanks(["hariprasadiit", 9611])}`, []],
   ["the team and tools helped on a contributor's PR", thanks(["Trixmas", 12059]), []],
+  ["a helper is thanked instead of the contributor who opened the PR", thanks(["shivamhwp", 12059]), ["#12059 thanks @shivamhwp, but someone else opened it: thank @Trixmas"]],
+  ["the helper and the contributor are both thanked", thanks(["Trixmas", 12059], ["shivamhwp", 12059]), []],
+  ["a maintainer's PR continues their own, and thanks a contributor", thanks(["someone", 400]), []],
   ["a sentence names an issue, and the owner's PR is continued", thanks(["narasaka", 300]), []],
   ["the PR isn't there", thanks(["someone", 1]), []],
   ["nobody is thanked", "- **It works.**", []],

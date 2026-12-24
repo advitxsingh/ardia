@@ -29,13 +29,14 @@ async function writersOf(number, { pull, commits, team, owner }) {
   const links = [number, ...[...text.matchAll(NAMED)].map((match) => match[1])];
   const writers = new Map();
   const add = (login, why) => {
-    if (!login || same(login, merged.login) || TOOLS.test(login) || writers.has(login.toLowerCase())) return;
+    if (!login || TOOLS.test(login) || writers.has(login.toLowerCase())) return;
     writers.set(login.toLowerCase(), { login, why, links });
   };
+  if (!team.includes(merged.login.toLowerCase())) add(merged.login, "someone else opened it");
   const continued = [...text.matchAll(TAKEN_OVER)].map((match) => match[1]);
   for (const from of new Set(continued.filter((candidate) => candidate !== number))) {
     const original = await pull(from);
-    if (original && !owner.includes(original.login.toLowerCase())) add(original.login, `it continues #${from}`);
+    if (original && !same(original.login, merged.login) && !owner.includes(original.login.toLowerCase())) add(original.login, `it continues #${from}`);
   }
   for (const { login, message, merge } of await commits(number)) {
     if (merge) continue;
