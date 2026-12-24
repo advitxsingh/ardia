@@ -6,7 +6,7 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
-mod dropped_copies;
+pub(super) mod dropped_copies;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Item {

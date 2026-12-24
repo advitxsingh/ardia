@@ -1,7 +1,7 @@
 use super::*;
 use crate::actions::pin_homes::same_address;
 
-pub(super) fn outlives_its_pin(w: &BrowserWindow, t: &Tab) -> bool {
+pub(in crate::actions) fn outlives_its_pin(w: &BrowserWindow, t: &Tab) -> bool {
     let shown = w.active_tab_ids.values().any(|active| *active == t.id);
     let off_screen_copy =
         matches!(t.page.kind, PageKind::Frozen { .. }) && t.profile_id != w.profile_id;
@@ -23,6 +23,13 @@ fn was_opened(tab: &Tab) -> bool {
 fn is_untouched(tab: &Tab) -> bool {
     let home = tab.pinned_url.as_deref();
     !was_opened(tab) && home.is_some_and(|home| same_address(home, &tab.url))
+}
+
+pub(in crate::actions) fn gives_way_to(tab: &Tab, lead: &Tab) -> bool {
+    !holds_address(tab)
+        || is_untouched(tab)
+        || same_address(&tab.url, &lead.url)
+        || crate::pin_share::holder_of_page(Some(tab)) == Some(&lead.id)
 }
 
 impl Tx<'_> {
