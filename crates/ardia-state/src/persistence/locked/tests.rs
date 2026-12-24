@@ -1,4 +1,5 @@
 use super::*;
+use crate::launch_rescue::{self, GuardNote, RECOVERY_FOLDER};
 use crate::persistence::DataDir;
 use crate::persistence::session::{
     BACKUP_EVERY_MS, LoadOptions, Loaded, SESSION, SessionData, SessionSource, load,
@@ -9,6 +10,7 @@ use std::fs;
 
 const NOW: i64 = 1_795_656_501_578;
 const BACKUP: &str = "session-backup-1.json";
+const NEWER_BACKUP: &str = "session-backup-2.json";
 const RECOVERY: &str = "session-recovery.json";
 
 type Release = Box<dyn FnOnce() + Send>;
@@ -179,6 +181,37 @@ fn backups_and_the_recovery_file_wait_out_a_lock_too() {
             );
             assert_eq!(locked.pauses.lock().len(), 2);
         }
+    }
+}
+
+#[test]
+fn a_rescued_session_keeps_the_tab_choice_of_the_backup_it_opened() {
+    let backup = |name: &str, unloaded: bool| {
+        let mut doc: serde_json::Value = serde_json::from_str(&backup(name)).unwrap();
+        doc["session"]["settings"]["restoreTabsUnloaded"] = unloaded.into();
+        doc.to_string()
+    };
+    let (older, newer) = (backup("older", false), backup("newer", true));
+    let files = [(BACKUP, older.as_str()), (NEWER_BACKUP, newer.as_str())];
+    let note = GuardNote {
+        set_aside: true,
+        settled_before: false,
+    };
+    for lock in LOCKS {
+        let locked = locked(&files, NEWER_BACKUP, lock, PAUSES + 1);
+        let aside = locked.data.root().join(RECOVERY_FOLDER);
+        let aside = aside.join("20261222-081500");
+        fs::create_dir_all(&aside).unwrap();
+        fs::write(aside.join(SESSION), "{ cut").unwrap();
+        let opened =
+            launch_rescue::open(locked.data.clone(), LoadOptions::default(), Some(note)).unwrap();
+        assert!(opened.tabs_unloaded);
+        let SessionSource::Backup { name, .. } = &opened.report.source else {
+            panic!("{:?}", opened.report);
+        };
+        let unloaded = opened.store.snapshot().settings.restore_tabs_unloaded;
+        assert_eq!(unloaded, name == NEWER_BACKUP, "{name}");
+        locked.release.lock().take().unwrap()();
     }
 }
 

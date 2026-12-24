@@ -1,7 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -9,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::persistence::session::{LoadOptions, LoadReport, SESSION, SessionFiles};
 use crate::persistence::{DataDir, Limits, PersistError};
-use crate::store::{BrowserStore, load_state, now_ms};
+use crate::store::{BrowserStore, now_ms};
 
 mod sign_out;
 pub use sign_out::SignOut;
@@ -237,29 +236,13 @@ pub fn open(dir: DataDir, options: LoadOptions, note: Option<GuardNote>) -> io::
     if note.is_some() && dir.exists(TRIED) {
         let _ = forget_later(dir.clone(), GUARD_HAS_SETTLED_AFTER);
     }
-    if !tabs_unloaded {
-        let (store, report) = BrowserStore::open(dir, options)?;
-        return Ok(Opened {
-            store,
-            report,
-            tabs_unloaded,
-            problem,
-        });
-    }
-    let (as_chosen, _, _) = load_state(&dir, options, now_ms());
     let (store, report) = BrowserStore::open(
         dir,
         LoadOptions {
-            restore_tabs_unloaded: Some(true),
+            leave_tabs_unloaded: tabs_unloaded,
             ..options
         },
     )?;
-    store.edit(|opened| {
-        let mut state = opened.clone();
-        Arc::make_mut(&mut state.settings).restore_tabs_unloaded =
-            as_chosen.settings.restore_tabs_unloaded;
-        Some((state, ()))
-    });
     Ok(Opened {
         store,
         report,

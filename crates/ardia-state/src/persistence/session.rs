@@ -122,6 +122,7 @@ pub struct LoadReport {
 pub struct LoadOptions {
     pub restore_session: Option<bool>,
     pub restore_tabs_unloaded: Option<bool>,
+    pub leave_tabs_unloaded: bool,
     pub retired_defaults_wait_for_sync: bool,
 }
 
