@@ -139,6 +139,7 @@ impl Drop for DirectManipulationHandler {
 enum GestureKind {
     None,
     Scroll,
+    Coast,
     Pinch,
 }
 
@@ -151,6 +152,7 @@ struct DirectManipulationEventHandler {
     last_x_offset: Cell<f32>,
     last_y_offset: Cell<f32>,
     scroll_phase: Cell<TouchPhase>,
+    momentum_phase: Cell<ScrollPhase>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
     fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
 }
@@ -170,41 +172,56 @@ impl DirectManipulationEventHandler {
             last_x_offset: Cell::new(0.0),
             last_y_offset: Cell::new(0.0),
             scroll_phase: Cell::new(TouchPhase::Started),
+            momentum_phase: Cell::new(ScrollPhase::Began),
             pending_events,
             fast_frame_request,
         }
     }
 
     fn end_gesture(&self) {
-        let position = self.mouse_position();
-        let modifiers = current_modifiers();
-        match self.gesture_kind.get() {
+        match self.gesture_kind.replace(GestureKind::None) {
             GestureKind::Scroll => {
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Scroll(ScrollEvent {
-                        position,
-                        delta: ScrollDelta::Pixels(point(px(0.0), px(0.0))),
-                        modifiers,
-                        touch_phase: TouchPhase::Ended,
-                        source: ScrollSource::Pointer,
-                        ..Default::default()
-                    }));
+                self.push_scroll(Point::default(), TouchPhase::Ended, ScrollPhase::None)
             }
-            GestureKind::Pinch => {
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Pinch(PinchEvent {
-                        position,
-                        delta: 0.0,
-                        modifiers,
-                        phase: TouchPhase::Ended,
-                        ..Default::default()
-                    }));
+            GestureKind::Coast => {
+                self.push_scroll(Point::default(), TouchPhase::Moved, ScrollPhase::Ended)
             }
+            GestureKind::Pinch => self.push_pinch(0.0, TouchPhase::Ended),
             GestureKind::None => {}
         }
-        self.gesture_kind.set(GestureKind::None);
+    }
+
+    fn push_scroll(
+        &self,
+        delta: Point<Pixels>,
+        touch_phase: TouchPhase,
+        momentum_phase: ScrollPhase,
+    ) {
+        let event = ScrollEvent {
+            position: self.mouse_position(),
+            delta: ScrollDelta::Pixels(delta),
+            modifiers: current_modifiers(),
+            touch_phase,
+            source: ScrollSource::Pointer,
+            momentum_phase,
+            ..Default::default()
+        };
+        self.pending_events
+            .borrow_mut()
+            .push(PlatformInput::Scroll(event));
+    }
+
+    fn push_pinch(&self, delta: f32, phase: TouchPhase) {
+        let event = PinchEvent {
+            position: self.mouse_position(),
+            delta,
+            modifiers: current_modifiers(),
+            phase,
+            ..Default::default()
+        };
+        self.pending_events
+            .borrow_mut()
+            .push(PlatformInput::Pinch(event));
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
@@ -233,6 +250,12 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         // A new gesture interrupted inertia, so end the old sequence.
         if current == DIRECTMANIPULATION_RUNNING && previous == DIRECTMANIPULATION_INERTIA {
             self.end_gesture();
+        }
+
+        if current == DIRECTMANIPULATION_INERTIA && self.gesture_kind.get() == GestureKind::Scroll {
+            self.end_gesture();
+            self.gesture_kind.set(GestureKind::Coast);
+            self.momentum_phase.set(ScrollPhase::Began);
         }
 
         if current == DIRECTMANIPULATION_READY {
@@ -307,9 +330,6 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             return Ok(());
         }
 
-        let position = self.mouse_position();
-        let modifiers = current_modifiers();
-
         // Direct Manipulation reports both translation and scale in every content update.
         // Translation values can shift during a pinch due to the zoom center shifting.
         // We classify each gesture as either scroll or pinch and only emit one type of event.
@@ -318,50 +338,24 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             if self.gesture_kind.get() != GestureKind::Pinch {
                 self.end_gesture();
                 self.gesture_kind.set(GestureKind::Pinch);
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Pinch(PinchEvent {
-                        position,
-                        delta: 0.0,
-                        modifiers,
-                        phase: TouchPhase::Started,
-                        ..Default::default()
-                    }));
+                self.push_pinch(0.0, TouchPhase::Started);
             }
         } else if self.gesture_kind.get() == GestureKind::None {
             self.gesture_kind.set(GestureKind::Scroll);
             self.scroll_phase.set(TouchPhase::Started);
         }
 
+        let delta = point(px(x_offset - last_x), px(y_offset - last_y));
         match self.gesture_kind.get() {
             GestureKind::Scroll => {
-                let dx = x_offset - last_x;
-                let dy = y_offset - last_y;
-                let touch_phase = self.scroll_phase.get();
-                self.scroll_phase.set(TouchPhase::Moved);
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Scroll(ScrollEvent {
-                        position,
-                        delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
-                        modifiers,
-                        touch_phase,
-                        source: ScrollSource::Pointer,
-                        ..Default::default()
-                    }));
+                let touch_phase = self.scroll_phase.replace(TouchPhase::Moved);
+                self.push_scroll(delta, touch_phase, ScrollPhase::None);
             }
-            GestureKind::Pinch => {
-                let scale_delta = scale / last_scale;
-                self.pending_events
-                    .borrow_mut()
-                    .push(PlatformInput::Pinch(PinchEvent {
-                        position,
-                        delta: scale_delta - 1.0,
-                        modifiers,
-                        phase: TouchPhase::Moved,
-                        ..Default::default()
-                    }));
+            GestureKind::Coast => {
+                let momentum_phase = self.momentum_phase.replace(ScrollPhase::Changed);
+                self.push_scroll(delta, TouchPhase::Moved, momentum_phase);
             }
+            GestureKind::Pinch => self.push_pinch(scale / last_scale - 1.0, TouchPhase::Moved),
             GestureKind::None => {}
         }
 
@@ -376,4 +370,156 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
 fn float_equals(f1: f32, f2: f32) -> bool {
     const EPSILON_SCALE: f32 = 0.00001;
     (f1 - f2).abs() < EPSILON_SCALE * f1.abs().max(f2.abs()).max(EPSILON_SCALE)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, ffi::c_void, rc::Rc, sync::Arc};
+
+    use gpui::{
+        PlatformInput, ScrollDelta,
+        ScrollPhase::{self, Began, Changed},
+        TouchPhase::{self, Ended, Moved, Started},
+    };
+    use windows::{
+        Win32::{
+            Foundation::{E_NOTIMPL, HWND, RECT},
+            Graphics::DirectManipulation::{
+                DIRECTMANIPULATION_INERTIA as INERTIA, DIRECTMANIPULATION_READY as READY,
+                DIRECTMANIPULATION_RUNNING as RUNNING, DIRECTMANIPULATION_STATUS,
+                IDirectManipulationContent, IDirectManipulationContent_Impl,
+                IDirectManipulationViewportEventHandler,
+            },
+        },
+        core::{GUID, IUnknown, Ref, Result, implement},
+    };
+
+    use super::DirectManipulationEventHandler;
+    use crate::fast::frame_schedule::{FrameRequest, FrameWake};
+
+    #[implement(IDirectManipulationContent)]
+    struct PannedContent {
+        x: f32,
+    }
+
+    impl IDirectManipulationContent_Impl for PannedContent_Impl {
+        fn GetContentRect(&self) -> Result<RECT> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn SetContentRect(&self, _: *const RECT) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn GetViewport(&self, _: *const GUID, _: *mut *mut c_void) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn GetTag(&self, _: *const GUID, _: *mut *mut c_void, _: *mut u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn SetTag(&self, _: Ref<IUnknown>, _: u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn GetOutputTransform(&self, _: *mut f32, _: u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn GetContentTransform(&self, matrix: *mut f32, count: u32) -> Result<()> {
+            unsafe { std::slice::from_raw_parts_mut(matrix, count as usize) }
+                .copy_from_slice(&[1.0, 0.0, 0.0, 1.0, self.x, 0.0]);
+            Ok(())
+        }
+
+        fn SyncContentTransform(&self, _: *const f32, _: u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    enum Step {
+        Status(DIRECTMANIPULATION_STATUS),
+        Pan(f32),
+    }
+    use Step::{Pan, Status};
+
+    fn emitted(steps: &[Step]) -> Vec<(TouchPhase, ScrollPhase, f32)> {
+        let pending = Rc::default();
+        let handler: IDirectManipulationViewportEventHandler = DirectManipulationEventHandler::new(
+            HWND::default(),
+            Rc::new(Cell::new(1.0)),
+            Rc::clone(&pending),
+            Arc::new(FrameRequest::new(Arc::new(FrameWake::default()))),
+        )
+        .into();
+        let mut previous = READY;
+        for step in steps {
+            match *step {
+                Status(current) => {
+                    unsafe { handler.OnViewportStatusChanged(None, current, previous) }.unwrap();
+                    previous = current;
+                }
+                Pan(x) => {
+                    let content: IDirectManipulationContent = PannedContent { x }.into();
+                    unsafe { handler.OnContentUpdated(None, &content) }.unwrap();
+                }
+            }
+        }
+        pending
+            .take()
+            .into_iter()
+            .map(|event| match event {
+                PlatformInput::Scroll(event) => match event.delta {
+                    ScrollDelta::Pixels(delta) => {
+                        (event.touch_phase, event.momentum_phase, f32::from(delta.x))
+                    }
+                    ScrollDelta::Lines(_) => panic!("a touchpad pan scrolls by pixels"),
+                },
+                _ => panic!("a pan only scrolls"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_scroll_ends_when_the_fingers_lift_and_inertia_is_momentum() {
+        assert_eq!(
+            emitted(&[
+                Status(RUNNING),
+                Pan(10.0),
+                Pan(30.0),
+                Status(INERTIA),
+                Pan(45.0),
+                Pan(50.0),
+                Status(READY),
+            ]),
+            [
+                (Started, ScrollPhase::None, 10.0),
+                (Moved, ScrollPhase::None, 20.0),
+                (Ended, ScrollPhase::None, 0.0),
+                (Moved, Began, 15.0),
+                (Moved, Changed, 5.0),
+                (Moved, ScrollPhase::Ended, 0.0),
+            ]
+        );
+        assert_eq!(
+            emitted(&[
+                Status(RUNNING),
+                Pan(10.0),
+                Status(INERTIA),
+                Pan(15.0),
+                Status(RUNNING),
+                Pan(25.0),
+                Status(READY),
+            ]),
+            [
+                (Started, ScrollPhase::None, 10.0),
+                (Ended, ScrollPhase::None, 0.0),
+                (Moved, Began, 5.0),
+                (Moved, ScrollPhase::Ended, 0.0),
+                (Started, ScrollPhase::None, 10.0),
+                (Ended, ScrollPhase::None, 0.0),
+            ]
+        );
+    }
 }
