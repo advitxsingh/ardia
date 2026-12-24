@@ -1,17 +1,20 @@
 import type { Notes } from "../releaseNotes";
-import { compareVersions } from "../versions";
-import { nightly6 } from "./0.2.53-nightly.6";
-import { nightly7 } from "./0.2.53-nightly.7";
+import { compareVersions } from "../versions.ts";
+import { nightly6 } from "./0.2.53-nightly.6.ts";
+import { nightly7 } from "./0.2.53-nightly.7.ts";
+import { stable0253 } from "./0.2.53.ts";
 import type { Point, Scene, Stop } from "./types";
 
-export const FIRST_LIVE_RELEASE = "0.2.53-nightly.6";
-export const hasLiveNotes = (version: string) => compareVersions(version, FIRST_LIVE_RELEASE) >= 0;
-export const liveNotesPath = (version: string) => `release-notes/live/${version}/`;
-
-const SCENES: Record<string, Scene[]> = {
+export const SCENES: Record<string, Scene[]> = {
   "0.2.53-nightly.6": nightly6,
   "0.2.53-nightly.7": nightly7,
+  "0.2.53": stable0253,
 };
+
+const FIRST_LIVE_RELEASE = "0.2.53-nightly.6";
+export const hasLiveNotes = (version: string) => !!SCENES[version]?.length;
+export const hasLiveAddress = (version: string) => compareVersions(version, FIRST_LIVE_RELEASE) >= 0;
+export const liveNotesPath = (version: string) => `release-notes/live/${version}/`;
 
 const REST_AT_ONCE = 6;
 const OPEN = "Not yet";
