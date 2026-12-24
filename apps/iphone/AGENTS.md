@@ -136,7 +136,8 @@ Storage
   it is, and the next launch adds the old device ids unless sync was connected again before that.
 - A launch deletes Expo's sync keys only once `sync.json` is gone or was dealt with. Until then the phrase isn't moved
   behind Face ID. Connecting deletes the keys for the same phrase after the new pairing is saved, and turning sync off
-  deletes them too, so an Expo sync that couldn't be read doesn't turn sync back on (#16081).
+  deletes them too, so an Expo sync that couldn't be read doesn't turn sync back on (#16081). Finishing an older turn-off
+  at launch still deletes that device's Expo key without checking (#16080).
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work

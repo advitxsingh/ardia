@@ -543,12 +543,14 @@ struct SyncSecretsTests {
     await reopened.close()
   }
 
-  @Test("Turning sync off while a newer Expo pairing couldn't be read doesn't bring sync back at the next launch")
-  func unreadExpoStaysOffAfterStop() async throws {
+  @Test(
+    "Turning sync off while a newer Expo pairing couldn't be read doesn't bring sync back at the next launch",
+    arguments: [true, false])
+  func unreadExpoStaysOffAfterStop(isSealed: Bool) async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let expoDevice = "old-" + device
-    try await secrets.save(entropy: entropy, deviceId: device)
+    if isSealed { try await secrets.save(entropy: entropy, deviceId: device) } else { try items.write(entropy, to: legacy) }
     _ = try writeExpo(scratch, deviceId: expoDevice)
     _ = try pair(scratch)
     try setReadable(false, LegacySyncPairing.expoFile, scratch)

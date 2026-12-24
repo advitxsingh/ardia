@@ -138,6 +138,12 @@ nonisolated public struct SyncSecrets: Sendable {
     }
   }
 
+  func removeMatchingExpo(deviceId: String) {
+    guard let secret = (try? items.read(.syncMaterial(deviceId: deviceId))) ?? (try? items.read(.syncEntropy(deviceId: deviceId)))
+    else { return }
+    try? deleteMatchingExpo { $0 == secret || (try? materialOf($0)) == secret }
+  }
+
   private func deleteMatchingExpo(excluding excluded: String? = nil, matching predicate: (Data) -> Bool) throws(KeychainProblem) {
     let accounts = try items.accounts(in: KeychainItem.syncService)
     var toDelete: [KeychainItem] = []
