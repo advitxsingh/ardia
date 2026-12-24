@@ -184,6 +184,41 @@ fn dia_reads_its_sidebar_file_with_the_key_and_asks_dia_without_it() {
 }
 
 #[test]
+fn an_unreadable_dia_sidebar_refuses_pinned_tabs_only_when_dia_leaves_the_profile_out() {
+    use crate::import_readers::ImportedTab;
+    use crate::import_readers::dia_tabs::{DiaTabsProfile, DiaTabsResult};
+    for (name, index, refused) in [("Work", 2, vec!["pinnedTabs"]), ("Personal", 1, Vec::new())] {
+        let answer = DiaTabsResult {
+            profiles: vec![DiaTabsProfile {
+                id: format!("{index}:{name}"),
+                name: name.into(),
+                index,
+                tabs: vec![ImportedTab {
+                    url: "https://open.example/".into(),
+                    ..ImportedTab::default()
+                }],
+                ..DiaTabsProfile::default()
+            }],
+            window_count: 1,
+            ..DiaTabsResult::default()
+        };
+        let wrong = crate::import_readers::chromium_secrets::derive_key(b"nope");
+        let read = read_plan_reading(
+            &dia_plan(&["pinnedTabs"], false),
+            None,
+            &AtomicBool::new(false),
+            Some(wrong),
+            true,
+            &|| Some(Ok(answer.clone())),
+        )
+        .unwrap();
+        assert!(read[0].dia.unreadable && read[0].dia.apple_script);
+        assert_eq!(read[0].refused, refused, "Dia listed only {name}");
+        assert_eq!(read[0].tabs, Some(Ok(Vec::new())));
+    }
+}
+
+#[test]
 fn dia_sidebar_spaces_become_profiles_with_nested_groups() {
     let key = crate::import_readers::chromium_secrets::derive_key(b"ardia-fixture-secret");
     let plan = dia_plan(&["tabs", "pinnedTabs", "favorites"], false);

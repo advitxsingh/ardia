@@ -155,7 +155,7 @@ pub(super) fn read_chromium(
     if reads_file {
         platform::read_dia_sidebar(plan, profile, tabs_key, asks, &app_kinds, &mut read);
     }
-    read.dia.apple_script = !app_kinds.is_empty() && (!reads_file || read.dia.unreadable);
+    read.dia.apple_script = !app_kinds.is_empty() && read.dia_spaces.is_none();
     if wants(plan, "bookmarks") {
         read.bookmarks = if_present(
             || has("bookmarks"),

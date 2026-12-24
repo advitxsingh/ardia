@@ -332,14 +332,15 @@ pub fn read_plan_reading(
             let asked = dia.get_or_insert_with(dia_tabs);
             match asked {
                 Some(Ok(result)) => {
-                    let brought = crate::import_readers::dia_tabs::profiles_for(result, &disk)
+                    let listed = crate::import_readers::dia_tabs::profiles_for(result, &disk)
                         .get(&profile.id)
-                        .map(|found| dia_profile_tabs(plan, found))
-                        .unwrap_or_default();
-                    if read.dia.unreadable && brought.is_empty() {
+                        .copied();
+                    if read.dia.unreadable && listed.is_none() {
                         read.refused.extend(app_kinds.iter().copied());
                     }
-                    read.tabs = Some(Ok(brought));
+                    read.tabs = Some(Ok(listed
+                        .map(|found| dia_profile_tabs(plan, found))
+                        .unwrap_or_default()));
                 }
                 Some(Err(problem)) => read.tabs = Some(Err(problem.clone())),
                 None => {}

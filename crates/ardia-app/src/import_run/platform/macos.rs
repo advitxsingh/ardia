@@ -68,8 +68,8 @@ pub fn read_dia_sidebar(
                 found.primary_space_id,
             ));
         }
-        _ => {
-            read.dia.unreadable = true;
+        nothing => {
+            read.dia.unreadable = nothing.is_err();
             if read::sidebar_kinds(plan, asks)
                 .into_iter()
                 .any(|k| app_kinds.contains(&k))
