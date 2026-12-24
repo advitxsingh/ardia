@@ -654,6 +654,7 @@ private fun GridTile(
     }
     val title = tab.title.ifBlank { shownHost(tab.url).ifBlank { "Untitled Tab" } }
     val tone = parseTone(tab.themeColor)?.let { Color(it) }
+    val lift = liftOf(6.dp)
     val corner = Corners.of(g.corner.dp)
     Column(
         modifier
@@ -720,7 +721,7 @@ private fun GridTile(
                         transition.retargetCard(tab.id, rect, g.corner)
                     }
                     .graphicsLayer {
-                        shadowElevation = 6.dp.toPx()
+                        shadowElevation = lift.toPx()
                         shape = corner
                         clip = true
                     }
@@ -830,6 +831,8 @@ private fun DeckCard(
     LaunchedEffect(tab.snapshotFile, pictureRevision) {
         picture = browser.pictures.load(tab.id, tab.snapshotFile) ?: picture
     }
+    val lift = liftOf(10.dp)
+    val outline = flatEdge()
     val cardWidth = with(density) { g.cardWidth.toDp() }
     val cardHeight = with(density) { g.cardHeight.toDp() }
     val headerHeight = 20.dp
@@ -854,10 +857,11 @@ private fun DeckCard(
                 Modifier
                     .size(cardWidth, cardHeight)
                     .graphicsLayer {
-                        shadowElevation = 10.dp.toPx()
+                        shadowElevation = lift.toPx()
                         shape = Corners.field
                         clip = true
                     }
+                    .then(outline?.let { Modifier.border(it, Corners.field) } ?: Modifier)
                     .background(tone ?: scheme.surfaceContainerLow)
                     .semantics {
                         contentDescription = "$title, ${shownHost(tab.url)}"

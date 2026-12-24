@@ -179,9 +179,9 @@ public final class LiveSettings: SettingsServices {
       else if hasSession { String(localized: "Waiting for Ardia Sync") }
       else { String(localized: "This iPhone is paired, but sync couldn’t start. Tap Sync Now to retry.") }
     case .folderProblem: String(localized: "Ardia can’t find the sync folder.")
-    case .chainMissing: String(localized: "Your Mac hasn’t synced to this folder yet.")
+    case .chainMissing: String(localized: "Your computer hasn’t synced to this folder yet.")
     case .needsReset: String(localized: "Sync needs to be set up again.")
-    case .pairingLost: String(localized: "Sync was turned off when Ardia updated. Connect again with the code from your Mac.")
+    case .pairingLost: String(localized: "Sync was turned off when Ardia updated. Connect again with the code from your computer.")
     }
   }
 

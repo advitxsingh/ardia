@@ -59,7 +59,7 @@ nonisolated public enum SettingsCopy {
     if state.saveFailed { return String(localized: "Ardia couldn’t save this setting, so filling is still off. Try again.") }
     if state.needsPasscode { return String(localized: "Set a passcode on this iPhone to fill passwords.") }
     if state.lockUnavailable { return String(localized: "Face ID and your passcode can’t be checked right now. Try again later.") }
-    if state.needsPairing { return String(localized: "To fill passwords again, turn off sync and connect with the code from your Mac.") }
+    if state.needsPairing { return String(localized: "To fill passwords again, turn off sync and connect with the code from your computer.") }
     return ""
   }
 
@@ -92,7 +92,7 @@ nonisolated public enum SettingsCopy {
     return count == 0 ? String(localized: "None") : count.formatted()
   }
 
-  public static let macHint = String(localized: "On your Mac: Settings › General › Sync › Connect Another Device.")
+  public static let macHint = String(localized: "On your computer: Settings › General › Sync › Connect Another Device.")
 
   public static func phraseCounter(_ status: PhraseStatus) -> String {
     status.wordCount > status.expectedWords ? String(localized: "too many words") : String(localized: "\(status.wordCount)/\(status.expectedWords) words")

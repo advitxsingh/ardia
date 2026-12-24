@@ -165,7 +165,7 @@ struct SyncPage: View {
           if sync.isRelay {
             Text("To sync again, get a new pairing code from your computer.")
           } else {
-            Text("To sync again, you’ll need your Mac’s code or your recovery phrase.")
+            Text("To sync again, you’ll need your computer’s code or your recovery phrase.")
           }
         }
       if sync.canForgetRelay {
@@ -328,7 +328,7 @@ struct SyncConnectPage: View {
     Form {
       SettingsHeroView(title: SettingsPage.syncConnect.title, subtitle: nil, systemImage: "macbook.and.iphone", tint: SettingsTint.blue) { EmptyView() }
       Section {
-        SetupStep(number: 1, title: String(localized: "Show the Code on Your Mac"), detail: SettingsCopy.macHint, progress: progress.phraseAdded ? .done : .current) {
+        SetupStep(number: 1, title: String(localized: "Show the Code on Your Computer"), detail: SettingsCopy.macHint, progress: progress.phraseAdded ? .done : .current) {
           if progress.phraseAdded {
             let layout = dynamicTypeSize.isAccessibilitySize
               ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.tight))
@@ -361,7 +361,7 @@ struct SyncConnectPage: View {
             }
           }
         }
-        SetupStep(number: 2, title: String(localized: "Choose the Ardia Sync Folder"), detail: progress.folderProblem ?? String(localized: "Choose the folder your Mac made in iCloud Drive."), progress: progress.phraseAdded ? .current : .upcoming) {
+        SetupStep(number: 2, title: String(localized: "Choose the Ardia Sync Folder"), detail: progress.folderProblem ?? String(localized: "Choose the folder your computer syncs to, for example in iCloud Drive."), progress: progress.phraseAdded ? .current : .upcoming) {
           if progress.phraseAdded {
             Button { actions.run(.chooseFolder) } label: {
               Text(progress.isConnecting ? String(localized: "Connecting…") : String(localized: "Choose Folder…"))
@@ -474,7 +474,7 @@ struct ScannerCover: View {
       case .scanning, .rejected:
         VStack(spacing: Spacing.page) {
           VStack(spacing: Spacing.tight) {
-            Text("Scan the Code on Your Mac").textRole(.title).foregroundStyle(.white)
+            Text("Scan the Code on Your Computer").textRole(.title).foregroundStyle(.white)
             Text(SettingsCopy.macHint).textRole(.tiny).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center)
           }
           .padding(.horizontal, Spacing.large)
@@ -501,11 +501,11 @@ struct ScannerCover: View {
         }
         .padding(.vertical, Spacing.large)
       case .denied:
-        message(String(localized: "Allow Camera Access"), detail: String(localized: "Ardia needs the camera to scan the code on your Mac."), systemImage: "gearshape", action: String(localized: "Open Settings")) {
+        message(String(localized: "Allow Camera Access"), detail: String(localized: "Ardia needs the camera to scan the code on your computer."), systemImage: "gearshape", action: String(localized: "Open Settings")) {
           if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         }
       case .unavailable:
-        message(String(localized: "Can’t Scan on This iPhone"), detail: String(localized: "Enter the recovery phrase from your Mac instead."), systemImage: "camera", action: SettingsCopy.enterRecoveryPhrase, run: enterPhrase)
+        message(String(localized: "Can’t Scan on This iPhone"), detail: String(localized: "Enter the recovery phrase from your computer instead."), systemImage: "camera", action: SettingsCopy.enterRecoveryPhrase, run: enterPhrase)
       }
     }
     .overlay(alignment: .topLeading) {

@@ -907,7 +907,7 @@ public final class SyncCoordinator {
       return await reconnect(to: url, bookmark: bookmark, pairing: pairing, secret: secret)
     }
     guard let entropy = pendingEntropy else {
-      folderProblem = String(localized: "Add the code from your Mac first.")
+      folderProblem = String(localized: "Add the code from your computer first.")
       return false
     }
     let check = await Self.check(secret: entropy, folder: url)
@@ -994,7 +994,7 @@ public final class SyncCoordinator {
     let check = await Self.check(secret: secret, folder: url)
     guard !Task.isCancelled else { return false }
     guard check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
+      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
       return false
     }
     var updated = pairing
@@ -1018,7 +1018,7 @@ public final class SyncCoordinator {
     let check = await Self.check(secret: secret, folder: url)
     guard !Task.isCancelled else { return false }
     guard check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
+      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
       health = .folderProblem
       return false
     }

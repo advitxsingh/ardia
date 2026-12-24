@@ -1445,7 +1445,7 @@ impl X11WindowStatePtr {
         let mut state = self.state.borrow_mut();
         if let Some(mut input_handler) = state.input_handler.take() {
             drop(state);
-            input_handler.replace_and_mark_text_in_range(None, &text, None);
+            apply_preedit(&mut input_handler, &text);
             let mut state = self.state.borrow_mut();
             state.input_handler = Some(input_handler);
         }
@@ -1671,6 +1671,7 @@ impl X11Window {
             .shape_window(renderer.viewport_size(), scene.client_corner_radii);
         renderer.set_window_shaped(self.0.native_views.shapes_native_window());
         let drew = renderer.draw(scene);
+        self.0.frame_demand.record_draw(drew);
 
         if renderer.needs_redraw() {
             inner.redraw_requested = true;
@@ -2122,6 +2123,10 @@ impl PlatformWindow for X11Window {
         self.0.frame_demand.request();
     }
 
+    fn awaits_presentation(&self) -> bool {
+        self.0.frame_demand.retries_refused_frame()
+    }
+
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
         self.0.callbacks.borrow_mut().input = Some(callback);
     }
@@ -2543,6 +2548,15 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
         (self.callback)();
     }
 }
+
+fn apply_preedit(input_handler: &mut PlatformInputHandler, text: &str) {
+    if !text.is_empty() || input_handler.marked_text_range().is_some() {
+        input_handler.replace_and_mark_text_in_range(None, text, None);
+    }
+}
+
+#[cfg(test)]
+mod preedit_tests;
 
 #[cfg(test)]
 mod zoom_tests {
