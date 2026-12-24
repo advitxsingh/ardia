@@ -84,91 +84,127 @@ template <class T> using FunctionRef = std::function<T>;
 `;
 
 const SCENARIOS = `
-enum { kOwner, kPage, kOtherPane, kPopover, kHidden, kOtherWindow, kTaskbar, kCount };
+enum {
+  kOwner,
+  kSource,
+  kPeek,
+  kSourceShade,
+  kOtherShade,
+  kOther,
+  kHidden,
+  kTaskbar,
+  kCount
+};
+
+bool IsShadeOfOwnedPage(HWND window) {
+  return window->owner && window->owner->page &&
+         std::wstring_view(window->class_name) == L"Zed::ForeignWindowShade";
+}
 
 bool SitsOnOwner(HWND page, HWND owner) {
   if (page->topmost != owner->topmost || Place(page) > Place(owner)) return false;
   for (long at = Place(page) + 1; at < Place(owner); ++at) {
     HWND between = order[at];
-    const bool shade_of_page = between->owner && between->owner->page &&
-                               std::wstring_view(between->class_name) == L"Zed::ForeignWindowShade";
-    if (between->visible && !between->page && !shade_of_page) return false;
+    if (between->visible && !between->page && !IsShadeOfOwnedPage(between)) return false;
   }
   return true;
 }
 
-void CheckPeekAndShade() {
-  for (bool topmost : {false, true}) {
-    Window taskbar = {true, true, false, nullptr, L""};
-    Window other = {topmost, true, false, nullptr, L""};
-    Window other_shade = {topmost, true, false, &other, L"Zed::ForeignWindowShade"};
-    Window owner = {topmost, true, false, nullptr, L""};
-    Window source = {topmost, true, true, &owner, L""};
-    Window shade = {topmost, true, false, &source, L"Zed::ForeignWindowShade"};
-    Window peek = {topmost, true, true, &owner, L""};
-    auto is_page = [](HWND w) { return w->page; };
-
-    order = {&taskbar, &other_shade, &other, &peek, &shade, &source, &owner};
-    moves = 0;
-    StackAboveOwner(&peek, &owner, is_page);
-    StackAboveOwner(&source, &owner, is_page);
-    Check(moves == 0, "a peek above a shaded source page never moves");
-    Check(Place(&peek) < Place(&shade) && Place(&shade) < Place(&source) && Place(&source) < Place(&owner),
-          "peek stays above shade and source page");
-
-    order = {&taskbar, &other_shade, &other, &shade, &source, &owner, &peek};
-    StackAboveOwner(&peek, &owner, is_page);
-    Check(Place(&other) < Place(&peek) && Place(&peek) < Place(&shade) && Place(&shade) < Place(&source),
-          "a newly stacked peek sits above the shaded source page and below barriers");
-
-    order = {&taskbar, &other_shade, &shade, &source, &owner, &peek};
-    StackAboveOwner(&peek, &owner, is_page);
-    Check(Place(&other_shade) < Place(&peek) && Place(&peek) < Place(&shade),
-          "another window's shade stays a barrier above the owner's stack");
-
-    if (!topmost) {
-      order = {&taskbar, &shade, &source, &owner, &peek};
-      StackAboveOwner(&peek, &owner, is_page);
-      Check(Place(&taskbar) < Place(&peek) && Place(&peek) < Place(&shade) && Place(&shade) < Place(&source),
-            "a peek below a topmost barrier sits above the shaded source page");
-    }
+bool AboveWithoutBarrier(HWND upper, HWND lower, HWND owner) {
+  if (upper->topmost != owner->topmost || lower->topmost != owner->topmost) return false;
+  if (Place(upper) >= Place(lower) || Place(lower) >= Place(owner)) return false;
+  for (long at = Place(upper) + 1; at < Place(owner); ++at) {
+    HWND between = order[at];
+    if (between->visible && !between->page && !IsShadeOfOwnedPage(between)) return false;
   }
+  return true;
+}
+
+void CheckNonShadeOwnedByPage() {
+  Window owner = {false, true, false, nullptr, L""};
+  Window source = {false, true, true, &owner, L""};
+  Window popup = {false, true, false, &source, L"Zed::Popup"};
+  Window peek = {false, true, true, &owner, L""};
+  auto is_page = [](HWND w) { return w->page; };
+  order = {&popup, &source, &owner, &peek};
+  StackAboveOwner(&peek, &owner, is_page);
+  Check(Place(&popup) < Place(&peek) && Place(&peek) < Place(&source),
+        "a non-shade window owned by a page stays a barrier");
 }
 
 int main() {
-  CheckPeekAndShade();
+  CheckNonShadeOwnedByPage();
   long walked = 0;
-  for (int bands = 0; bands < 1 << kTaskbar; ++bands) {
-    int ranks[kCount];
-    for (int i = 0; i < kCount; ++i) ranks[i] = i;
-    do {
+  int ranks[kCount];
+  for (int i = 0; i < kCount; ++i) ranks[i] = i;
+  do {
+    int taskbar_at = 0;
+    while (ranks[taskbar_at] != kTaskbar) ++taskbar_at;
+    for (int split = taskbar_at + 1; split <= kCount; ++split) {
       Window windows[kCount];
       for (int i = 0; i < kCount; ++i) {
-        windows[i] = {i == kTaskbar || (bands >> i & 1) != 0, i != kHidden, i == kPage || i == kOtherPane, nullptr, L""};
+        windows[i] = {false, i != kHidden, i == kSource || i == kPeek, nullptr, L""};
       }
+      windows[kSource].owner = &windows[kOwner];
+      windows[kPeek].owner = &windows[kOwner];
+      windows[kSourceShade].owner = &windows[kSource];
+      windows[kSourceShade].class_name = L"Zed::ForeignWindowShade";
+      windows[kOtherShade].owner = &windows[kOther];
+      windows[kOtherShade].class_name = L"Zed::ForeignWindowShade";
       order.clear();
-      for (int rank : ranks) order.push_back(&windows[rank]);
-      if (!std::is_partitioned(order.begin(), order.end(), [](HWND w) { return w->topmost; })) continue;
+      for (int pos = 0; pos < kCount; ++pos) {
+        windows[ranks[pos]].topmost = pos < split;
+        order.push_back(&windows[ranks[pos]]);
+      }
       ++walked;
-      HWND owner = &windows[kOwner], page = &windows[kPage], pane = &windows[kOtherPane];
+      HWND owner = &windows[kOwner];
+      HWND source = &windows[kSource];
+      HWND peek = &windows[kPeek];
+      HWND source_shade = &windows[kSourceShade];
+      HWND other_shade = &windows[kOtherShade];
       auto is_page = [](HWND w) { return w->page; };
       auto others = [&] {
         std::vector<HWND> rest = order;
-        std::erase(rest, page);
+        std::erase(rest, peek);
         return rest;
       };
       const auto before = others();
-      StackAboveOwner(page, owner, is_page);
-      Check(SitsOnOwner(page, owner), "the page sits right on its owner, in its owner's band");
-      Check(others() == before, "no other window moves");
-      StackAboveOwner(pane, owner, is_page);
-      Check(SitsOnOwner(page, owner) && SitsOnOwner(pane, owner), "both panes sit on their owner");
+      const bool peek_was_above_stack =
+          SitsOnOwner(peek, owner) &&
+          Place(peek) < Place(source_shade) &&
+          Place(peek) < Place(source);
+      const bool shaded_source_on_owner =
+          AboveWithoutBarrier(source_shade, source, owner);
+      const bool peek_already_in_stack = SitsOnOwner(peek, owner);
+      const bool other_shade_above_shade =
+          other_shade->topmost == owner->topmost &&
+          Place(other_shade) < Place(source_shade);
       moves = 0;
-      StackAboveOwner(page, owner, is_page);
-      StackAboveOwner(pane, owner, is_page);
+      StackAboveOwner(peek, owner, is_page);
+      Check(SitsOnOwner(peek, owner), "the peek sits on its owner, in its owner's band");
+      Check(others() == before, "no other window moves");
+      if (peek_was_above_stack) {
+        Check(moves == 0, "a peek above the shaded source page never moves");
+        Check(Place(peek) < Place(source_shade) && Place(peek) < Place(source),
+              "peek stays above shade and source page");
+      }
+      if (shaded_source_on_owner && !peek_already_in_stack) {
+        Check(Place(peek) < Place(source_shade) && Place(peek) < Place(source),
+              "a newly stacked peek sits above the shaded source page");
+        if (other_shade_above_shade) {
+          Check(Place(other_shade) < Place(peek),
+                "another window's shade stays a barrier above the owner's stack");
+        }
+      }
+      StackAboveOwner(source, owner, is_page);
+      Check(SitsOnOwner(source, owner) && SitsOnOwner(peek, owner),
+            "both source and peek sit on their owner");
+      moves = 0;
+      StackAboveOwner(peek, owner, is_page);
+      StackAboveOwner(source, owner, is_page);
       Check(moves == 0, "placing settled pages again moves nothing");
-    } while (std::next_permutation(ranks, ranks + kCount));
-  }
+    }
+  } while (std::next_permutation(ranks, ranks + kCount));
   std::printf("%ld", walked);
 }
 `;
