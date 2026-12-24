@@ -37,13 +37,20 @@ max_bytes=$((1536 * 1024 * 1024))
 asset_limit=$((2 * 1024 * 1024 * 1024 - 1))
 : "${ENGINES_TOKEN:?}" "${AGE_IDENTITY:?}" "${GH_TOKEN:?}"
 engines_gh() { GH_TOKEN=$ENGINES_TOKEN gh "$@"; }
+rm -rf "$work" && mkdir -p "$work"
+echo '[]' >"$work/stored.json"
+tag="pr-$pr"
+
+gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
+  --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
+  sort -k1,1nr >"$work/artifacts.txt"
+
+[ -s "$work/artifacts.txt" ] || exit 0
+
 command -v age >/dev/null || sudo apt-get install -y -qq age >/dev/null
 identity=$(mktemp)
 trap 'rm -f "$identity"' EXIT
 printf '%s\n' "$AGE_IDENTITY" >"$identity"
-rm -rf "$work" && mkdir -p "$work"
-echo '[]' >"$work/stored.json"
-tag="pr-$pr"
 
 engines_gh release view "$tag" -R "$engines" >/dev/null 2>&1 ||
   engines_gh release create "$tag" -R "$engines" --prerelease --latest=false --title "Pull request #$pr" \
@@ -52,10 +59,6 @@ engines_gh release view "$tag" -R "$engines" >/dev/null 2>&1 ||
 existing_assets() {
   engines_gh release view "$tag" -R "$engines" --json assets --jq '.assets[] | "\(.name)\t\(.size)"'
 }
-
-gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
-  --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
-  sort -k1,1nr >"$work/artifacts.txt"
 
 declare -A done_platform=()
 stored_ids=()

@@ -661,12 +661,21 @@ jobs:
           fi
           rustc --version && cargo --version
           wait "$apt_pid"
+      - id: install-bindgen
+        if: steps.bindgen.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
+        with:
+          tool: bindgen-cli@${{ env.BINDGEN_CLI_VERSION }}
       - name: Pinned bindgen CLI
         run: |
           bindgen_root="$HOME/.cache/ardia-bindgen-cli-$BINDGEN_CLI_VERSION"
           if [ "$("$bindgen_root/bin/bindgen" --version 2>/dev/null)" != "bindgen $BINDGEN_CLI_VERSION" ]; then
-            (cd "$RUNNER_TEMP" && cargo install --locked --force bindgen-cli --version "=$BINDGEN_CLI_VERSION" --root "$bindgen_root")
+            installed=$(command -v bindgen)
+            mkdir -p "$bindgen_root/bin"
+            cp "$installed" "$bindgen_root/bin/bindgen"
+            chmod +x "$bindgen_root/bin/bindgen"
           fi
+          [ "$("$bindgen_root/bin/bindgen" --version 2>/dev/null)" = "bindgen $BINDGEN_CLI_VERSION" ]
           echo "$bindgen_root/bin" >> "$GITHUB_PATH"
       - name: The crypto known answers and the update vectors through the BoringSSL backend
         run: tests/boringssl/check.sh

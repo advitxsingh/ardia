@@ -65,6 +65,16 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.toml
+            /Cargo.lock
+            /crates/
+            /packages/core-rs/
+            /third_party/gpui/
+            /scripts/ci/kani*
+            /scripts/lib/cargo-path.sh
+            /.github/workflows/kani.yml
       - name: Every proof belongs to a suite
         run: node scripts/ci/kani.mjs check
       - id: plan

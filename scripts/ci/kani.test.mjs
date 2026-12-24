@@ -227,7 +227,32 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   assert.equal(workflow.env.KANI_VERSION, readRegistry().kani);
   assert.ok(workflow.on.schedule.length, "every suite runs on a schedule");
   const checkout = workflow.jobs.plan.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
-  assert.equal(checkout.with["sparse-checkout"], undefined, "the coverage check has to see every tracked source");
+  assert.equal(checkout.with.filter, "blob:none");
+  assert.equal(checkout.with["sparse-checkout-cone-mode"], false);
+  const planSparse = checkout.with["sparse-checkout"].trim().split("\n").map((line) => line.trim());
+  assert.deepEqual(planSparse, [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/crates/",
+    "/packages/core-rs/",
+    "/third_party/gpui/",
+    "/scripts/ci/kani*",
+    "/scripts/lib/cargo-path.sh",
+    "/.github/workflows/kani.yml",
+  ]);
+  const inPlanSparse = (path) =>
+    planSparse.some((entry) => {
+      const clean = entry.replace(/^\//, "");
+      if (clean.endsWith("/")) return path.startsWith(clean);
+      if (clean.endsWith("*")) return path.startsWith(clean.slice(0, -1));
+      return path === clean;
+    });
+  for (const suite of readRegistry().suites) {
+    const { harnesses, inputs } = suiteHarnesses(suite);
+    for (const path of [...inputs, ...harnesses.map((found) => found.file)]) {
+      assert.ok(inPlanSparse(path), `plan sparse-checkout must include ${path} for suite ${suite.name}`);
+    }
+  }
   const folders = workflow.on.pull_request.paths.filter((path) => path.endsWith("/**")).map((path) => path.slice(0, -2));
   const outside = declaredHarnesses(REPO, trackedFiles()).filter(({ file }) => !folders.some((folder) => file.startsWith(folder)));
   assert.deepEqual(outside, []);
