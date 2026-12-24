@@ -75,6 +75,7 @@ mod macos {
     static UNREACHED_WAITS: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
     static HALF_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    static MOVED_TO: Mutex<Option<String>> = Mutex::new(None);
 
     struct Server {
         port: u16,
@@ -120,6 +121,15 @@ mod macos {
         }
         if let Ok(mut seen) = server.requests.lock() {
             seen.insert(path.clone());
+        }
+        if path == "/stop-moved" {
+            let moved_to = MOVED_TO.lock().expect("moved page").clone();
+            if let Some(to) = moved_to {
+                let _ = stream.write_all(
+                    format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
+                );
+                return;
+            }
         }
         if path == "/held" {
             let deadline = Instant::now() + Duration::from_secs(30);
@@ -2279,6 +2289,103 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn a_page_arriving_by_back_is_left_whole_and_can_be_left_at_once(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let here = |name: &str| format!("{base}/stop-{name}");
+        let there = |name: &str| format!("http://localhost:{}/stop-{name}", server.port);
+        let hash = "const l = document.createElement('a'); l.href = '#s'; document.body.append(l); l.click(); true";
+        let whole = "post(\"result\", JSON.stringify(!!document.getElementById('last')))";
+        for (name, what, visits, moved_to) in [
+            (
+                "arrive-moved",
+                "Back to a page that now redirects within its site to an earlier one",
+                [here("unreached-half"), here("moved"), here("b")],
+                Some(here("unreached-half")),
+            ),
+            (
+                "arrive-moved-away",
+                "Back to a page that now redirects to an earlier one on another site",
+                [there("unreached-half"), here("moved"), here("b")],
+                Some(there("unreached-half")),
+            ),
+            (
+                "arrive-leave",
+                "Back pressed as a page arrives after a # link",
+                [here("a"), there("unreached-half"), here("b")],
+                None,
+            ),
+        ] {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let tab = TabId::new(name);
+            UNREACHED_WAITS.store(false, SeqCst);
+            HALF_WAITS.store(false, SeqCst);
+            *MOVED_TO.lock().expect("moved page") = None;
+            let mut ready = page::open(spec(&tab, String::new(), &seen)).is_some();
+            if let Some(web) = page::web_of(&tab) {
+                unsafe {
+                    let preferences = web.configuration().preferences();
+                    let _: () = msg_send![&*preferences, _setUsesPageCache: false];
+                }
+            }
+            for url in &visits {
+                ready &= settles_after(&tab, || page::load(&tab, url));
+            }
+            let redirects = moved_to.is_some();
+            *MOVED_TO.lock().expect("moved page") = moved_to;
+            HALF_WAITS.store(true, SeqCst);
+            UNREACHED_WAITS.store(!redirects, SeqCst);
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove("/stop-unreached-half");
+            }
+            let before = page::document_count(&tab);
+            page::go_back(&tab);
+            ready &= wait(10, || requested(server, "/stop-unreached-half"));
+            if !redirects {
+                pump(Duration::from_millis(50));
+                services::run(&tab, None, hash, None);
+                let moved = "post(\"result\", JSON.stringify(location.hash === '#s'))";
+                ready &= wait(5, || evaluated_on(&tab, moved).as_deref() == Some("true"));
+                UNREACHED_WAITS.store(false, SeqCst);
+            }
+            ready &= wait(10, || page::document_count(&tab) > before);
+            let at_arrival = trail(&tab);
+            if redirects {
+                pump(Duration::from_millis(2000));
+                HALF_WAITS.store(false, SeqCst);
+                let ended = wait(10, || !services::page_loading(&tab));
+                let all = evaluated_on(&tab, whole).as_deref() == Some("true");
+                let at = services::page_url(&tab).unwrap_or_default();
+                run.check(
+                    &format!("{what} arrives whole"),
+                    ready && ended && all && at.ends_with("/stop-unreached-half"),
+                );
+                eprintln!(
+                    "ARRIVE {name}: ready {ready} ended {ended} whole {all} at {at:?} list at arrival {at_arrival:?} then {:?}",
+                    trail(&tab)
+                );
+            } else {
+                let went = settles_after(&tab, || page::go_back(&tab));
+                let at = services::page_url(&tab).unwrap_or_default();
+                let right = wait(3, || trail(&tab) == "[a] unreached-half b#s");
+                run.check(
+                    &format!("{what} opens the page behind it"),
+                    ready && went && at.ends_with("/stop-a") && right,
+                );
+                eprintln!(
+                    "ARRIVE {name}: ready {ready} went {went} at {at:?} list at arrival {at_arrival:?} then {:?}",
+                    trail(&tab)
+                );
+            }
+            HALF_WAITS.store(false, SeqCst);
+            *MOVED_TO.lock().expect("moved page") = None;
+            page::close(&tab);
+        }
+    }
+
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-theme-removals");
@@ -4129,6 +4236,7 @@ true"#,
         a_stopped_history_move_leaves_the_list_on_the_shown_page(&mut run, &base, &server);
         a_page_reached_by_a_history_move_is_the_one_the_list_is_on(&mut run, &base, &server);
         a_page_still_loading_when_history_is_repaired_keeps_loading(&mut run, &base, &server);
+        a_page_arriving_by_back_is_left_whole_and_can_be_left_at_once(&mut run, &base, &server);
         theme_removals_resample_the_page(&mut run, &base);
         an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
