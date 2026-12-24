@@ -199,13 +199,15 @@ You can take your tabs, saved passwords, saved cards and website sign-ins with y
 
 6. Open the `.deb` with `/usr/bin/ardia` in a terminal, because the app menu may show both packages as Ardia. Check that everything is there. Only then remove the Flatpak with `flatpak uninstall dev.ardia.Ardia`. That keeps the Flatpak's data in `~/.var/app/dev.ardia.Ardia`, so you still have a copy.
 
+Your extensions come along with their permissions. An extension that you allowed to open local files can reach more files in the `.deb` than in the Flatpak, so turn that off first if you don't want it.
+
 [Config files](/config) that you put in yourself, such as `config.json`, themes and plugins, aren't copied. The Flatpak keeps them in `~/.var/app/dev.ardia.Ardia/config/ardia`.
 
 To go back to what you had before, close every Ardia window, check it as in step 2 and swap the folders. Put in the date and time from the folder's name:
 
 ```bash
-mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-from-flatpak-$(date +%Y%m%d-%H%M%S)"
-mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-before-<date>" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui"
+mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-from-flatpak-$(date +%Y%m%d-%H%M%S)" &&
+mv -T "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-before-<date>" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui"
 ```
 
 We tested this on Ubuntu 24.04 with GNOME.
