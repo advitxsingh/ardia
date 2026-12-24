@@ -1,24 +1,13 @@
-use super::pin_homes::same_address;
-use super::pin_mirror::dropped_copies::{holds_address, was_opened};
 use super::pin_mirror::{is_regular, key_field};
 use super::*;
 use crate::pin_share::holder_of_page;
 use crate::tab_share::shares_tabs;
+use unloaded::{opened_but_unloaded, owns_page, unloaded_at_own_address};
+
+mod unloaded;
 
 pub const SHARED_GROUPS_UNGROUPED: &str = "shared_groups_ungrouped";
 pub const SHARED_GROUPS_UNPINNED: &str = "shared_groups_unpinned";
-
-fn owns_page(t: &Tab) -> bool {
-    t.page.has_page() || t.page.wake.is_some()
-}
-
-fn opened_but_unloaded(t: &Tab) -> bool {
-    let opened_where_created = t.pin_key.is_none() && !t.unseen;
-    !owns_page(t)
-        && holder_of_page(Some(t)).is_none()
-        && holds_address(t)
-        && (was_opened(t) || opened_where_created)
-}
 
 fn rank(home: &WindowId, t: &Tab) -> u8 {
     let page = if t.page.has_page() { 8 } else { 0 };
@@ -66,22 +55,6 @@ fn shared_row(s: &BrowserState, t: &Tab, paired: &HashSet<TabId>, pinned: &Pinne
 
 fn family_of(t: &Tab) -> (ProfileId, String) {
     (t.profile_id.clone(), t.pin_key().to_owned())
-}
-
-fn unloaded_at_own_address<'t>(
-    kept: impl Iterator<Item = &'t Arc<Tab>>,
-    copies: &'t [Arc<Tab>],
-) -> Vec<TabId> {
-    let mut kept: Vec<&Arc<Tab>> = kept.collect();
-    let mut apart = Vec::new();
-    for t in copies.iter().filter(|t| opened_but_unloaded(t)) {
-        let is_open = |k: &&Arc<Tab>| family_of(k) == family_of(t) && same_address(&k.url, &t.url);
-        if !kept.iter().any(is_open) {
-            kept.push(t);
-            apart.push(t.id.clone());
-        }
-    }
-    apart
 }
 
 fn unique(ids: impl IntoIterator<Item = TabId>) -> Vec<TabId> {
