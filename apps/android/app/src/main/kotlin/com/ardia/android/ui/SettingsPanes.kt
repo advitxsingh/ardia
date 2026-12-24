@@ -83,6 +83,7 @@ private object PictureInPictureWords {
     const val miniPlayer = "Mini player"
     const val everySpace = "Show in every space"
     const val automatic = "Automatic Picture in Picture"
+    const val automaticDetail = "Full-screen videos float when you leave Ardia"
     const val skipLength = "Skip length"
 }
 
@@ -275,6 +276,7 @@ internal fun PictureInPicturePane(browser: Browser) {
             SettingsToggleRow(
                 PictureInPictureWords.automatic,
                 automatic,
+                detail = PictureInPictureWords.automaticDetail,
                 leading = { SettingsIconBadge(ArdiaSymbols.pipEnter, SettingsBadgeTints.pink) },
             ) { browser.store.setFlag(SettingKey.AUTO_PICTURE_IN_PICTURE, it) }
         }
