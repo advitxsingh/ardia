@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import * as check from "./reauth-check.mjs";
 import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, droppedError, fieldChanges, gapLine, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
+import { fakeApp, makeTempDir } from "./smoke-gpui-fixtures.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke-gpui.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
@@ -255,6 +256,22 @@ test("runCheck refuses a login password it can't type before it launches anythin
   assert.match(readFileSync(join(out, "reauth-check.md"), "utf8"), /FAIL {2}ARDIA_LOGIN_PASSWORD must be/);
   assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
   assert.equal(existsSync(join(out, "01-sync-row.png")), false);
+});
+
+test("runCheck opens Settings only after the first frame, however late that is (#15545)", { skip: process.platform !== "linux" }, async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  const chrome = join(runtime, "chrome");
+  const xvfbRun = join(dir, "xvfb-run");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(chrome, fakeApp(0, { timeoutFrame: 1, framesUntilDrawn: 1 }).replace("result: { opened: true }", 'error: { code: "failed", message: "far enough" }'));
+  writeFileSync(xvfbRun, `#!/bin/sh\nexec env DISPLAY=:reauth "$${XVFB_ARGS.length + 2}"\n`);
+  for (const path of [chrome, xvfbRun]) chmodSync(path, 0o755);
+  const out = join(dir, "out");
+  await assert.rejects(runCheck({ app: join(dir, "app"), out }, { PATH: `${dir}:${process.env.PATH}` }), /open_url failed: failed - far enough/);
+  assert.deepEqual(readFileSync(`${chrome}.trace`, "utf8").trim().split("\n"), ["hello", "status", "debug.windows", "debug.windows", "debug.windows", "open_url"]);
+  assert.match(readFileSync(join(out, "reauth-check.md"), "utf8"), /PASS {2}launch 1: .*\nPASS {2}first frame -> drawn/);
 });
 
 test("runReauthLaunches overlaps launch 2 once launch 1 binds its display, keeps output ordered, and skips launch 2 when launch 1 fails early or login is unset", async () => {

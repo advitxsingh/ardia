@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { BUILT_BROWSER, CONTROL_PROTOCOL, PACKAGED_BROWSER, RUN_MARKER, SOCKET_NAME, XVFB_ARGS, XVFB_SCREEN, captureX11Frame, checkLayout, clickX11, encodePng, isTransientStartupTimeout, keysX11, markedEnvirons, recorderCommand, recordingSlot, resolveAppLayout, seedSession, startRecorder, statusReady, tryConnectUnix, unpackPackage, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
+import { waitForFirstFrame } from "./smoke-start.mjs";
 
 const USAGE = `usage: node scripts/linux/reauth-check.mjs (--app DIR | --package FILE) --out DIR [--no-sandbox] [--record] [--allow-lost-answer]
 
@@ -270,6 +271,7 @@ export async function runCheck(options, env = process.env) {
         const marker = randomUUID();
         const plan = launchPlan({ launcher: layout.launcher, args, scratch: dir, dataDir, marker, base: env });
         for (const path of [plan.env.HOME, plan.env.XDG_RUNTIME_DIR]) mkdirSync(path, { mode: 0o700 });
+        const launchedAt = Date.now();
         const proc = spawn(plan.command, plan.args, { cwd: layout.runtime, env: plan.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
         family = watchProcessFamily(proc.pid, { marker });
         let exited = null;
@@ -313,6 +315,7 @@ export async function runCheck(options, env = process.env) {
           return codeDrawn(capture(label), origin);
         };
 
+        launchResults.push(...(await waitForFirstFrame({ request: call, launchedAt, alive })).lines);
         await call("open_url", { url: "ardia://settings/general" });
         if (!(await until(Date.now() + WAIT_MS, () => settingsOrigin(xwininfo(display, ["-root", "-tree"])), alive))) throw new Error("Settings didn't open");
         await sleep(1000);

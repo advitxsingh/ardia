@@ -1595,7 +1595,8 @@ jobs:
           failed=0
           [ "$smoke_rc" = 0 ] || failed=1
           if [ -n "$reauth_rc" ] && [ "$reauth_rc" != 0 ]; then
-            echo "::error::Ardia didn't ask for the login password before showing the sync recovery phrase without polkit (reauth-check.md above)"
+            reauth_fail="$(awk 'sub(/^FAIL +/, "") { printf "%s%s", sep, $0; sep = "; " }' "$RUNNER_TEMP"/reauth/*/reauth-check.md 2>/dev/null)" || true
+            echo "::error::The Linux reauth check failed: ${reauth_fail:-no FAIL line in reauth-check.md, see the reauth log and any chpasswd error above}"
             failed=1
           fi
           if [ -n "$drm_rc" ] && [ "$drm_rc" != 0 ]; then
