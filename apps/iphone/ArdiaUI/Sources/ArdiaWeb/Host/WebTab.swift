@@ -49,11 +49,13 @@ public final class WebTab: NSObject {
   var summaryTask: Task<Void, Never>?
   var edgeSwipe: PastHistorySwipe?
   private var navigationCounter: UInt64 = 0
+  private var savedNavigation: UInt64?
+  private var isPageSaved: Bool { savedNavigation == navigationCounter && pageURL == lastCommittedURL }
   private var pendingTransition: CoreTransition?
   private var isProvisional = false
   private var approvedTraversal: URL?
   private(set) var lastCommittedURL: URL?
-  var pageURL: URL? { stoppedLoad.isDropped ? webView?.backForwardList.currentItem?.url : webView?.url }
+  public var pageURL: URL? { stoppedLoad.isDropped ? webView?.backForwardList.currentItem?.url : webView?.url }
   var lastNavigationCommit: Task<Void, Never>?
   private var restoring: Task<Void, Never>?
   private var blockerWait: Task<Void, Never>?
@@ -155,6 +157,7 @@ public final class WebTab: NSObject {
     session?.model?.personActed()
     state.failure = nil
     pendingTransition = .typed
+    stoppedLoad.loadAsked()
     restoring?.cancel()
     restoring = nil
     blockerWait?.cancel()
@@ -182,6 +185,7 @@ public final class WebTab: NSObject {
 
   public func reload() {
     recovery.personReloaded()
+    stoppedLoad.loadAsked()
     if let failing = state.failure?.failingURL {
       state.isRetrying = true
       load(failing)
@@ -244,12 +248,14 @@ public final class WebTab: NSObject {
   public func goBack() {
     session?.model?.personActed()
     state.failure = nil
+    stoppedLoad.loadAsked()
     webView?.goBack()
   }
 
   public func goForward() {
     session?.model?.personActed()
     state.failure = nil
+    stoppedLoad.loadAsked()
     webView?.goForward()
   }
 
@@ -347,7 +353,7 @@ public final class WebTab: NSObject {
     if let url = pageURL {
       pendingState = saveState(forUnload: true)
       pendingURL = url
-      if pendingState == nil, !isPrivate, !isPeek, let session { restoreState(from: session.sessions) }
+      if pendingState == nil, isPageSaved, let session { restoreState(from: session.sessions) }
     } else if pendingURL == nil {
       pendingURL = state.url
     }
@@ -391,8 +397,11 @@ public final class WebTab: NSObject {
   @discardableResult
   func saveState(forUnload: Bool = false) -> Data? {
     let persistent = !isPrivate && !isPeek
-    guard persistent || forUnload, !stoppedLoad.isDropped, let webView, webView.url != nil, let data = webView.interactionState as? Data else { return nil }
-    if persistent { session?.sessions.save(data, for: id) }
+    guard persistent || forUnload, !(stoppedLoad.isDropped && isPageSaved), let webView, webView.url != nil,
+      let data = webView.interactionState as? Data else { return nil }
+    if persistent, session?.sessions.save(data, for: id) == true {
+      savedNavigation = webView.url == lastCommittedURL ? navigationCounter : nil
+    }
     return data
   }
 

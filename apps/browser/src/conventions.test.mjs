@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1486,12 +1486,13 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
   test("an iPhone tab's features read the address of the page on screen, not of a load WebKit dropped (#15725)", () => {
-    const reads = (text) => /\bwebView[?!]?\.url\b/.test(text);
-    assert.ok(reads("LoginOrigin(url: webView?.url)") && !reads("LoginOrigin(url: self.pageURL)"));
-    const folder = "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Host/";
-    const files = readdirSync(REPO + folder).filter((name) => /^WebTab\+\w+\.swift$/.test(name));
-    assert.ok(files.length > 2);
-    assert.deepEqual(files.filter((name) => reads(readFileSync(REPO + folder + name, "utf8"))), [], "read WebTab.pageURL");
+    const reads = (text) => /\b(?:webView|view|web)[?!]?\.url\b/.test(text);
+    for (const text of ["LoginOrigin(url: webView?.url)", "let view = webView\nlet page = view.url", "web!.url?.host()"]) assert.ok(reads(text), text);
+    assert.ok(!reads("LoginOrigin(url: self.pageURL)"));
+    const files = git(["ls-files", "-z", "--", "apps/iphone/ArdiaUI/Sources/ArdiaWeb", "apps/iphone/ArdiaRuntime/Sources"]).toString().split("\0")
+      .filter((path) => /\/WebTab\+\w+\.swift$|\/ArdiaRuntime\/Sources\/.*\.swift$/.test(path));
+    assert.ok(files.length > 40);
+    assert.deepEqual(files.filter((path) => reads(readFileSync(REPO + path, "utf8"))), [], "read WebTab.pageURL");
   });
   test("the phone apps copy, share and drag a page's address only through the link cleaner (#13385, #15221)", () => {
     const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;

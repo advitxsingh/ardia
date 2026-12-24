@@ -20,6 +20,10 @@ nonisolated struct StoppedLoad: Hashable, Sendable {
     return owesStop
   }
 
+  mutating func loadAsked() {
+    isStopped = false
+  }
+
   mutating func stopPressed() {
     isStopped = stage != .idle
   }

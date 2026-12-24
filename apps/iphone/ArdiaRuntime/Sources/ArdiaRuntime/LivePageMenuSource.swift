@@ -75,7 +75,7 @@ public final class LivePageMenuSource: PageMenuSource {
 
   private func liveSiteTab(_ tab: CoreTab, url: String) -> WebTab? {
     guard let current = web.existingTab(tab.id), current.isPrivate == tab.isPrivate, current.state.failure == nil,
-      let host = current.webView?.url?.host(), host == URL(string: url)?.host() else { return nil }
+      let host = current.pageURL?.host(), host == URL(string: url)?.host() else { return nil }
     return current
   }
 

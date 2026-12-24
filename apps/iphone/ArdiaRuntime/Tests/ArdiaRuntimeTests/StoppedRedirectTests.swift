@@ -1,6 +1,9 @@
+import ArdiaShell
+import ArdiaTestSupport
 import Foundation
 import Testing
 import WebKit
+@testable import ArdiaRuntime
 @testable import ArdiaWeb
 
 @Suite("Stop ends a load that a redirect moved to another site", .serialized, .timeLimit(.minutes(2)))
@@ -15,6 +18,15 @@ struct StoppedRedirectTests {
     throw CancellationError()
   }
 
+  static func stopRedirect(from home: URL, to other: URL, in tab: WebTab, on server: LocalPageServer, after delay: Int = 100) async throws {
+    server.redirects["/redirect"] = other
+    tab.load(try server.address("/redirect"))
+    try await waitUntil("the redirect") { tab.webView?.url == other }
+    try await Task.sleep(for: .milliseconds(delay))
+    tab.stopLoading()
+    try await waitUntil("Stop to end the load", seconds: 5) { !tab.state.isLoading && tab.state.url == home }
+  }
+
   @Test("The old page and address stay, and the stopped address opens when asked again", arguments: [0, 5, 100, 300])
   func stopDuringARedirect(delay: Int) async throws {
     let server = try await LocalPageServer()
@@ -26,15 +38,10 @@ struct StoppedRedirectTests {
       server.stop()
     }
     let home = try server.address("/untitled"), other = try server.address("/late", host: "localhost")
-    server.redirects["/redirect"] = other
     tab.load(home)
     try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
 
-    tab.load(try server.address("/redirect"))
-    try await Self.waitUntil("the redirect") { tab.webView?.url == other }
-    try await Task.sleep(for: .milliseconds(delay))
-    tab.stopLoading()
-    try await Self.waitUntil("Stop to end the load", seconds: 5) { !tab.state.isLoading && tab.state.url == home }
+    try await Self.stopRedirect(from: home, to: other, in: tab, on: server, after: delay)
     try await Task.sleep(for: .milliseconds(500))
     #expect(!tab.state.isLoading)
     #expect(tab.state.url == home)
@@ -46,5 +53,67 @@ struct StoppedRedirectTests {
     try await Self.waitUntil("the stopped address to open") { tab.lastCommittedURL == other && !tab.state.isLoading }
     #expect(tab.state.loadGeneration == loads + 1)
     #expect(tab.state.url == other)
+  }
+
+  @Test("Unloading the tab then keeps the page on screen and its Back history", arguments: [(false, false), (true, false), (true, true)])
+  func unloadAfterStop(movesInPlace: Bool, isPrivate: Bool) async throws {
+    let server = try await LocalPageServer()
+    let scratch = try Scratch()
+    let session = ClearOnLeavingTests.session(in: scratch.root)
+    let tab = WebTab(id: "unloaded", isPrivate: isPrivate, url: nil, title: "", session: session)
+    tab.makeLive()
+    defer {
+      withExtendedLifetime(session) { tab.discard() }
+      server.stop()
+      scratch.remove()
+    }
+    let home = try server.address("/untitled"), moved = try server.address("/moved")
+    tab.load(home)
+    try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
+    tab.saveState()
+    if movesInPlace {
+      _ = try await tab.webView?.evaluateJavaScript("history.pushState({}, '', '/moved'); 1")
+      try await Self.waitUntil("the moved address") { tab.lastCommittedURL == moved }
+    }
+    try await Self.stopRedirect(from: movesInPlace ? moved : home, to: try server.address("/late", host: "localhost"), in: tab, on: server)
+
+    tab.unload()
+    tab.makeLive()
+    try await Self.waitUntil("the tab to come back", seconds: 5) {
+      guard let list = tab.webView?.backForwardList, let current = list.currentItem else { return false }
+      return (list.backList + [current]).map(\.url) == (movesInPlace ? [home, moved] : [home])
+    }
+    if !movesInPlace { #expect(tab.state.url == home) }
+  }
+
+  @Test("The page menu's zoom and Desktop Site still reach the page on screen")
+  func pageMenuAfterStop() async throws {
+    let server = try await LocalPageServer()
+    defer { server.stop() }
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let defaults = ScratchDefaults()
+    let model = AppModel(core: runtime), sites = SiteStore(defaults: defaults), web = ClearOnLeavingTests.session(in: nil)
+    web.sites = sites
+    web.attach(model)
+    defer { web.closeAllPages() }
+    let source = LivePageMenuSource(
+      model: model, runtime: runtime, sync: SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone"),
+      currentSpace: { nil }, web: web, sites: sites,
+      nightShade: NightShadeController(sites: sites, globalMode: { .disabled }, webViews: { [] }, defaults: defaults),
+      translation: TranslationPreferences(runtime: nil, defaults: defaults))
+    let home = try server.address("/untitled")
+    try runtime.apply(.open(url: home.absoluteString, isPrivate: false, fromAnotherApp: false), nowMs: 1)
+    model.refreshTabs()
+    let tab = web.show(try #require(model.selectedTab))
+    try await Self.waitUntil("the first page") { tab.lastCommittedURL == home && !tab.state.isLoading }
+    try await Self.stopRedirect(from: home, to: try server.address("/late", host: "localhost"), in: tab, on: server)
+
+    source.perform(.setZoom(percent: 125))
+    #expect(tab.state.zoom.percent > 100)
+    source.perform(.setDesktopSite(true))
+    #expect(tab.state.isDesktopSite)
+    await runtime.close()
   }
 }
