@@ -2559,15 +2559,22 @@ class RunnerTest(unittest.TestCase):
                 "fn lock_all() -> &'static str { for lock in LOCKS { lock(); } \"locked\" }\n"
                 "const SOURCE: &str = r#\"#[cfg(windows)] fn quoted() {}\"#;\n"
                 "fn plain() -> &'static str { SOURCE }\n"
+                "fn attribute_inside() { #[cfg(target_os = \"windows\")] print!(\"windows\"); }\n"
+                "fn macro_inside() -> bool { cfg!(windows) }\n"
+                "fn quoted_inside() -> &'static str { /* cfg!(windows) */ \"#[cfg(windows)] cfg!(windows)\" }\n"
                 "#[test] fn direct() { assert_eq!(HELD, 32); }\n"
                 "#[test] fn through_helpers() { lock_all(); }\n"
                 "#[test] fn renamed_import() { link_file(); }\n"
+                "#[test] fn through_attribute() { attribute_inside(); }\n"
+                "#[test] fn through_macro() { assert!(macro_inside()); }\n"
+                "#[test] fn through_quoted() { quoted_inside(); }\n"
                 "#[test] fn portable() { let whole_file = plain(); assert!(!whole_file.is_empty()); }\n"
                 "#[test] fn reads_source() { assert!(SOURCE.contains(\"HELD\")); }\n"
             )
             selectors = gpui.discover_selectors("demo", root=Path(directory), platform="windows")
         self.assertEqual(selectors["demo"], (set(), {
             ("checks", "direct"), ("checks", "through_helpers"), ("checks", "renamed_import"),
+            ("checks", "through_attribute"), ("checks", "through_macro"),
         }))
         state = gpui.discover_selectors("ardia-state", platform="windows")
         for test in (

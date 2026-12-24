@@ -1980,12 +1980,12 @@ def selects_platform(platforms, platform):
     return platform in platforms and (platform != "macos" or "linux" not in platforms)
 
 
-def text_has_platform_cfg(text, platform):
+def text_has_platform_cfg(text, platform, code=None):
     planner = planner_cfg_helpers()
-    for match in re.finditer(r'#!?\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(', text):
+    for match in re.finditer(r'#!?\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(', code or text):
         raw = match.group(0)
         if match.group(1) is not None:
-            cond = match.group(1)
+            cond = text[slice(*match.span(1))]
         else:
             close = planner.balanced_parens(text, match.end() - 1)
             inner = text[match.end():close]
@@ -2095,8 +2095,11 @@ def tests_reaching_platform_items(text, platform, in_test_code):
         if text_has_platform_cfg(attrs, platform):
             reached.add(key)
         elif kind != "mod":
-            used = rust_references(code[match.end():rust_item_end(code, match.end(), kind)])
-            items.append((match.start(), key, TEST_ATTR.search(attrs), used))
+            body = slice(match.end(), rust_item_end(code, match.end(), kind))
+            test = TEST_ATTR.search(attrs)
+            if not test and text_has_platform_cfg(text[body], platform, code[body]):
+                reached.add(key)
+            items.append((match.start(), key, test, rust_references(code[body])))
     for match in re.finditer(r"\buse\s([^;]*);", code):
         attrs = planner_cfg_helpers().attributes_before(text, match.start())
         if text_has_platform_cfg(attrs, platform) and in_test_code(match.start()):
