@@ -1,0 +1,11 @@
+id: any-queued-job-wait-in-test
+valid:
+  - '#[test] fn asks() { while !app.links_wait_on_hooks() && Instant::now() < deadline { settle(&app); } }'
+  - '#[test] fn drains() { while app.queued_jobs() > 0 { app.pump(); } }'
+  - '#[test] fn queues() { while app.queued_jobs() <= before { std::thread::yield_now(); } }'
+  - '#[test] fn pumps() { while !done() { assert!(app.queued_jobs() == 0); } }'
+  - 'fn waits() { while app.queued_jobs() == 0 { std::thread::yield_now(); } }'
+invalid:
+  - '#[test] fn asks() { while app.queued_jobs() == 0 { std::thread::yield_now(); } }'
+  - '#[test] fn asks() { while lab.app.queued_jobs() == 0 && Instant::now() < deadline { std::thread::yield_now(); } }'
+  - '#[cfg(test)] mod tests { fn asks() { while Instant::now() < deadline && 0 == app.queued_jobs() { std::thread::yield_now(); } } }'

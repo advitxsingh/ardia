@@ -201,22 +201,27 @@ fn carried_consent_an_engine_event_counts_under_the_consent_it_was_published_und
 #[test]
 #[cfg(unix)]
 fn carried_consent_a_cli_call_counts_under_the_consent_it_arrived_under() {
+    use crate::ipc::wire::{Peer, answer_wire_line_with};
+
     let lab = sharing_off_lab();
     let weak = lab.app.weak();
     let line = serde_json::json!({ "id": 1, "method": "tabs.list" }).to_string();
-    let call = lab.thread(move || crate::ipc::socket::answer_line(line.as_bytes(), &weak));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while lab.app.queued_jobs() == 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(
-        lab.app.queued_jobs() > 0,
-        "the call is waiting on the main thread"
-    );
+    let (waiting, queued) = std::sync::mpsc::channel();
+    let call = lab.thread(move || {
+        let still_waiting = || {
+            let _ = waiting.send(());
+            Peer::Here
+        };
+        answer_wire_line_with(0, 0, line.as_bytes(), &weak, Some(&still_waiting))
+    });
+    queued
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the call is waiting on the main thread");
     lab.sharing(true);
     let _ = counted_now("cli_socket_calls_tabs");
     lab.settle_until("the call answered", |_| call.is_finished());
     let answer = call.join().expect("the call finished");
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("json");
     assert_eq!(answer["id"], 1);
     assert_eq!(
         counted_now("cli_socket_calls_tabs"),

@@ -1,0 +1,24 @@
+id: any-queued-job-wait-in-test
+language: Rust
+severity: error
+message: "Wait for the result this test needs, not for any job at all to be queued."
+note: "queued_jobs() counts every job. Background threads started at launch, such as the automation rules read and the first power reading, post jobs of their own, so on a busy machine one of them ends the wait before the test's own work is queued (#16030). Pump until the state the test checks is there, or have the test's own thread say when it is waiting."
+files:
+  - crates/**/*.rs
+utils:
+  no-jobs-queued:
+    kind: binary_expression
+    any:
+      - pattern: $APP.queued_jobs() == 0
+      - pattern: 0 == $APP.queued_jobs()
+rule:
+  all:
+    - kind: while_expression
+    - has:
+        field: condition
+        any:
+          - matches: no-jobs-queued
+          - has:
+              stopBy: end
+              matches: no-jobs-queued
+    - matches: in-test-code
