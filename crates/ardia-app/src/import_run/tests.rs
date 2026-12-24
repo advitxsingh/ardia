@@ -779,6 +779,40 @@ fn dia_favorites_are_counted_apart_from_tabs() {
 }
 
 #[test]
+fn pinned_tabs_one_dia_profile_refused_are_reported_once() {
+    let studio = dia_group("Studio", &["https://studio.example/"]);
+    for (kinds, groups, done, listed) in [
+        (vec!["pinnedTabs"], Vec::new(), 1, vec!["1 pinned tab"]),
+        (vec!["tabs", "pinnedTabs"], vec![studio], 2, vec!["2 tabs"]),
+    ] {
+        let mut saved = dia_profile_read("Personal", "Default", groups);
+        let (spaces, _) = saved.dia_spaces.as_mut().unwrap();
+        spaces[0].pinned = vec![PinNode {
+            title: "One".into(),
+            url: Some("https://one.example/".into()),
+            ..PinNode::default()
+        }];
+        let refused = ReadProfile {
+            name: "Work".into(),
+            tabs: Some(Ok(Vec::new())),
+            refused: kinds.clone(),
+            ..ReadProfile::default()
+        };
+        let app = coordinator(|_| {});
+        let plan = ImportPlan {
+            kinds: kinds.into_iter().map(str::to_owned).collect(),
+            ..dia_tabs_into(None)
+        };
+        apply(&app, plan, vec![saved, refused]);
+        let progress = app.import_progress().unwrap();
+        let pinned = progress.stage("pinnedTabs").unwrap();
+        assert_eq!(pinned.state, StageState::Failed("Work: refused".into()));
+        assert_eq!(pinned.done, done);
+        assert_eq!(ardia_ui::import::summary(&progress), listed);
+    }
+}
+
+#[test]
 fn switching_profiles_while_asked_keeps_the_profile_the_import_fills_first() {
     let _serial = crate::telemetry::test_client::serial();
     let app = coordinator(|_| {});

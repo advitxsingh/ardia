@@ -92,7 +92,11 @@ impl AppCoordinator {
             if let Some(tabs) = tallies.get("tabs").map(|t| (t.done, t.problems.clone())) {
                 let tally = tallies.entry(kind).or_default();
                 tally.done = tabs.0;
-                tally.problems = tabs.1;
+                for problem in tabs.1 {
+                    if !tally.problems.contains(&problem) {
+                        tally.problems.push(problem);
+                    }
+                }
             }
         }
         if cancel.load(Ordering::Acquire) {
