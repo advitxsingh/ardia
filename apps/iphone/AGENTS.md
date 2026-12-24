@@ -203,6 +203,11 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
+- `WKWebView.stopLoading()` before `didStartProvisionalNavigation` is lost, and the load then never ends. `WebTab` shows
+  the load as stopped at once, holds that Stop in `LoadStart` and sends it when the load starts, unless a newer load has
+  replaced it. `isLoading` turning false doesn't end the wait: it also does when WebKit drops an older request. Pass every
+  load `WebTab` starts through `requested(_:)`. Back and Forward send a held Stop first: WebKit doesn't move the history
+  list while another load waits to start. The site can still get the request (#15686).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
