@@ -27,6 +27,16 @@ rule:
           regex: ^!$
           stopBy:
             regex: ^(&&|\|\||[,;]|=>)$
+    - not:
+        inside:
+          stopBy: end
+          kind: token_tree
+          regex: ^\(
+          follows:
+            regex: ^!$
+            not:
+              follows:
+                kind: identifier
     - inside:
         stopBy: end
         kind: token_tree
