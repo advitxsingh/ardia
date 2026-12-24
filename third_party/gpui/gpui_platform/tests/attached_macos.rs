@@ -550,9 +550,15 @@ mod macos {
         assert_eq!(finished.get(), 1, "foreground window teardown stalled");
     }
 
+    #[must_use]
     #[track_caller]
     fn drawn(window: &dyn PlatformWindow, scene: &Scene) -> bool {
-        gpui_macos::wait_for_drawable(window).expect("a drawable to draw into");
+        if let Err(error) = gpui_macos::wait_for_drawable(window) {
+            panic!(
+                "no drawable to draw into: {error:#}: {}",
+                window.debug_state()
+            );
+        }
         window.draw(scene)
     }
 
@@ -837,9 +843,8 @@ mod macos {
             scaled(x * scale, y * scale, width * scale, height * scale)
         };
         let present = |scene: &Scene| {
-            if window.draw(scene) {
-                finish_single_present(&*window);
-            }
+            draw_frame(&*window, scene);
+            finish_single_present(&*window);
         };
         let draw = |with_sidebar: bool| {
             let mut scene = Scene::default();
