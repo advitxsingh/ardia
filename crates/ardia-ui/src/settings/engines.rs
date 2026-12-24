@@ -125,7 +125,7 @@ pub fn engine_options(recommended: bool) -> Vec<(PageEngine, String)> {
         .map(|engine| {
             let name = engine_name(*engine);
             let title = if recommended && *engine == RECOMMENDED_ENGINE {
-                format!("{name} (recommended)")
+                crate::i18n::tf("{name} (recommended)", &[("name", name)])
             } else {
                 name.to_owned()
             };

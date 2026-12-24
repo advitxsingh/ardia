@@ -182,3 +182,30 @@ fn the_automation_pane_reads_in_simplified_chinese() {
         lines.join("\n")
     );
 }
+
+#[test]
+fn the_sync_card_title_reads_in_simplified_chinese() {
+    let lines = shaped_in_simplified_chinese(Pane::General, |_| {});
+    assert_reads(&lines, &["选择同步文件夹"], &["Choose a sync folder"]);
+}
+
+#[test]
+fn the_automation_rules_row_reads_in_simplified_chinese() {
+    let lines = shaped_in_simplified_chinese(Pane::Advanced, |_| {});
+    assert_reads(
+        &lines,
+        &["自动化规则"],
+        &["Automation rules", "Rules from hooks.json"],
+    );
+}
+
+#[test]
+fn the_recommended_engine_reads_in_simplified_chinese() {
+    let titles = crate::i18n::with_locale(crate::i18n::Locale::SimplifiedChinese, || {
+        crate::settings::engines::engine_options(true)
+    });
+    assert!(
+        titles.iter().any(|(_, title)| title.ends_with("（推荐）")),
+        "{titles:?}"
+    );
+}

@@ -2527,5 +2527,17 @@
  "Windows couldn't check this update, so it blocked it (error {code}). Your current version still works. Check your connection and update again later.": "Windows 无法检查此更新，因此将其阻止（错误 {code}）。当前版本仍可使用。请检查网络连接，稍后再更新。",
  "Windows blocked this update because of its reputation (error {code}). Your current version still works. The details are in Windows Security > Protection history.": "Windows 因信誉问题阻止了此更新（错误 {code}）。当前版本仍可使用。详情请见“Windows 安全中心 > 保护历史记录”。",
  "Ardia couldn't unpack this update, so nothing was changed. Your current version still works. Free some disk space, then update again.": "Ardia 无法解压此更新，因此未做任何更改。当前版本仍可使用。请释放一些磁盘空间，然后重新更新。",
- "A policy on this PC blocked this update (error {code}). Your current version still works. On a work or school PC, ask your administrator.": "此电脑上的策略阻止了此更新（错误 {code}）。当前版本仍可使用。如果是工作或学校电脑，请联系管理员。"
+ "A policy on this PC blocked this update (error {code}). Your current version still works. On a work or school PC, ask your administrator.": "此电脑上的策略阻止了此更新（错误 {code}）。当前版本仍可使用。如果是工作或学校电脑，请联系管理员。",
+  "This shortcut conflicts with another shortcut: {names}": "此快捷键与另一个快捷键冲突：{names}",
+  "This shortcut conflicts with other shortcuts: {names}": "此快捷键与其他快捷键冲突：{names}",
+  "{name} (recommended)": "{name}（推荐）",
+  "Rules from hooks.json and config.json stay off until you approve them. Nothing is waiting for approval.": "在你批准之前，hooks.json 和 config.json 中的规则保持关闭。当前没有待批准的规则。",
+  "Clear Data…": "清除数据…",
+  "Tint": "着色",
+  "Lines": "线条",
+  "Glossy": "光泽",
+  "The tab takes on the container color.": "标签页采用容器的颜色。",
+  "A colored line marks the tab.": "用一条彩色线标记标签页。",
+  "A color sheen fades down the tab.": "标签页上有一层向下渐隐的彩色光泽。",
+  "Waiting for approval": "等待批准"
 }

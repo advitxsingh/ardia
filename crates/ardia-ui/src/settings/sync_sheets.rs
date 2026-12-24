@@ -1774,6 +1774,7 @@ pub fn row(
         "sync-row:{}",
         title.as_deref().or(detail.as_deref()).unwrap_or_default()
     ));
+    let title = title.map(|title| crate::i18n::tr(&title).to_owned());
     keyed_row(id, p, glyph, title, detail, buttons)
 }
 

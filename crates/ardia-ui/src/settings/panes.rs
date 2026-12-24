@@ -2321,6 +2321,9 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
                 entry.shown.as_str(),
                 entry.also.join("\n").as_str(),
                 entry.mouse.as_deref().unwrap_or_default(),
+                shortcut_names::shortcut_title(&entry.id, &entry.title).as_ref(),
+                crate::i18n::tr(&entry.menu),
+                shortcut_names::shown_submenu(&entry.submenu).as_str(),
             ]
             .join("\n")
             .to_lowercase(),
@@ -2387,15 +2390,19 @@ fn hide_tabs_entry(view: &SettingsWindowView) -> Option<&ShortcutEntry> {
 pub(crate) fn auto_hide_conflicts(view: &SettingsWindowView) -> Option<String> {
     let entry = hide_tabs_entry(view)?;
     (!entry.conflicts.is_empty()).then(|| {
-        format!(
-            "{} {}",
-            if entry.conflicts.len() == 1 {
-                "This shortcut conflicts with another shortcut:"
-            } else {
-                "This shortcut conflicts with other shortcuts:"
-            },
-            conflict_names(&entry.conflicts)
-        )
+        let names = conflict_names(&entry.conflicts);
+        let named = [("names", names.as_str())];
+        if entry.conflicts.len() == 1 {
+            crate::i18n::tf(
+                "This shortcut conflicts with another shortcut: {names}",
+                &named,
+            )
+        } else {
+            crate::i18n::tf(
+                "This shortcut conflicts with other shortcuts: {names}",
+                &named,
+            )
+        }
     })
 }
 

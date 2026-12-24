@@ -733,17 +733,18 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
 pub fn approvals(view: &SettingsWindowView) -> Vec<AnyElement> {
     let p = view.look.p;
     let rules = view.host.automation_rules();
-    let lead = "Rules from hooks.json and config.json stay off until you approve them.";
     let description = if rules.pending.is_empty() && rules.approved.is_empty() {
-        format!("{lead} Nothing is waiting for approval.")
+        crate::i18n::t(
+            "Rules from hooks.json and config.json stay off until you approve them. Nothing is waiting for approval.",
+        )
     } else {
-        lead.to_owned()
+        crate::i18n::t("Rules from hooks.json and config.json stay off until you approve them.")
     };
     let mut rows = vec![
         RowSpec::new("setting:advanced.automationRules")
             .anchor("advanced.automationRules")
-            .title("Automation rules")
-            .description(Some(description))
+            .title(crate::i18n::t("Automation rules"))
+            .description(Some(description.to_owned()))
             .render(view),
     ];
     let listed = rules
