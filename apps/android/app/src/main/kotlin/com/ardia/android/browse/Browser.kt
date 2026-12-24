@@ -783,16 +783,16 @@ class Browser(
         }
     }
 
-    suspend fun clearBrowsingData(fromMs: Long?, history: Boolean, cookies: Boolean, cache: Boolean): Boolean {
-        val historyGone = !history || runCatching {
+    suspend fun clearBrowsingData(fromMs: Long?, history: Boolean, cookies: Boolean, cache: Boolean, stillWanted: () -> Boolean = { true }): Boolean {
+        val historyGone = !history || stillWanted() && runCatching {
             if (fromMs == null) store.history.clear() else store.history.deleteRange(fromMs, System.currentTimeMillis())
         }.isSuccess
         val kinds = buildSet {
             if (cookies) add(WebsiteDataKind.CookiesAndSiteData)
             if (cache) add(WebsiteDataKind.Cache)
         }
-        val siteDataGone = kinds.isEmpty() || runCatching { engine.clearWebsiteData(kinds) }.isSuccess
-        val iconsGone = !cache || com.ardia.android.ui.FaviconCache.clear()
+        val siteDataGone = kinds.isEmpty() || stillWanted() && runCatching { engine.clearWebsiteData(kinds, stillWanted) }.getOrDefault(false)
+        val iconsGone = !cache || stillWanted() && com.ardia.android.ui.FaviconCache.clear()
         return historyGone && siteDataGone && iconsGone
     }
 
@@ -813,11 +813,10 @@ class Browser(
     suspend fun clearLeftFromLastSession() = exitClear.launched()
 
     suspend fun clearOnLeaving() {
-        if (store.flag(SettingKey.CLEAR_DATA_ON_EXIT)) NativeTelemetry.count(Counted.DataClearedOnLeaving)
-        exitClear.left()
+        if (exitClear.left() && engine.confirmsWebsiteDataDeletion) NativeTelemetry.count(Counted.DataClearedOnLeaving)
     }
 
-    private suspend fun forgetEverything(): Boolean {
+    private suspend fun forgetEverything(stillWanted: () -> Boolean): Boolean {
         endPeek(lingers = false)
         reading.closeResearch()
         reading.closeReader()
@@ -831,7 +830,7 @@ class Browser(
         settingsState.value = false
         archiveState.value = false
         val picturesGone = pictures.clear()
-        val dataGone = clearBrowsingData(null, history = true, cookies = true, cache = true)
+        val dataGone = clearBrowsingData(null, history = true, cookies = true, cache = true, stillWanted)
         return tabsGone && picturesGone && dataGone
     }
 

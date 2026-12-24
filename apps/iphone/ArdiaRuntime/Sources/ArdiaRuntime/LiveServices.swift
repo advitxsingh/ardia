@@ -375,6 +375,7 @@ public final class LiveServices {
     guard !Task.isCancelled, isCurrent() else { return false }
     services?.nightShade.forgetTones()
     let icons = await FaviconLoader.shared.forget()
+    guard !Task.isCancelled, isCurrent() else { return false }
     await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     guard !Task.isCancelled, isCurrent() else { return false }
     let widgets = await services?.forgetWidgetTabs() ?? true
