@@ -168,6 +168,21 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
+    if refuse_stopped_load(delegate, action) {
+        if let Some(url) = main_frame_url(action) {
+            sent_by_browser(delegate, &url);
+        }
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        if still_loading(web) {
+            stop_load(delegate, web);
+        } else if unsafe { action.navigationType() } != WKNavigationType::BackForward {
+            repair_list(delegate, web, shown_address(web));
+        }
+        if kept_address(web).is_none() {
+            send_kept_load(delegate);
+        }
+        return;
+    }
     let repair = repair_named_by(delegate, action);
     if repair == Some(current_item(web))
         && unsafe { action.navigationType() } == WKNavigationType::BackForward
@@ -426,8 +441,11 @@ pub(super) fn kept_address(web: &WKWebView) -> Option<Retained<NSURL>> {
 }
 
 pub fn still_loading(web: &WKWebView) -> bool {
-    page_delegate(web).is_some_and(|delegate| load_kept(&delegate))
-        || kept_address(web).is_none() && !load_dropped(web) && unsafe { web.isLoading() }
+    kept_address(web).is_none() && !load_dropped(web) && unsafe { web.isLoading() }
+}
+
+pub fn tab_loading(web: &WKWebView) -> bool {
+    page_delegate(web).is_some_and(|delegate| load_kept(&delegate)) || still_loading(web)
 }
 
 fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
@@ -508,7 +526,7 @@ pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
             title: web.title().map(|t| t.to_string()).unwrap_or_default(),
             can_go_back: can_step(web, -1),
             can_go_forward: can_step(web, 1),
-            loading: still_loading(web),
+            loading: tab_loading(web),
             theme_color: theme_hex(web),
         }
     }

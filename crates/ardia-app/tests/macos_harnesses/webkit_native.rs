@@ -79,6 +79,7 @@ mod macos {
         port: u16,
         requests: Mutex<HashSet<String>>,
         pending: Mutex<Option<TcpStream>>,
+        pending_requests: std::sync::atomic::AtomicUsize,
     }
 
     fn respond(mut stream: TcpStream, server: &Server) {
@@ -104,7 +105,16 @@ mod macos {
         let _ = reader.read_exact(&mut body);
         let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
         if path == "/pending" {
+            server
+                .pending_requests
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *server.pending.lock().expect("pending request") = Some(stream);
+            return;
+        }
+        if path == "/to-pending" {
+            let _ = stream.write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /pending\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
             return;
         }
         if let Ok(mut seen) = server.requests.lock() {
@@ -230,6 +240,7 @@ mod macos {
             port: listener.local_addr().ok()?.port(),
             requests: Mutex::default(),
             pending: Mutex::default(),
+            pending_requests: std::sync::atomic::AtomicUsize::new(0),
         });
         let serving = server.clone();
         std::thread::spawn(move || {
@@ -710,6 +721,88 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn event_count(seen: &Seen) -> usize {
+        seen.lock().map_or(0, |events| events.len())
+    }
+
+    fn events_between(seen: &Seen, from: usize, to: usize) -> String {
+        let listed: Vec<String> = seen
+            .lock()
+            .map(|events| {
+                events
+                    .iter()
+                    .take(to)
+                    .skip(from)
+                    .map(|(_, event)| format!("{event:?}").chars().take(240).collect())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if listed.is_empty() {
+            "none".to_owned()
+        } else {
+            listed.join("\n    ")
+        }
+    }
+
+    fn load_state(tab: &TabId) -> String {
+        let Some(view) = page::view(tab) else {
+            return "no page".to_owned();
+        };
+        unsafe {
+            let web: *mut AnyObject = view.0.cast();
+            let url: Option<Retained<AnyObject>> = msg_send![web, URL];
+            let url: Option<Retained<NSString>> =
+                url.and_then(|url| msg_send![&*url, absoluteString]);
+            let progress: f64 = msg_send![web, estimatedProgress];
+            let loading: bool = msg_send![web, isLoading];
+            format!(
+                "loading={loading} progress={progress:.2} url={}",
+                url.map_or_else(|| "none".to_owned(), |url| url.to_string())
+            )
+        }
+    }
+
+    struct BeforeStop {
+        load_event: usize,
+        stop_event: usize,
+        requests: usize,
+    }
+
+    fn pending_requests(server: &Server) -> usize {
+        server
+            .pending_requests
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn loading_ends_after_stop(
+        tab: &TabId,
+        seen: &Seen,
+        server: &Server,
+        before: &BeforeStop,
+    ) -> bool {
+        let ended = || !services::page_loading(tab);
+        let stopped = Instant::now();
+        if wait(5, ended) {
+            return true;
+        }
+        let waited = stopped.elapsed();
+        let state = load_state(tab);
+        let events = events_between(seen, before.stop_event, usize::MAX);
+        let outcome = if wait(30, ended) {
+            format!("loading ended late, after {:?}", stopped.elapsed())
+        } else {
+            format!("loading never ended in {:?}", stopped.elapsed())
+        };
+        eprintln!(
+            "still loading {waited:?} after Stop: {state}\n  {outcome}: {}\n  /pending requests: {} at Stop, {} since\n  events from the load to Stop:\n    {}\n  events in the first {waited:?} after Stop:\n    {events}",
+            load_state(tab),
+            before.requests,
+            pending_requests(server).saturating_sub(before.requests),
+            events_between(seen, before.load_event, before.stop_event),
+        );
+        false
+    }
+
     fn uploads_reach_the_page(
         run: &mut Run,
         tab: &TabId,
@@ -816,6 +909,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         let committed = page::committed_document(tab);
         let expected_origin = site_settings::origin_of(base);
+        let load_event = event_count(seen);
         page::load(tab, &format!("http://localhost:{}/pending", server.port));
         let pending = wait(10, || {
             server.pending.lock().is_ok_and(|request| request.is_some())
@@ -830,11 +924,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 })
                 && during_pending == committed,
         );
+        let before_stop = BeforeStop {
+            load_event,
+            stop_event: event_count(seen),
+            requests: pending_requests(server),
+        };
         page::stop(tab);
         drop(server.pending.lock().expect("pending request").take());
         run.check(
             "the pending navigation stops",
-            wait(5, || !services::page_loading(tab)),
+            loading_ends_after_stop(tab, seen, server, &before_stop),
         );
         unsafe {
             let view: *mut AnyObject = page::view(tab).map_or(std::ptr::null_mut(), |v| v.0.cast());
@@ -855,15 +954,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         std::thread::sleep(Duration::from_millis(1));
     }
 
-    fn a_stop_while_a_redirect_changes_process_ends_the_load(
-        run: &mut Run,
-        tab: &TabId,
-        base: &str,
-        seen: &Seen,
-        server: &Server,
-    ) {
-        let home = services::page_url(tab).unwrap_or_default();
-        let changing = (0..5).any(|round| {
+    fn a_redirect_is_changing_process(tab: &TabId, base: &str, server: &Server) -> bool {
+        (0..5).any(|round| {
             page::load(tab, &format!("{base}/to-other-site"));
             let changing =
                 crate::common::wait_until(Duration::from_secs(3), one_run_loop_turn, || {
@@ -878,7 +970,18 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 wait(5, || !services::page_loading(tab));
             }
             changing
-        });
+        })
+    }
+
+    fn a_stop_while_a_redirect_changes_process_ends_the_load(
+        run: &mut Run,
+        tab: &TabId,
+        base: &str,
+        seen: &Seen,
+        server: &Server,
+    ) {
+        let home = services::page_url(tab).unwrap_or_default();
+        let changing = a_redirect_is_changing_process(tab, base, server);
         run.check(
             "a redirect to another site leaves its old process before the new one reports a start",
             changing,
@@ -907,6 +1010,335 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             wait(10, || {
                 page::document_count(tab) > documents && !services::page_loading(tab)
             }),
+        );
+    }
+
+    fn an_early_stop_ends_only_the_load_it_was_pressed_for(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let tab = TabId::new("native-early-stop");
+        let opened = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some();
+        let window = host_in_window(&tab);
+        let settled_on = |path: &str| {
+            !services::page_loading(&tab)
+                && page::web_of(&tab).is_some_and(|web| page::current_url(&web).ends_with(path))
+        };
+        let ready = opened && window.is_some() && wait(20, || settled_on("/strict"));
+        let cross_site = format!("http://localhost:{}/pending", server.port);
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        for (load, url, presses) in [
+            ("a load from another site", cross_site.clone(), 1),
+            (
+                "a load from another site, pressed twice",
+                cross_site.clone(),
+                2,
+            ),
+            ("a load from the same site", format!("{base}/pending"), 1),
+            ("a redirected load", format!("{base}/to-pending"), 1),
+        ] {
+            page::load(&tab, &url);
+            for _ in 0..presses {
+                page::stop(&tab);
+            }
+            let ended = wait(5, || settled_on("/strict"));
+            if !ended {
+                eprintln!("after an early Stop: {}", load_state(&tab));
+            }
+            run.check(
+                &format!("Stop before the start ends {load}"),
+                ready && ended,
+            );
+            forget_request();
+        }
+        let commits_after_early_stop = |path: &str, next: &dyn Fn()| {
+            page::load(&tab, &cross_site);
+            page::stop(&tab);
+            let before = page::document_count(&tab);
+            next();
+            let committed = wait(10, || {
+                page::document_count(&tab) > before && settled_on(path)
+            });
+            if !committed {
+                eprintln!("after an early Stop and a new load: {}", load_state(&tab));
+            }
+            forget_request();
+            ready && committed
+        };
+        run.check(
+            "an address opened right after an early Stop loads",
+            commits_after_early_stop("/theme", &|| page::load(&tab, &format!("{base}/theme"))),
+        );
+        run.check(
+            "Reload right after an early Stop reloads",
+            commits_after_early_stop("/theme", &|| page::reload(&tab, false)),
+        );
+        run.check(
+            "Back right after an early Stop goes back",
+            commits_after_early_stop("/strict", &|| page::go_back(&tab)),
+        );
+        a_refused_load_leaves_the_tab_as_it_was(run, base, server, &tab, &seen);
+        a_refused_load_leaves_no_older_load_running(run, base, server, &tab);
+        page::close(&tab);
+
+        let fresh = TabId::new("native-early-stop-new");
+        let before_fresh = event_count(&seen);
+        let opened = page::open(spec(&fresh, cross_site.clone(), &seen)).is_some();
+        let loading = services::page_loading(&fresh);
+        page::stop(&fresh);
+        run.check(
+            "a new tab stopped before its first page reports no address to replace its own",
+            wait(5, || {
+                last_navigation(&seen, before_fresh)
+                    .is_some_and(|told| !told.loading && told.url.is_empty())
+            }),
+        );
+        page::go_back(&fresh);
+        run.check(
+            "Back with no page to go to leaves the early Stop to the new tab's first load",
+            opened && loading && wait(5, || !services::page_loading(&fresh)),
+        );
+        page::close(&fresh);
+        forget_request();
+        if let Some(window) = window {
+            let _: () = unsafe { msg_send![&*window, close] };
+        }
+    }
+
+    fn last_navigation(seen: &Seen, from: usize) -> Option<WebKitNavigation> {
+        seen.lock().ok().and_then(|events| {
+            events
+                .iter()
+                .skip(from)
+                .rev()
+                .find_map(|(_, event)| match event {
+                    WebKitEvent::Navigation(told) => Some(told.clone()),
+                    _ => None,
+                })
+        })
+    }
+
+    fn history_address(web: &WKWebView) -> String {
+        unsafe {
+            let list: Retained<AnyObject> = msg_send![web, backForwardList];
+            let item: Option<Retained<AnyObject>> = msg_send![&*list, currentItem];
+            let url: Option<Retained<AnyObject>> = item.and_then(|item| msg_send![&*item, URL]);
+            let text: Option<Retained<NSString>> =
+                url.and_then(|url| msg_send![&*url, absoluteString]);
+            text.map_or_else(String::new, |text| text.to_string())
+        }
+    }
+
+    fn the_site_is_asked_before_ardia_hears_of_the_start(asked: impl FnMut() -> bool) -> bool {
+        let slow_turn = |slice| {
+            one_run_loop_turn(slice);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        crate::common::wait_until(Duration::from_secs(20), slow_turn, asked)
+    }
+
+    fn stops_between_question_and_start_end_the_load(
+        tab: &TabId,
+        load: impl Fn(),
+        asked: impl Fn() -> bool,
+        ended: impl Fn() -> bool,
+    ) -> bool {
+        let mut kept = 0;
+        for _ in 0..12 {
+            load();
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(&asked);
+            page::stop(tab);
+            let waits = page::stop_waits_for_start_for_test(tab);
+            if !sent || !ended() {
+                eprintln!(
+                    "request sent={sent}, Stop kept={waits}, after it: {}",
+                    load_state(tab)
+                );
+                return false;
+            }
+            kept += usize::from(waits);
+            if kept == 3 {
+                return true;
+            }
+        }
+        eprintln!("the start came before the Stop in all but {kept} of 12 rounds");
+        false
+    }
+
+    fn a_refused_load_leaves_no_older_load_running(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+        tab: &TabId,
+    ) {
+        let start = format!("{base}/strict");
+        let theme = format!("{base}/theme");
+        let settled_on = |address: &str| {
+            !services::page_loading(tab)
+                && page::web_of(tab).is_some_and(|web| page::current_url(&web) == address)
+        };
+        let stays_on_start = |case: &str| {
+            let stopped = wait(5, || settled_on(&start));
+            pump(Duration::from_millis(300));
+            let stayed = stopped && settled_on(&start);
+            if !stayed {
+                eprintln!("{case}: {}", load_state(tab));
+            }
+            stayed
+        };
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        page::load(tab, &start);
+        let ready = wait(10, || settled_on(&start));
+
+        page::load(tab, &format!("http://localhost:{}/pending", server.port));
+        let running = wait(10, || server.pending.lock().is_ok_and(|p| p.is_some()));
+        pump(Duration::from_millis(300));
+        page::load(tab, &theme);
+        page::stop(tab);
+        run.check(
+            "Stop right after a newer address ends the older load that was running too",
+            ready && running && stays_on_start("an older load"),
+        );
+        forget_request();
+
+        let changing = a_redirect_is_changing_process(tab, base, server);
+        page::stop(tab);
+        let dropped = stays_on_start("a redirect");
+        page::load(tab, &theme);
+        page::stop(tab);
+        run.check(
+            "a stopped redirect doesn't show again after a newer address is stopped at once",
+            changing && dropped && stays_on_start("a newer address after a redirect"),
+        );
+        forget_request();
+        let documents = page::document_count(tab);
+        page::load(tab, &start);
+        run.check(
+            "the next load after that finishes",
+            wait(10, || {
+                page::document_count(tab) > documents && settled_on(&start)
+            }),
+        );
+
+        let ended_in_time = stops_between_question_and_start_end_the_load(
+            tab,
+            || {
+                forget_request();
+                if let Ok(mut requests) = server.requests.lock() {
+                    requests.remove("/to-other-site");
+                }
+                page::load(tab, &format!("{base}/to-other-site"));
+            },
+            || requested(server, "/to-other-site"),
+            || stays_on_start("a redirect stopped before its start"),
+        );
+        forget_request();
+        run.check(
+            "a Stop kept until a redirected load starts ends it",
+            ended_in_time,
+        );
+    }
+
+    fn a_refused_load_leaves_the_tab_as_it_was(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+        tab: &TabId,
+        seen: &Seen,
+    ) {
+        let other_site = format!("http://localhost:{}", server.port);
+        let settled_on = |address: &str| {
+            !services::page_loading(tab)
+                && page::web_of(tab).is_some_and(|web| page::current_url(&web) == address)
+        };
+        let commits = |address: &str, act: &dyn Fn()| {
+            let before = page::document_count(tab);
+            act();
+            wait(10, || {
+                page::document_count(tab) > before && settled_on(address)
+            })
+        };
+        let start = format!("{base}/strict");
+        let theme = format!("{base}/theme");
+        let pending = format!("{other_site}/pending");
+        let ready = commits(&start, &|| page::load(tab, &start));
+
+        let (asked, told_before) = (pending_requests(server), event_count(seen));
+        page::load(tab, &pending);
+        page::stop(tab);
+        let ended = wait(5, || settled_on(&start));
+        run.check(
+            "a tab stopped before WebKit asked tells Ardia it is idle on the page still there",
+            ready
+                && ended
+                && wait(5, || {
+                    last_navigation(seen, told_before).is_some_and(|told| {
+                        !told.loading && told.url == start && told.title == "strict"
+                    })
+                }),
+        );
+        pump(Duration::from_millis(500));
+        run.check(
+            "a load stopped before WebKit asked never reaches the site or comes back",
+            ended && pending_requests(server) == asked && settled_on(&start),
+        );
+        run.check(
+            "Reload works after such a Stop",
+            ended && commits(&start, &|| page::reload(tab, false)),
+        );
+
+        let evaluate = |script: &str| page::evaluate(tab, script, Box::new(|_| {}));
+        evaluate(
+            "const frame = document.createElement('iframe'); frame.src = '/framed'; document.body.append(frame);",
+        );
+        page::load(tab, &pending);
+        page::stop(tab);
+        run.check(
+            "a frame that loads while a Stop is kept loads, and the Stop still ends its own load",
+            wait(5, || requested(server, "/framed")) && wait(5, || settled_on(&start)),
+        );
+        page::load(tab, &pending);
+        page::stop(tab);
+        run.check(
+            "a page's own link followed right after the Stop loads",
+            commits(&theme, &|| evaluate("location.href = '/theme';")),
+        );
+
+        let elsewhere = format!("{other_site}/strict");
+        let prepared = commits(&elsewhere, &|| page::load(tab, &elsewhere))
+            && commits(&theme, &|| page::load(tab, &theme));
+        page::go_back(tab);
+        page::stop(tab);
+        let stayed = wait(5, || settled_on(&theme));
+        run.check(
+            "a stopped Back leaves the history on the page still there",
+            prepared
+                && stayed
+                && page::web_of(tab).is_some_and(|web| history_address(&web) == theme),
+        );
+        run.check(
+            "Back after a stopped Back goes to the page before",
+            prepared && commits(&elsewhere, &|| page::go_back(tab)),
+        );
+
+        page::load(tab, &start);
+        wait(10, || settled_on(&start));
+        let forget_request = || drop(server.pending.lock().expect("pending request").take());
+        let ended_in_time = stops_between_question_and_start_end_the_load(
+            tab,
+            || {
+                forget_request();
+                page::load(tab, &pending);
+            },
+            || server.pending.lock().is_ok_and(|request| request.is_some()),
+            || wait(5, || settled_on(&start)),
+        );
+        forget_request();
+        run.check(
+            "a Stop after WebKit asked, before the start reaches Ardia, ends the load",
+            ended_in_time,
         );
     }
 
@@ -1122,6 +1554,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         tab: TabId,
         seen: Seen,
         ready: bool,
+        kept_until_start: bool,
         events_before_stop: usize,
         documents_before_stop: i32,
     }
@@ -1137,6 +1570,21 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             visits: &[String],
             step: fn(&TabId),
             before_stop: impl FnOnce(&TabId),
+        ) -> Self {
+            Self::reach(server, name, visits, step, |tab| {
+                let sent = wait(10, || requested(server, "/stop-unreached"));
+                pump(Duration::from_millis(50));
+                before_stop(tab);
+                sent
+            })
+        }
+
+        fn reach(
+            server: &Server,
+            name: &str,
+            visits: &[String],
+            step: fn(&TabId),
+            moment: impl FnOnce(&TabId) -> bool,
         ) -> Self {
             use std::sync::atomic::Ordering::SeqCst;
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -1163,15 +1611,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 requests.remove("/stop-unreached");
             }
             step(&tab);
-            ready &= wait(10, || requested(server, "/stop-unreached"));
-            pump(Duration::from_millis(50));
-            before_stop(&tab);
+            ready &= moment(&tab);
             let events_before_stop = seen.lock().map_or(0, |events| events.len());
             let documents_before_stop = page::document_count(&tab);
             Self {
                 tab,
                 seen,
                 ready,
+                kept_until_start: false,
                 events_before_stop,
                 documents_before_stop,
             }
@@ -1184,10 +1631,24 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             step: fn(&TabId),
             before_stop: impl FnOnce(&TabId),
         ) -> Self {
-            let pending = Self::pending(server, name, visits, step, before_stop);
-            page::stop(&pending.tab);
+            Self::pending(server, name, visits, step, before_stop).stop()
+        }
+
+        fn once(
+            server: &Server,
+            name: &str,
+            visits: &[String],
+            step: fn(&TabId),
+            moment: impl FnOnce(&TabId) -> bool,
+        ) -> Self {
+            Self::reach(server, name, visits, step, moment).stop()
+        }
+
+        fn stop(mut self) -> Self {
+            page::stop(&self.tab);
+            self.kept_until_start = page::stop_waits_for_start_for_test(&self.tab);
             UNREACHED_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
-            pending
+            self
         }
 
         fn trail_becomes(&self, expected: &str) -> bool {
@@ -1417,6 +1878,79 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         UNREACHED_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
         page::close(&reloaded.tab);
 
+        let reload_at_once = StoppedMove::new(server, "stop-reload", &between, page::go_back);
+        run.check(
+            "Reload pressed right after Stop leaves the history list on the shown page",
+            reload_at_once.lands_on(|tab| page::reload(tab, false), "/stop-b")
+                && reload_at_once.trail_becomes("a unreached [b]"),
+        );
+        page::close(&reload_at_once.tab);
+
+        let reload = |tab: &TabId| page::reload(tab, false);
+        for (site, visits) in [("another site", &between), ("the same site", &same_site)] {
+            for (what, act, path, expected) in [
+                (
+                    "an address opened",
+                    &open_next as Act,
+                    Some("/stop-next"),
+                    "a unreached b [next]",
+                ),
+                (
+                    "Reload pressed",
+                    &reload,
+                    Some("/stop-b"),
+                    "a unreached [b]",
+                ),
+                (
+                    "an address opened and stopped",
+                    &open_next,
+                    None,
+                    "a unreached [b]",
+                ),
+            ] {
+                let (mut unstarted, mut right) = (0, true);
+                for round in 0..15 {
+                    let name = format!("early-{what}-{site}-{round}");
+                    let early = StoppedMove::reach(server, &name, visits, page::go_back, |tab| {
+                        let moved = || trail(tab).contains("[unreached]");
+                        if round % 2 == 1 && *visits == between {
+                            the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                                requested(server, "/stop-unreached") && moved()
+                            })
+                        } else {
+                            let limit = Duration::from_secs(5);
+                            crate::common::wait_until(limit, one_run_loop_turn, moved)
+                        }
+                    });
+                    forget_requests();
+                    act(&early.tab);
+                    unstarted += usize::from(page::stop_waits_for_start_for_test(&early.tab));
+                    right &= match path {
+                        Some(path) => early.lands_on(|_| {}, path),
+                        None => {
+                            page::stop(&early.tab);
+                            early.ends_on_the_shown_page() && !requested(server, "/stop-next")
+                        }
+                    } && early.trail_becomes(expected);
+                    UNREACHED_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
+                    page::close(&early.tab);
+                    if unstarted == 4 || !right {
+                        break;
+                    }
+                }
+                run.check(
+                    &format!("{what} before Back to {site} starts was reached"),
+                    unstarted == 4,
+                );
+                run.check(
+                    &format!(
+                        "{what} before Back to {site} starts leaves the shown page in history"
+                    ),
+                    right,
+                );
+            }
+        }
+
         let stopped = StoppedMove::pending(server, "kept-stop", &between, page::go_back, |_| {});
         forget_requests();
         let stops = stops_sent_during(|| open_next(&stopped.tab));
@@ -1632,6 +2166,76 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             forward.lands_on(page::go_forward, "/stop-unreached"),
         );
         page::close(&forward.tab);
+
+        for (way, visits, step, expected) in [
+            (
+                "Back",
+                &between,
+                page::go_back as fn(&TabId),
+                "a unreached [b]",
+            ),
+            ("Forward", &ahead, page::go_forward, "a [b] unreached"),
+        ] {
+            let mut kept = 0;
+            let mut right = true;
+            for round in 0..12 {
+                let name = format!("stop-{way}-before-start-{round}");
+                let early = StoppedMove::once(server, &name, visits, step, |_| {
+                    the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                        requested(server, "/stop-unreached")
+                    })
+                });
+                kept += usize::from(early.kept_until_start);
+                let put_back = early.trail_becomes(expected) && early.stayed_quiet();
+                let next = early.lands_on(step, "/stop-unreached");
+                if !put_back || !next {
+                    eprintln!(
+                        "{name}: Stop kept={}, put back={put_back}, next {way}={next}",
+                        early.kept_until_start
+                    );
+                }
+                right &= put_back && next;
+                page::close(&early.tab);
+                if kept == 3 {
+                    break;
+                }
+            }
+            run.check(
+                &format!("a Stop kept until {way} to another site starts was reached"),
+                kept == 3,
+            );
+            run.check(
+                &format!(
+                    "a Stop kept until {way} starts puts the history list back and reports only the shown page"
+                ),
+                right,
+            );
+        }
+
+        let (mut kept, mut right) = (false, true);
+        for turns in 0..20 {
+            let name = format!("stop-twice-{turns}");
+            let twice = StoppedMove::new(server, &name, &between, page::go_back);
+            page::load(&twice.tab, &here("next"));
+            for _ in 0..turns {
+                one_run_loop_turn(Duration::ZERO);
+            }
+            page::stop(&twice.tab);
+            kept = page::stop_waits_for_start_for_test(&twice.tab);
+            if turns == 0 || kept {
+                right &= twice.trail_becomes("a unreached [b]")
+                    && wait(5, || !services::page_loading(&twice.tab))
+                    && twice.lands_on(page::go_back, "/stop-unreached");
+            }
+            page::close(&twice.tab);
+            if kept || !right {
+                break;
+            }
+        }
+        run.check(
+            "an address opened and stopped right after Stop leaves the history list on the shown page",
+            kept && right,
+        );
 
         let link = StoppedMove::new(server, "stop-link", &between, page::go_back);
         page::stop(&link.tab);
@@ -1993,6 +2597,132 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             ended,
         );
         HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        page::close(&tab);
+        drop(server.pending.lock().expect("held restore").take());
+    }
+
+    fn open_restored_and_held(tab: &TabId, base: &str, server: &Server, seen: &Seen) -> bool {
+        HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(server.pending.lock().expect("held restore").take());
+        let address = format!("{base}/restored-held");
+        let visits: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(spec(tab, format!("{base}/strict"), &visits)).is_some()
+            && wait(10, titled(&visits, "strict"));
+        page::load(tab, &address);
+        let visited = first && wait(10, titled(&visits, "restored-held"));
+        page::close(tab);
+        page::flush_history();
+        HOLD_RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let opened = page::open(spec(tab, address, seen)).is_some();
+        visited
+            && opened
+            && content_rules::loads_waiting() == 0
+            && services::page_loading(tab)
+            && page::web_of(tab).is_some_and(|web| unsafe { web.canGoBack() })
+    }
+
+    fn a_restored_loads_stop_waits_only_for_its_own_start(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let mut as_unstarted = false;
+        let mut kept_and_ended = false;
+        for round in 0..5 {
+            let tab = TabId::new(format!("native-restored-progress-{round}"));
+            let restored = open_restored_and_held(&tab, base, server, &seen);
+            let web = page::web_of(&tab);
+            let mut shown = Vec::new();
+            let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                shown.extend(
+                    web.as_ref()
+                        .map(|web| unsafe { (web.isLoading(), web.estimatedProgress()) }),
+                );
+                asked()
+            });
+            page::stop(&tab);
+            let kept = page::stop_waits_for_start_for_test(&tab);
+            let stopped = wait(5, || !services::page_loading(&tab));
+            pump(Duration::from_millis(300));
+            let ended = restored
+                && sent
+                && stopped
+                && !services::page_loading(&tab)
+                && page::document_count(&tab) == 0;
+            as_unstarted =
+                restored && !shown.is_empty() && shown.iter().all(|shown| *shown == (true, 0.1));
+            kept_and_ended = kept && ended;
+            if !as_unstarted || !kept_and_ended {
+                eprintln!(
+                    "a restored load: shown {shown:?}, Stop kept={kept}, then {}",
+                    load_state(&tab)
+                );
+            }
+            page::close(&tab);
+            if kept || !ended {
+                break;
+            }
+        }
+        run.check(
+            "a restored load shows the progress of an unstarted load until it starts",
+            as_unstarted,
+        );
+        run.check(
+            "a Stop after a restored tab's site was asked, before its start reaches Ardia, ends the load",
+            kept_and_ended,
+        );
+
+        let tab = TabId::new("native-restored-newer");
+        let restored = open_restored_and_held(&tab, base, server, &seen);
+        page::stop(&tab);
+        let theme = format!("{base}/theme");
+        page::load(&tab, &theme);
+        run.check(
+            "an address opened right after a Stop in a restored tab loads",
+            restored
+                && wait(10, || {
+                    !services::page_loading(&tab)
+                        && page::document_count(&tab) == 1
+                        && page::web_of(&tab).is_some_and(|web| page::current_url(&web) == theme)
+                }),
+        );
+        page::close(&tab);
+
+        let tab = TabId::new("native-restored-crash");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let restored = open_restored_and_held(&tab, base, server, &seen);
+        page::stop(&tab);
+        let web = page::web_of(&tab);
+        let process = || {
+            web.as_ref().map_or(0, |web| {
+                let id: i32 = unsafe { msg_send![&**web, _webProcessIdentifier] };
+                id
+            })
+        };
+        let launched =
+            crate::common::wait_until(Duration::from_secs(10), one_run_loop_turn, || process() > 0);
+        let unstarted = page::stop_waits_for_start_for_test(&tab);
+        let killed = launched
+            && std::process::Command::new("/bin/kill")
+                .args(["-9", &process().to_string()])
+                .status()
+                .is_ok_and(|status| status.success());
+        let crashed = killed && wait(10, || any(&seen, |e| matches!(e, WebKitEvent::Crashed)));
+        HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let reloaded = web.is_some_and(|web| unsafe { web.reload() }.is_some());
+        let loads = wait(10, || page::document_count(&tab) == 1);
+        if !loads {
+            eprintln!(
+                "a crashed restore: restored {restored}, launched {launched}, unstarted {unstarted}, crashed {crashed}, reloaded {reloaded}, {}",
+                load_state(&tab)
+            );
+        }
+        run.check(
+            "a Stop kept for a restored load is forgotten when its page crashes",
+            restored && unstarted && crashed && reloaded && loads,
+        );
         page::close(&tab);
         drop(server.pending.lock().expect("held restore").take());
     }
@@ -3004,6 +3734,7 @@ true"#,
         );
         page::close(&tab);
         a_stop_before_a_restored_load_starts_ends_it(&mut run, &base, &server);
+        a_restored_loads_stop_waits_only_for_its_own_start(&mut run, &base, &server);
 
         let source = TabId::new("native-copy-source");
         let source_seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -3551,6 +4282,7 @@ true"#,
         a_stopped_history_move_leaves_the_list_on_the_shown_page(&mut run, &base, &server);
         an_address_opened_during_a_history_move_keeps_the_shown_page(&mut run, &base, &server);
         theme_removals_resample_the_page(&mut run, &base);
+        an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
         webkit_switch_frame_follows_native_visibility(&mut run, &base);
         worker_opener_follows_native_visibility(&mut run, &base);

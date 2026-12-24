@@ -1604,6 +1604,36 @@ test("a pending WebKit navigation waits for the request before sampling the docu
     "wait for the held request because isLoading can be true before it reaches the server");
 });
 
+test("every Stop on a WebKit page is kept until the load starts or goes through stop_load", () => {
+  const folder = `${webkit}/page/macos`;
+  const sources = Object.fromEntries(readdirSync(join(root, folder))
+    .filter((name) => name.endsWith(".rs") && name !== "tests.rs")
+    .map((name) => [name, maskLiterals(withoutComments(read(`${folder}/${name}`)))]));
+  const stops = Object.entries(sources).flatMap(([name, source]) => {
+    const fns = braceSpans(source, /\bfn\s+(\w+)\b/g);
+    return [...source.matchAll(/\bstopLoading\b/g)].map((call) => `${name}:${innermost(fns, call.index)?.name ?? "?"}`);
+  });
+  assert.deepEqual(stops.sort(), ["gate.rs:stop_load", "lifecycle.rs:retire"],
+    "WebKit forgets a Stop sent before a load starts or while a redirect changes process: go through commands::stop or gate::stop_load");
+  assert.match(functionBody(sources["commands.rs"], "stop"), /if\s*!hold_stop_until_start\([^)]*\)\s*\{\s*stop_load\(/,
+    "ask hold_stop_until_start before stop_load");
+  const passOn = functionBody(sources["gate.rs"], "pass_on_held_stop");
+  assert.match(passOn, /if stopped \{\s*stop_load\(/, "a kept Stop goes out through stop_load when its load starts");
+  assert.doesNotMatch(passOn, /\bfirst_load\b/,
+    "a held Stop must not drop a newer address still waiting for the content rules");
+  assert.match(functionBody(sources["gate.rs"], "note_sent"), /\bearly_stop\b[^;]*\.sent\([^]*\bStoppedLoad::replaced\b/,
+    "every load Ardia sends replaces the one a held Stop was meant for, and keeps an older load WebKit still has in mind");
+  assert.match(functionBody(sources["gate.rs"], "note_restoring"), /\bown_navigations\b[^;]*\.restoring\(\);[^]*\bearly_stop\b[^;]*\.restoring\(\)/,
+    "WebKit names no navigation for a restored load: mark it, so a Stop can wait for its start");
+  assert.match(functionBody(sources["delegate.rs"], "terminated"), /\bearly_stop\b[^;]*\.process_gone\(\)/,
+    "a crashed page takes its unstarted load with it: forget a Stop kept for that load");
+  assert.match(functionBody(sources["gate.rs"], "refuse_stopped_load"), /\bmain_frame_navigation\(action\)[^]*\bearly_stop\b[^;]*\.refuse\(/,
+    "match the question to the stopped load by WebKit's own navigation: it is nil for frames and new windows");
+  assert.match(functionBody(sources["navigation.rs"], "decide_navigation"),
+    /^\{\s*if refuse_stopped_load\(delegate, action\) \{\s*if let Some\(url\) = main_frame_url\(action\) \{\s*sent_by_browser\(delegate, &url\);\s*\}\s*handler\.call\(\(\s*WKNavigationActionPolicy::Cancel\b[^;]*;\s*if still_loading\(web\) \{\s*stop_load\(/,
+    "refuse a stopped load first of all, forget its address, so the page can't use it to skip the content rules, and stop an older load that is still running");
+});
+
 test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
   const source = maskLiterals(withoutComments(read("crates/ardia-webkit/src/page/macos/lifecycle.rs")));
   const open = functionBody(source, "open");
@@ -1719,7 +1749,7 @@ test("only still_loading and shown_address ask WebKit for a page's loading state
     return [...code.matchAll(call)].map((found) => `${path}:${innermost(fns, found.index)?.name ?? "?"}`);
   });
   assert.deepEqual(readers(/\bisLoading\b/g), [`${webkit}/page/macos/navigation.rs:still_loading`],
-    "WebKit reports a load as running for good when Stop lands while a redirect changes process; read page::still_loading");
+    "WebKit reports a load as running for good when Stop lands while a redirect changes process; read page::tab_loading");
   assert.deepEqual(readers(/\b(?!(?:item|request|response)\b)\w+\s*\.\s*URL\s*\(|\b(?!(?:item|request|response)\b)\w+\s*,\s*URL\s*\]/g).sort(), [
     `${webkit}/context_menu/mac/mod.rs:save_frame`,
     `${webkit}/downloads/macos.rs:adopt`,
@@ -1740,26 +1770,28 @@ test("a Stop on a WebKit tab whose restored load hasn't started waits for that s
     return [...code.matchAll(call)].map((found) => innermost(fns, found.index)?.name);
   }).sort();
   assert.deepEqual(callers(/\bstopLoading\b/g), ["retire", "stop_load"], "stop a load through stop_load");
-  assert.deepEqual(callers(/(?<!\bfn )\bstop_load\(/g), ["flush", "pass_on_held_stop", "stop", "stop_move_and_await_list"],
+  assert.deepEqual(callers(/(?<!\bfn )\bstop_load\(/g), ["decide_navigation", "flush", "pass_on_held_stop", "stop", "stop_move_and_await_list"],
     "WebKit ignores stopLoading before a load starts: stop a tab through commands::stop");
   const body = (file, name) => functionBody(maskLiterals(production(read(`${folder}/${file}`))), name);
   assert.match(body("commands.rs", "stop"), /if\s*!hold_stop_until_start\([^)]*\)\s*\{\s*stop_load\(/,
     "ask hold_stop_until_start before stop_load");
-  assert.match(body("delegate.rs", "started"), /\bpass_on_held_stop\([^;]*\);\s*\}$/,
-    "pass a held Stop on last, once the start is recorded");
+  assert.match(body("delegate.rs", "started"), /\bpass_on_held_stop\([^;]*\);\s*if kept_address\(web\)\.is_none\(\) \{\s*send_kept_load\(self\);\s*\}\s*\}$/,
+    "pass a held Stop on last, once the start is recorded, and only then send the request it must not end");
 });
 
 test("a WebKit history repair is refused before anything else decides, by its own navigation and only as a history move", () => {
   const folder = "crates/ardia-webkit/src/page/macos";
   const body = (file, name) => functionBody(maskLiterals(production(read(`${folder}/${file}`))), name);
-  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*let\s+repair\s*=\s*repair_named_by\s*\([^;]*;\s*if\s+repair\s*==\s*Some\s*\(\s*current_item\s*\(\s*web\s*\)\s*\)\s*&&\s*unsafe\s*\{\s*action\s*\.\s*navigationType\s*\(\s*\)\s*\}\s*==\s*WKNavigationType::BackForward\s*\{\s*handler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Cancel\b/,
-    "WebKit hands the repair's navigation to a link that gets in first, so refuse only a move to the entry the repair names, before a hold, policy or gate sees it");
+  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*if refuse_stopped_load\(delegate, action\) \{(?:(?!\breturn;)[^])*\breturn;\s*\}\s*let\s+repair\s*=\s*repair_named_by\s*\([^;]*;\s*if\s+repair\s*==\s*Some\s*\(\s*current_item\s*\(\s*web\s*\)\s*\)\s*&&\s*unsafe\s*\{\s*action\s*\.\s*navigationType\s*\(\s*\)\s*\}\s*==\s*WKNavigationType::BackForward\s*\{\s*handler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Cancel\b/,
+    "WebKit hands the repair's navigation to a link that gets in first, so refuse only a move to the entry the repair names, right after a stopped load and before a hold, policy or gate sees it");
   for (const [file, name] of [["lifecycle.rs", "queue_navigation"], ["gate.rs", "queue_step"]]) {
     assert.match(body(file, name), /\bcontent_rules::when_ready\s*\([^;]*\bonce_list_is_back\s*\(/,
       `${name} must hold its request until the history list is back on the shown page, or WebKit adds the next page after one never reached (#15588)`);
   }
   assert.match(body("gate.rs", "once_list_is_back"), /\bfirst_load\s*\.\s*holds\s*\(\s*ticket\s*\)[^]*\bkept_load\b[^]*\bcancelPreviousPerformRequestsWithTarget:[^]*\bsel!\(\s*ardiaSendKeptLoad\s*\)[^]*\bafterDelay:/,
     "hold only the newest request, drop an older one's timer, and send it after a delay even if a busy page never lets WebKit ask about the repair");
+  assert.match(body("gate.rs", "stop_move_and_await_list"), /\bhold_stop_until_start\s*\([^]*\bif\s+moving\s*&&\s*!unstarted\s*\{\s*stop_load\s*\(/,
+    "WebKit silently drops a stop sent before the move starts, so keep that Stop and the request until it does");
   for (const [file, name] of [["gate.rs", "end_list_repair_after"], ["delegate.rs", "started"], ["delegate.rs", "terminated"]]) {
     assert.match(body(file, name), /\bkept_address\s*\.\s*take\s*\(\)[^]*\bsend_kept_load\s*\(/,
       `${name} ends the repair, so it must send the request held for it`);
@@ -1769,7 +1801,7 @@ test("a WebKit history repair is refused before anything else decides, by its ow
     "only the address the tab reports may be the one still waiting: popups, permissions, logins and messages belong to the page on screen");
   assert.match(body("commands.rs", "stop"), /\bif\s+load_kept\s*\([^)]*\)\s*\{\s*delegate\s*\.\s*queue_navigation\s*\(\)\s*;\s*\}[^]*\bfirst_load\s*\.\s*disarm\s*\(/,
     "Stop drops a held request, and WebKit reports nothing for one it never got, so report the shown page again");
-  assert.match(body("gate.rs", "repair_named_by"), /\bnavigation_of\s*\([^]*\bptr::eq\s*\(/,
+  assert.match(body("gate.rs", "repair_named_by"), /\bmain_frame_navigation\s*\(\s*action\s*\)\?\s*==\s*Retained::as_ptr\s*\(/,
     "recognise the repair by the WKNavigation it returned, never by its URL or by being the next Back or Forward");
 });
 
@@ -6141,6 +6173,16 @@ test("a summoned Little Ardia asks which app is in front, never whether Ardia is
   assert.doesNotMatch(summon, /app_active\(\)/);
 });
 
+test("a video in Picture in Picture never pulls the browser past a Little Ardia or a link on its way", () => {
+  const pip = production(read(`${app}/pip_activation/macos.rs`));
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(pip, "became_active"), /came_forward\(\)[^]*?settle_focus\(generation, came\)/);
+  assert.match(functionBody(pip, "came_forward"), /little_ardia_expected\(\)[^]*?activation_may_bring_a_link\(\)/);
+  assert.match(functionBody(pip, "settle_focus"), /came\.next\([^]*?browser_candidates\(/);
+  assert.match(functionBody(links, "little_ardia_expected"), /shortcut_at[^]*?little_link_expected/);
+  assert.match(functionBody(links, "will_become_active"), /let expected = little_ardia_expected\(\);/);
+});
+
 test("a summoned Little Ardia is brought to the Space being looked at before Ardia takes the front", () => {
   const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
   assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
@@ -6958,6 +7000,18 @@ test("the app renames the very file in which Windows' launch guard counts starts
   assert.ok(counted, "launch_guard.cc names no file for its count");
   assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
   assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
+});
+
+test("every Settings call goes through the one gate that opens a profile the engine closed", () => {
+  const gate = read("crates/ardia-app/src/reconcile/service_profile.rs").match(/fn run_settings_call\([\s\S]*?\n    }\n/)?.[0] ?? "";
+  assert.match(gate, /call\.profile\(\)/);
+  assert.match(gate, /self\.with_service_profile\(&profile,/);
+  const calls = (text) => text.match(/\.settings_call_in\(/g)?.length ?? 0;
+  const app = rust("crates/ardia-app/src").reduce((sum, path) => sum + calls(read(path)), 0);
+  assert.equal(app, calls(gate), "call run_settings_call instead of settings_call_in");
+  const profiles = read("crates/ardia-ui/src/settings/data.rs").match(/impl SettingsCall \{\s*pub fn profile\([\s\S]*?\n    }\n/)?.[0] ?? "";
+  assert.match(profiles, /SettingsCall::SaveCard/);
+  assert.doesNotMatch(profiles, /\b_ =>/, "name the profile of a new Settings call");
 });
 
 test("every promisor stdin blob fetch disables negotiation and blob filtering", () => {

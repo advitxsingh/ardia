@@ -29,9 +29,9 @@ use objc2_web_kit::{
 };
 
 use super::first_load::{
-    FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations, PageHold,
-    PageNavigationTarget, SavedHistory, Step, StepTarget, begin_first_load, begin_navigation,
-    begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
+    EarlyStop, FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations,
+    PageHold, PageNavigationTarget, SavedHistory, StartedBy, Step, StepTarget, begin_first_load,
+    begin_navigation, begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
     proceed_still_warning, same_request, waits_for_rules,
 };
 use super::stopped_load::StoppedLoad;
@@ -54,11 +54,12 @@ pub(super) mod presentation {
     pub use super::{
         DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit,
         hold_worker_window, load_worker_window, owner_of, page_frame, page_under_press,
-        set_host_zoom, show_unpainted, shown_address, still_loading, store_for, web_of,
+        set_host_zoom, show_unpainted, shown_address, store_for, tab_loading, web_of,
     };
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::{
         has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
+        stop_waits_for_start_for_test,
     };
 }
 
@@ -130,6 +131,7 @@ pub struct Ivars {
     list_repair: RefCell<Option<(Retained<WKNavigation>, usize)>>,
     kept_address: RefCell<Option<Retained<NSURL>>>,
     kept_load: RefCell<Option<KeptLoad>>,
+    early_stop: RefCell<EarlyStop<Retained<WKNavigation>>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -191,6 +193,7 @@ impl Ivars {
             list_repair: RefCell::new(None),
             kept_address: RefCell::new(None),
             kept_load: RefCell::new(None),
+            early_stop: RefCell::new(EarlyStop::default()),
         }
     }
 }

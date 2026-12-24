@@ -28,11 +28,13 @@ define_class!(
                 self.track_stop(StoppedLoad::started);
                 self.ivars().kept_address.take();
                 self.ivars().site_data_navigation.replace(navigation.map(|navigation| navigation.retain()));
-                drop_waiting_for_page_navigation(self, navigation);
+                let by = drop_waiting_for_page_navigation(self, navigation);
                 provisional_started(self, web);
                 self.queue_navigation();
-                send_kept_load(self);
-                pass_on_held_stop(self, web);
+                pass_on_held_stop(self, web, navigation, by);
+                if kept_address(web).is_none() {
+                    send_kept_load(self);
+                }
             }
 
             #[unsafe(method(webView:didReceiveServerRedirectForProvisionalNavigation:))]
@@ -93,7 +95,7 @@ define_class!(
                 self.track_stop(StoppedLoad::settled);
                 self.ivars().kept_address.take();
                 with_safety(self, |s| s.pending_block_pages.clear());
-                self.ivars().own_navigations.borrow_mut().take_held_stop();
+                self.ivars().early_stop.borrow_mut().process_gone();
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()

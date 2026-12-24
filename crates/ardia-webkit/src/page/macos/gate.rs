@@ -149,11 +149,16 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
     if let Some(navigation) = sent {
         delegate
             .ivars()
+            .early_stop
+            .borrow_mut()
+            .sent(navigation.clone());
+        delegate
+            .ivars()
             .own_navigations
             .borrow_mut()
             .sent(navigation);
         let kept = delegate.ivars().kept_address.take().is_some();
-        if delegate.track_stop(StoppedLoad::settled) || kept {
+        if delegate.track_stop(StoppedLoad::replaced) || kept {
             delegate.queue_navigation();
         }
     }
@@ -224,10 +229,12 @@ pub(super) fn once_list_is_back(
 
 fn stop_move_and_await_list(delegate: &PageDelegate) -> bool {
     delegate.web().is_some_and(|web| {
-        if still_loading(&web) && list_left_page(&web) {
+        let moving = still_loading(&web) && list_left_page(&web);
+        let unstarted = moving && hold_stop_until_start(delegate, &web);
+        if moving && !unstarted {
             stop_load(delegate, &web);
         }
-        kept_address(&web).is_some()
+        unstarted || kept_address(&web).is_some()
     })
 }
 
@@ -268,23 +275,13 @@ pub(super) fn repair_list(
     end_list_repair_after(ANSWERS_UNTIL_SETTLED, delegate.retain(), sent);
 }
 
-pub(super) fn navigation_of(action: &WKNavigationAction) -> Option<Retained<WKNavigation>> {
-    if action.respondsToSelector(sel!(mainFrameNavigation)) {
-        unsafe { msg_send![action, mainFrameNavigation] }
-    } else if action.respondsToSelector(sel!(_mainFrameNavigation)) {
-        unsafe { msg_send![action, _mainFrameNavigation] }
-    } else {
-        None
-    }
-}
-
 pub(super) fn repair_named_by(
     delegate: &PageDelegate,
     action: &WKNavigationAction,
 ) -> Option<usize> {
     let repair = delegate.ivars().list_repair.borrow();
-    let ((sent, item), asked) = repair.as_ref().zip(navigation_of(action))?;
-    std::ptr::eq(&**sent, &*asked).then_some(*item)
+    let (sent, item) = repair.as_ref()?;
+    (main_frame_navigation(action)? == Retained::as_ptr(sent)).then_some(*item)
 }
 
 fn end_list_repair_after(
@@ -336,18 +333,40 @@ fn beside_kept_page(
 
 pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().own_navigations.borrow_mut().restoring();
+    delegate.ivars().early_stop.borrow_mut().restoring();
 }
+
+const PROGRESS_BEFORE_START: f64 = 0.1;
 
 pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
-    still_loading(web) && delegate.ivars().own_navigations.borrow_mut().hold_stop()
+    let start_pending =
+        still_loading(web) && unsafe { web.estimatedProgress() } <= PROGRESS_BEFORE_START;
+    delegate.ivars().early_stop.borrow_mut().hold(start_pending)
 }
 
-pub(super) fn pass_on_held_stop(delegate: &PageDelegate, web: &WKWebView) {
+pub(super) fn refuse_stopped_load(delegate: &PageDelegate, action: &WKNavigationAction) -> bool {
+    main_frame_navigation(action).is_some_and(|asked| {
+        delegate
+            .ivars()
+            .early_stop
+            .borrow_mut()
+            .refuse(|sent| Retained::as_ptr(sent) == asked)
+    })
+}
+
+pub(super) fn pass_on_held_stop(
+    delegate: &PageDelegate,
+    web: &WKWebView,
+    navigation: Option<&WKNavigation>,
+    by: StartedBy,
+) {
     let stopped = delegate
         .ivars()
-        .own_navigations
+        .early_stop
         .borrow_mut()
-        .take_held_stop();
+        .started(by, |sent| {
+            navigation.is_some_and(|started| std::ptr::eq(&**sent, started))
+        });
     if stopped {
         stop_load(delegate, web);
     }
@@ -356,19 +375,20 @@ pub(super) fn pass_on_held_stop(delegate: &PageDelegate, web: &WKWebView) {
 pub(super) fn drop_waiting_for_page_navigation(
     delegate: &PageDelegate,
     navigation: Option<&WKNavigation>,
-) {
+) -> StartedBy {
     let Some(navigation) = navigation else {
-        return;
+        return StartedBy::Ardia;
     };
-    let by_page = delegate
+    let by = delegate
         .ivars()
         .own_navigations
         .borrow_mut()
-        .started_by_page(|sent| std::ptr::eq(&**sent, navigation));
-    if by_page && delegate.ivars().first_load.waiting() && !load_kept(delegate) {
+        .started(|sent| std::ptr::eq(&**sent, navigation));
+    if by == StartedBy::Page && delegate.ivars().first_load.waiting() && !load_kept(delegate) {
         delegate.ivars().first_load.drop_own();
         ardia_telemetry::counts::count("webkit_queued_requests_dropped_for_page_navigation");
     }
+    by
 }
 
 fn note_step(outcome: FirstLoadOutcome) {

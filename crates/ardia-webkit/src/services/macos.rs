@@ -322,7 +322,7 @@ pub fn page_url(tab: &TabId) -> Option<String> {
 }
 
 pub fn page_loading(tab: &TabId) -> bool {
-    crate::page::web_of(tab).is_some_and(|web| crate::page::still_loading(&web))
+    crate::page::web_of(tab).is_some_and(|web| crate::page::tab_loading(&web))
 }
 
 pub fn frame_is_secure(tab: &TabId, key: &str) -> bool {
