@@ -692,11 +692,31 @@ public final class WebTab: NSObject {
 
   private func commitMoveInPlace() {
     guard navigationCounter > 0, let webView, let url = webView.url, url != lastCommittedURL else { return }
-    let isCurrentEntry = !isProvisional && url != approvedTraversal && webView.backForwardList.currentItem?.url == url
-    guard !webView.isLoading || isCurrentEntry else { return }
+    let entries = webView.backForwardList
+    let isCurrentEntry = !isProvisional && url != approvedTraversal && entries.currentItem?.url == url
+    if !webView.isLoading || isCurrentEntry {
+      saveMoveInPlace(to: url)
+    } else if (entries.backList + entries.forwardList).contains(where: { $0.url == url }) {
+      saveMoveOnceOnPage(to: url, in: webView)
+    }
+  }
+
+  private func saveMoveInPlace(to url: URL) {
     navigationCounter &+= 1
     lastCommittedURL = url
     session?.commitNavigation(self, navigationId: navigationCounter, transition: .link)
+  }
+
+  private func saveMoveOnceOnPage(to url: URL, in webView: WKWebView) {
+    let generation = committedGeneration
+    Task { [weak self, weak webView] in
+      webView?.callAsyncJavaScript("return location.href", arguments: [:], in: nil, in: .defaultClient) { [weak self, weak webView] result in
+        guard let self, let webView, self.webView === webView, self.committedGeneration == generation,
+          let address = try? result.get() as? String, address == url.absoluteString, url != self.lastCommittedURL else { return }
+        self.saveMoveInPlace(to: url)
+        self.commitMoveInPlace()
+      }
+    }
   }
 
   private func securityChanged() {
@@ -890,7 +910,7 @@ extension WebTab: WKNavigationDelegate {
       }
       if isMainFrame {
         preferences.preferredContentMode = desktopSite(for: request.url) ? .desktop : .mobile
-        approvedTraversal = navigationAction.navigationType == .backForward && !request.isRedirect ? request.url : nil
+        if navigationAction.navigationType == .backForward, !request.isRedirect { approvedTraversal = request.url }
       }
       return (.allow, preferences)
     }
