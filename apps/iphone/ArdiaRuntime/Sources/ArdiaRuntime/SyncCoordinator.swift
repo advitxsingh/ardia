@@ -978,6 +978,7 @@ public final class SyncCoordinator {
       if !landed { try? await session.retire() }
     }
     pairingStore.remove()
+    secrets.pruneMatchingExpo(deviceId: pairing.deviceId)
     if landed {
       try? SyncStopping.landed(pairing.deviceId, directory: paths.sync)
       secrets.remove(deviceId: pairing.deviceId)

@@ -543,6 +543,32 @@ struct SyncSecretsTests {
     await reopened.close()
   }
 
+  @Test("Turning sync off while a newer Expo pairing couldn't be read doesn't bring sync back at the next launch")
+  func unreadExpoStaysOffAfterStop() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let expoDevice = "old-" + device
+    try await secrets.save(entropy: entropy, deviceId: device)
+    _ = try writeExpo(scratch, deviceId: expoDevice)
+    _ = try pair(scratch)
+    try setReadable(false, LegacySyncPairing.expoFile, scratch)
+    let (runtime, _) = await scratch.openRuntime()
+    let first = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await first.start()
+    #expect(first.session?.deviceId == device)
+    #expect(items[.expoSyncEntropy(deviceId: expoDevice)] == entropy)
+    #expect(await first.stop())
+    await runtime.close()
+
+    try setReadable(true, LegacySyncPairing.expoFile, scratch)
+    let (reopened, _) = await scratch.openRuntime()
+    let second = SyncCoordinator(runtime: reopened, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await second.start()
+    #expect(second.pairing == nil)
+    #expect(second.session == nil)
+    await reopened.close()
+  }
+
   @Test("Connecting with a code deletes the matching Expo phrase only once the new pairing is saved")
   func unsavedConnectionKeepsExpoKey() async throws {
     let scratch = try Scratch()
