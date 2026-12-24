@@ -695,12 +695,10 @@ mod tests {
             damaged[header + entry.len() + 40] ^= 0xFF;
             std::fs::write(&file, &damaged).unwrap();
             let data = load_export(&file).unwrap();
-            assert_eq!(data.unread, [kind]);
-            let left = held(&data);
-            if kind == "history" {
-                assert_eq!(left[at], 1, "the Work profile's history still comes over");
-            }
-            assert_eq!(without(left, at), without(all, at));
+            assert_eq!(
+                (data.unread.as_slice(), held(&data)),
+                (&[kind][..], without(all, at))
+            );
         }
     }
 

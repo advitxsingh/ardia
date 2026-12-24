@@ -6,7 +6,7 @@ use crate::import_run::tests::patience::{
 };
 use crate::import_run::tests::{apply, coordinator};
 use crate::import_run::*;
-use ardia_ui::host_data::{ImportBrowserProfile, ImportPlan};
+use ardia_ui::host_data::{ImportBrowserProfile, ImportPlan, StageState};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
