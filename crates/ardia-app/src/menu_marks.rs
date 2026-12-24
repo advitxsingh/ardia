@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use ardia_state::commands::{COMMANDS, Command, InLittleArdia, Scope};
 use ardia_state::model::{PageEngine, TabLayout};
+use ardia_state::open_file::open_file_title;
 use ardia_state::settings::AddressBar;
 use ardia_state::splits::PaneDirection;
 use ardia_state::tabs::Tab;
@@ -402,11 +403,11 @@ pub fn menu_marks(
     } else {
         marks.disable(["togglePinnedFold"]);
     }
-    if peek.is_some() {
-        marks.retitle("openFile", "Open Peek as Tab");
-        if !w.is_some_and(|w| w.chrome.command_bar.open) {
-            marks.retitle("closeTab", "Close Peek");
-        }
+    if let Some(title) = w.and_then(|w| open_file_title(state, w.id.as_str())) {
+        marks.retitle("openFile", title);
+    }
+    if peek.is_some() && !w.is_some_and(|w| w.chrome.command_bar.open) {
+        marks.retitle("closeTab", "Close Peek");
     }
     if w.is_some_and(|w| w.kind == WindowKind::LittleArdia) {
         marks.disable(
@@ -415,7 +416,6 @@ pub fn menu_marks(
                 .filter(|spec| spec.little_ardia == InLittleArdia::Off)
                 .map(|spec| spec.command.id()),
         );
-        marks.retitle("openFile", "Open in Ardia");
     }
     marks
 }

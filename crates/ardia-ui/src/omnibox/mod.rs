@@ -8,6 +8,7 @@ pub(crate) use index::IndexReady;
 pub mod key_loss;
 pub mod labels;
 pub mod motion;
+mod open_file;
 pub mod organize;
 pub mod provider_queries;
 pub mod pulse;
@@ -422,6 +423,7 @@ impl CommandPanel {
                 if let Some((_, _, base)) = &self.base_actions {
                     self.actions.extend_from_slice(base);
                 }
+                open_file::retitle(&mut self.actions, state, window);
                 self.actions
                     .extend(window_actions(state, window).into_iter().map(prepare));
             });
@@ -2215,6 +2217,37 @@ mod tests {
             }
             assert!(actions.iter().any(|a| a.id == "copyLastFreeze"));
         }
+    }
+
+    #[gpui::test]
+    fn the_open_file_row_names_what_it_does_in_its_window(cx: &mut gpui::TestAppContext) {
+        use crate::tests::support::{Browser, OpenWindow, chord};
+
+        let title = |panel: &CommandPanel| {
+            panel.result.items.iter().find_map(|row| match row {
+                Suggestion::Action { id, title, .. } if id == "openFile" => Some(title.clone()),
+                _ => None,
+            })
+        };
+        for (peek, expected) in [(false, "Open File"), (true, "Open Peek as Tab")] {
+            let browser = Browser::open(cx);
+            if peek {
+                browser.open_peek(cx, "https://peeked.example/", None);
+            }
+            browser.keys(cx, "cmd-l");
+            browser.typed(cx, "open file");
+            let shown = browser.view(cx, |view| title(view.panel()));
+            assert_eq!(shown.as_deref(), Some(expected));
+            browser.remove_window(cx);
+        }
+
+        let host = crate::mock::MockUiHost::fresh();
+        let (little, _) = crate::tests::little_ardia_counts::little_ardia(cx, &host, false);
+        cx.simulate_keystrokes(little.into(), &chord("cmd-l"));
+        cx.simulate_input(little.into(), "open file");
+        cx.run_until_parked();
+        let shown = little.read_view(cx, |view, _| title(view.panel()));
+        assert_eq!(shown.as_deref(), Some("Open in Ardia"));
     }
 
     #[test]

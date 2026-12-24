@@ -71,7 +71,7 @@ pub(crate) mod interactive_motion;
 mod keyboard_owner;
 mod list_perf;
 mod little_ardia_corner;
-mod little_ardia_counts;
+pub(crate) mod little_ardia_counts;
 mod little_ardia_page_focus;
 mod little_ardia_prompts;
 mod little_ardia_viewless_focus;
