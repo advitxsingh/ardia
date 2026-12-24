@@ -1,6 +1,7 @@
 import doc from "../../assets/demo/doc.png?inline";
 import sheet from "../../assets/demo/sheet.png?inline";
 import slides from "../../assets/demo/slides.png?inline";
+import { zoomOverRightThenLeftPage } from "./props.ts";
 import type { Scene, Step } from "./types";
 
 const sidebar = { zoom: 1.65, x: 0, y: 0.3 };
@@ -119,10 +120,7 @@ export const stable0253: Scene[] = [
     before: "Over the other page",
     after: "Over your page",
     steps: { before: [{ do: "split", tabs: ["ardia.dev", "wikipedia"] }, { do: "activate", tab: "ardia.dev" }] },
-    props: [
-      { kind: "panel", when: "before", rows: [{ text: "Zoom", detail: "125%" }], at: { top: "24px", left: "auto", right: "28px", width: "230px" } },
-      { kind: "panel", when: "after", rows: [{ text: "Zoom", detail: "125%" }], at: { top: "24px", left: "auto", right: "42%", width: "230px" } },
-    ],
+    props: zoomOverRightThenLeftPage,
   },
   {
     points: ["find and replace replaces"],

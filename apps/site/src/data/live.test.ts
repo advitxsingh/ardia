@@ -62,3 +62,31 @@ test("a release without scenes has no live page, and its old address leads to th
   const page = readFileSync(new URL("../pages/release-notes/live/[version].astro", import.meta.url), "utf8");
   assert.match(page, /if \(!hasLiveNotes\(release\.version\)\) return Astro\.redirect\(`\$\{base\}\/\$\{releasePath\(release\.version\)\}`, 301\);/);
 });
+
+const SIDEBAR = 256;
+const FRAME = 9;
+const length = (css: string, whole: number): number =>
+  Function(`"use strict"; const { min, max } = Math; const clamp = (low, value, high) => max(low, min(value, high)); return ${css
+    .replace(/calc/g, "")
+    .replace(/([\d.]+)%/g, (_, percent) => String((Number(percent) / 100) * whole))
+    .replace(/([\d.]+)px/g, "$1")}`)();
+
+test("every placed panel lies inside one page at the wide and the narrow size of the demo", () => {
+  for (const [version, scenes] of Object.entries(live.SCENES)) {
+    for (const { points, props, steps } of scenes) {
+      const split = [...(steps?.before ?? []), ...(steps?.after ?? [])].some((step) => step.do === "split");
+      for (const { kind, at, when } of props ?? []) {
+        if (kind !== "panel" || !at) continue;
+        for (const whole of [620, 1200]) {
+          const width = length(at.width ?? "min(560px, 100% - 296px)", whole);
+          const right = at.right ? whole - length(at.right, whole) : length(at.left ?? "calc(50% + 124px)", whole) + width / 2;
+          const left = right - width;
+          const middle = (SIDEBAR + whole - FRAME) / 2;
+          const where = `${version}: "${points?.[0]}" ${when} at ${whole}: ${left} to ${right}`;
+          assert.ok(left >= SIDEBAR && right <= whole - FRAME, `${where} leaves the page`);
+          if (split) assert.ok(right <= middle || left >= middle, `${where} covers both pages`);
+        }
+      }
+    }
+  }
+});

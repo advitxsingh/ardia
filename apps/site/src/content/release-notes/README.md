@@ -93,7 +93,8 @@ To give a release its page, add `apps/site/src/data/live/<version>.ts` and list 
   `live.test.ts` fails when one matches nothing.
 - `before` and `after` are the words on the switch, 20 characters at most so they fit a phone.
 - `steps` drives the real browser UI. `after` runs on top of `before`. `types.ts` lists what it can do.
-- `props` draws what the demo can't do, such as a system dialog or a crash. Say only what the note says.
+- `props` draws what the demo can't do, such as a system dialog or a crash. Say only what the note says. A panel with `at`
+  stays inside one page at the demo's wide (1200 px) and narrow (620 px) size, or `live.test.ts` fails.
 - `camera` zooms in and `spot` outlines what changed.
 
 The first scene must already change something. Group small fixes that share a before and after. Look at every scene on
