@@ -25,6 +25,7 @@ use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
+use crate::window::browser_window::popup_focus::{ExtensionPopupKeys as _, PopupKeys};
 use crate::window::chrome::{Chrome, ChromeUi};
 use crate::window::layout::{ChromeLayout, LayoutInput, chrome_layout, little_ardia_layout};
 use crate::window::native_views::NativeViews;
@@ -115,6 +116,7 @@ pub struct LittleArdiaWindowView {
     rename: Entity<TextInput>,
     pub(crate) natives: NativeViews,
     popup_natives: NativeViews,
+    popup_keys: PopupKeys,
     pub(crate) backdrop: BackdropDriver,
     removed: bool,
     page_focus_parked: bool,
@@ -233,6 +235,7 @@ impl LittleArdiaWindowView {
             rename,
             natives: NativeViews::default(),
             popup_natives: NativeViews::default(),
+            popup_keys: PopupKeys::default(),
             backdrop: BackdropDriver::default(),
             removed: false,
             page_focus_parked: false,
@@ -1406,6 +1409,15 @@ impl LittleArdiaWindowView {
             self.page_focus_parked = false;
             self.return_focus_to_page(window, cx);
         }
+        let popup = self.host.extension_popup(&self.window_id);
+        let body = crate::popovers::extensions::popup_body(
+            &mut self.popup_natives,
+            popup.as_ref(),
+            self.look.page_background(),
+            window,
+            cx,
+        );
+        self.hand_keys_to_extension_popup(popup.as_ref(), window, cx);
         let ui = ChromeUi {
             toast_hold: self.toast_hold,
             address_press: self.address_press.clone(),
@@ -1517,16 +1529,8 @@ impl LittleArdiaWindowView {
             nav_center(chrome.layout.window_frame, 1.0),
         );
         let panel_open = self.panel.is_open();
-        let popup = self.host.extension_popup(&self.window_id);
         let panel_priority =
             overlay_layers::command_panel_priority(false, panel_open, popup.is_some());
-        let body = crate::popovers::extensions::popup_body(
-            &mut self.popup_natives,
-            popup.as_ref(),
-            self.look.page_background(),
-            window,
-            cx,
-        );
         let catcher_shown = panel_open || history_menu.is_some() || popup.is_some();
         let panel_layer = crate::omnibox::motion::panel_layer(&chrome, &self.panel, window, cx);
         let menu = self.menu.clone();

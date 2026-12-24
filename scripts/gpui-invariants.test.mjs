@@ -510,7 +510,7 @@ test("every sidebar and bookmarks bar overlay that takes the keyboard gives it b
   }
 });
 
-test("every extension view the browser window hosts takes the keyboard when it opens (#9778, #12474, #9826)", () => {
+test("every extension view a window hosts takes the keyboard when it opens (#9778, #12474, #9826, #15973)", () => {
   const slots = new Set();
   for (const path of files(ui, (path) => path.endsWith(".rs"))) {
     const text = production(read(path));
@@ -528,10 +528,18 @@ test("every extension view the browser window hosts takes the keyboard when it o
   for (const [slot, handoff] of Object.entries(handoffs)) {
     assert.match(view, new RegExp(`self\\.${handoff}\\(`), `BrowserWindowView::render runs ${handoff} for ${slot}`);
     const body = block(modules, new RegExp(`(fn ${handoff}\\([\\s\\S]*?)\\n    \\}\\n\\n    (?:pub|fn)`), handoff);
-    assert.match(body, /popup_natives\.focus_handle\(/, `${handoff} focuses the ${slot} native view, so each OS moves native focus into it`);
+    assert.match(body, /popup_natives(?:\(\))?\.focus_handle\(/, `${handoff} focuses the ${slot} native view, so each OS moves native focus into it`);
     assert.match(body, /window\.focus\(&keys, cx\)/, `${handoff} gives the ${slot} view GPUI focus`);
     assert.match(body, /focus_engine_extension_view\(/, `${handoff} asks the engine to focus the ${slot} WebContents`);
-    assert.match(body, /refocus_page\(/, `${handoff} hands the keyboard back to the page when a focused ${slot} closes`);
+    assert.match(body, /self\.(?:refocus_page|give_keys_back_to_page)\(/, `${handoff} hands the keyboard back to the page when a focused ${slot} closes`);
+  }
+  const popupHosts = files(ui, (path) => path.endsWith(".rs")).filter((path) => /extensions::popup_body\(/.test(production(read(path))));
+  assert.deepEqual(popupHosts.map((path) => path.slice(ui.length + 1)).sort(), ["little_ardia/mod.rs", "window/browser_window.rs"], "a new window that hosts extension popups must hand them the keyboard too");
+  for (const path of popupHosts) {
+    assert.match(production(read(path)), /extensions::popup_body\([^;]*\);\s*self\.hand_keys_to_extension_popup\(popup\.as_ref\(\), window, cx\);/, `${path} hands the keyboard to the extension popup it draws`);
+  }
+  for (const path of ["window/browser_window/popup_focus.rs", "little_ardia/page_focus.rs"]) {
+    assert.match(production(read(`${ui}/${path}`)), /fn give_keys_back_to_page\([^{;]*\{\s*self\.refocus_page\(window, cx\);/, `${path} gives a closed popup's keyboard back through refocus_page`);
   }
   const focusEngine = block(modules, /(fn focus_engine_extension_view[\s\S]*?\n    \})/, "focus_engine_extension_view");
   assert.match(focusEngine, /ExtensionCommand::FocusExtensionView\(/, "an extension view's WebContents is asked to focus once its native view holds the keyboard");

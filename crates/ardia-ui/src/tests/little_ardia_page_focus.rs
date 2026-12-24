@@ -5,11 +5,13 @@ use ardia_state::{Action, NewTab, PageUpdate, TabId, WindowId};
 use gpui::{Focusable as _, TestAppContext, WindowHandle, point, px};
 
 use super::little_ardia_counts::little_ardia;
-use super::support::{InWindow, OpenWindow};
+use super::support::{InWindow, OpenWindow, handle_of};
 use crate::host::UiHost as _;
+use crate::host_data::ExtensionPopupView;
 use crate::little_ardia::LittleArdiaWindowView;
-use crate::mock::MockUiHost;
+use crate::mock::{HostCall, MockUiHost};
 use crate::msg::{MenuTarget, Msg};
+use crate::window::browser_window::popup_focus::ExtensionPopupKeys as _;
 
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -355,4 +357,82 @@ fn a_little_ardia_reload_menu_closes_when_its_tab_closes(cx: &mut TestAppContext
         visual.debug_bounds("context-menu").is_none(),
         "the reload menu closes with its tab"
     );
+}
+
+fn show_popup(
+    host: &Arc<MockUiHost>,
+    handle: Little,
+    cx: &mut TestAppContext,
+    sized: Option<bool>,
+) {
+    host.set_extension_popup(
+        window_id(handle, cx),
+        sized.map(|sized| ExtensionPopupView {
+            extension_id: "icloud-passwords".into(),
+            anchor: None,
+            name: "iCloud Passwords".into(),
+            view: Some(handle_of(0x5100)),
+            size: (320.0, 180.0),
+            content_scale: None,
+            sized,
+        }),
+    );
+    cx.run_until_parked();
+    frames(handle, cx, 4);
+}
+
+fn popup_holds_focus(handle: Little, cx: &mut TestAppContext) -> bool {
+    handle.with_view(cx, |view, window, cx| {
+        view.popup_natives().holds_focus(window, cx)
+    })
+}
+
+fn popup_focus_asks(host: &Arc<MockUiHost>) -> usize {
+    host.calls()
+        .iter()
+        .filter(|call| {
+            matches!(call, HostCall::FocusExtensionView(_, view) if *view == handle_of(0x5100).token())
+        })
+        .count()
+}
+
+#[gpui::test]
+fn a_little_ardia_extension_popup_takes_the_keyboard_and_gives_it_back(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, true);
+    page_takes_the_keys(handle, cx, &tab);
+
+    show_popup(&host, handle, cx, Some(true));
+    assert!(
+        popup_holds_focus(handle, cx),
+        "the popup's autofocus field gets the keys, not the page"
+    );
+    assert_eq!(popup_focus_asks(&host), 1);
+
+    show_popup(&host, handle, cx, None);
+    assert!(
+        page_holds_focus(handle, cx, &tab),
+        "the page gets the keys back when the popup closes"
+    );
+}
+
+#[gpui::test]
+fn a_little_ardia_popup_measuring_itself_leaves_the_address_bar_opened_meanwhile(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, true);
+    page_takes_the_keys(handle, cx, &tab);
+    show_popup(&host, handle, cx, Some(false));
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
+    cx.run_until_parked();
+
+    show_popup(&host, handle, cx, Some(true));
+    assert!(
+        handle.with_view(cx, |view, window, cx| {
+            view.panel.input.focus_handle(cx).is_focused(window)
+        }),
+        "typing keeps reaching the address bar"
+    );
+    assert_eq!(popup_focus_asks(&host), 0);
 }

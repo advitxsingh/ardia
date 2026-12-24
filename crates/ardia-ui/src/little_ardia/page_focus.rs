@@ -1,9 +1,13 @@
 use std::sync::Arc;
 
-use ardia_state::TabId;
-use gpui::{Context, Window};
+use ardia_engine::NativeViewHandle;
+use ardia_state::{TabId, WindowId};
+use gpui::{App, Context, Focusable as _, Window};
 
 use super::LittleArdiaWindowView;
+use crate::host::UiHost;
+use crate::window::browser_window::popup_focus::{ExtensionPopupKeys, PopupKeys};
+use crate::window::native_views::NativeViews;
 
 #[derive(Default)]
 pub(super) struct ViewlessPageAsk {
@@ -132,5 +136,35 @@ impl LittleArdiaWindowView {
                 .state
                 .active_tab(self.window_id.as_str())
                 .is_some_and(|active| active.id == *tab && !active.url.is_empty())
+    }
+}
+
+impl ExtensionPopupKeys for LittleArdiaWindowView {
+    fn popup_keys(&mut self) -> &mut PopupKeys {
+        &mut self.popup_keys
+    }
+
+    fn popup_natives(&self) -> &NativeViews {
+        &self.popup_natives
+    }
+
+    fn popup_owner(&self) -> (Arc<dyn UiHost>, WindowId) {
+        (Arc::clone(&self.host), self.window_id.clone())
+    }
+
+    fn menu_or_prompt_holds_keys(&self, _: &App) -> bool {
+        self.menu_holds_keys() || self.install_on_screen.is_some()
+    }
+
+    fn chrome_yields_to_popup(&self, _: NativeViewHandle, window: &Window, cx: &App) -> bool {
+        window
+            .focused(cx)
+            .is_none_or(|focused| focused == self.focus)
+            || self.natives.holds_focus(window, cx)
+            || (!self.panel.is_open() && self.panel.input.focus_handle(cx).is_focused(window))
+    }
+
+    fn give_keys_back_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refocus_page(window, cx);
     }
 }

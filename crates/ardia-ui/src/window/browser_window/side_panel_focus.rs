@@ -3,6 +3,7 @@ use ardia_state::{TabId, WindowId};
 use gpui::{Context, FocusHandle, Focusable as _, Window};
 
 use super::BrowserWindowView;
+use super::popup_focus::ExtensionPopupKeys as _;
 use crate::host::UiHost;
 use crate::popovers::side_panel::{PANEL_SLOT, Shown, SidePanelView};
 
