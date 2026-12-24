@@ -127,3 +127,4 @@ metal-layer-presentation-outside-renderer third_party/gpui/gpui_macos/src/window
 single-tab-close-ignores-window-policy crates/ardia-ui/src/onboarding/pins.rs::pin_sites_into onboarding closes the duplicate tab it opened itself, never one a person pointed at
 set-modified-read-only crates/ardia-app/src/installed_apps/shims.rs::a_rescan_follows_a_different_shims_folder a Unix-only test ages a folder, which can't be opened for writing
 set-modified-read-only crates/ardia-hotpatch/src/cgu_graph.rs::the_newest_finished_session_is_picked a macOS-only crate ages a folder, which can't be opened for writing
+pasteboard-with-unique-name crates/ardia-app/src/text_services/mac.rs::search_web app code hands its board straight to the system search service, and only tests need a board no other process can share
