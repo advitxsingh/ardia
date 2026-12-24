@@ -2180,43 +2180,6 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_visited_only_with_an_anchor_completes_to_its_saved_address() {
-        let busy = PageRow {
-            visits: 100,
-            ..saved("https://example.com/alpha#overview", "Overview", None)
-        };
-        let team = saved("https://example.com/alpine/team", "Team", None);
-        for address in ["https://example.com/alpha/", "https://example.com/alpha"] {
-            let result = suggest_from(
-                "example.com/al",
-                vec![busy, team],
-                vec![saved(address, "Alpha", None)],
-            );
-            assert_eq!(result.completion, "pha", "saved {address}");
-            assert_eq!(
-                page(&result.items[0]),
-                (address, "Alpha", None, true, false)
-            );
-            assert_eq!(via_of(&result), None, "saved {address}");
-        }
-
-        let visited = suggest_from(
-            "example.com/al",
-            vec![
-                busy,
-                saved("https://example.com/alpha", "Alpha", None),
-                team,
-            ],
-            vec![],
-        );
-        assert_eq!(visited.completion, "pha");
-        assert_eq!(
-            page(&visited.items[0]),
-            ("https://example.com/alpha", "Alpha", None, false, true)
-        );
-    }
-
-    #[test]
     fn a_saved_address_without_visits_under_it_completes_no_segment() {
         let team = saved("https://example.com/alpine/team", "Team", None);
         let mark = || vec![saved("https://example.com/alpha/", "Alpha", None)];

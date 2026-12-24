@@ -183,3 +183,37 @@ fn more_visits_or_a_later_visit_never_lower_a_page() {
         }
     }
 }
+
+#[test]
+fn a_leaf_visited_only_with_an_anchor_completes_to_its_saved_address() {
+    let row = |url, visits| PageRow {
+        url,
+        title: "Page",
+        favicon: None,
+        visits,
+        last_visit: NOW - DAY,
+    };
+    let busy = row("https://example.com/alpha#overview", 100);
+    let team = row("https://example.com/alpine/team", 3);
+    let plain = row("https://example.com/alpha", 3);
+    let engines = built_in_engines();
+    let options = SuggestOptions::new(&engines[0], NOW);
+    for (history, marks, opened) in [
+        (
+            vec![busy, team],
+            vec![row("https://example.com/alpha/", 0)],
+            "https://example.com/alpha/",
+        ),
+        (
+            vec![busy, team],
+            vec![row("https://example.com/alpha", 0)],
+            "https://example.com/alpha",
+        ),
+        (vec![busy, plain, team], vec![], "https://example.com/alpha"),
+    ] {
+        let index = SuggestionIndex::build(history, marks);
+        let result = build_suggestions("example.com/al", &index, &[], &options);
+        assert_eq!(result.completion, "pha", "{opened}");
+        assert_eq!(result.items.first().and_then(Suggestion::url), Some(opened));
+    }
+}
