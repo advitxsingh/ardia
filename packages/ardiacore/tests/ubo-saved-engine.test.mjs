@@ -580,3 +580,22 @@ test("a load that fails after it emptied the engine is tried once more before he
     if (failures === 1) assert.deepEqual(plain(first.network.active).toSorted(), [...lists, "||memory.example^"].toSorted());
   }
 });
+
+test("a load in place that fails after a silent worker isn't handed to a worker again while requests wait", async (t) => {
+  const source = await sources(t);
+  if (!source) return;
+  const first = start(source, { builder: { fails: "silent" } });
+  void first.µb.start();
+  await first.time.runTo(10_000);
+  first.µb.inMemoryFilters.push("||memory.example^");
+  const apply = first.µb.applyCompiledFilters;
+  let left = 1;
+  first.µb.applyCompiledFilters = (content) => {
+    if (content.includes("memory") && left-- > 0) throw new Error("can't be applied");
+    apply(content);
+  };
+  void first.µb.loadFilterLists();
+  await first.time.runTo(200_000);
+  assert.deepEqual(plain(first.network.active).toSorted(), [...lists, "||memory.example^"].toSorted());
+  assert.deepEqual([first.holds.longest, first.holds.depth, first.workers.size], [0, 0, 0]);
+});
