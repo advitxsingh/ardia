@@ -175,6 +175,8 @@ pub(super) fn decide_navigation(
         handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
         if still_loading(web) {
             stop_load(delegate, web);
+        } else if unsafe { action.navigationType() } != WKNavigationType::BackForward {
+            repair_list(delegate, web);
         }
         return;
     }

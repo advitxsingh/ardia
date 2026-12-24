@@ -1779,6 +1779,18 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             );
         }
 
+        let twice = StoppedMove::new(server, "stop-twice", &between, page::go_back);
+        page::load(&twice.tab, &here("next"));
+        page::stop(&twice.tab);
+        let kept = page::stop_waits_for_start_for_test(&twice.tab);
+        run.check(
+            "an address opened and stopped right after Stop leaves the history list on the shown page",
+            kept && twice.trail_becomes("a unreached [b]")
+                && wait(5, || !services::page_loading(&twice.tab))
+                && twice.lands_on(page::go_back, "/stop-unreached"),
+        );
+        page::close(&twice.tab);
+
         let link = StoppedMove::new(server, "stop-link", &between, page::go_back);
         page::stop(&link.tab);
         run.check(
