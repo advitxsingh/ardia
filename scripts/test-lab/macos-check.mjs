@@ -235,8 +235,10 @@ export async function runCheck(options) {
       request: (method, params) => client.request(++requestId, method, params),
       launchedAt,
       alive: () => {
-        if (run("kill", ["-0", String(main)]).status !== 0) throw new Error(`Ardia (pid ${main}) exited before it drew its first frame; log ${log}`);
+        if (run("kill", ["-0", String(main)]).status !== 0) throw new Error(`Ardia (pid ${main}) exited before it drew its first frame`);
       },
+    }).catch((error) => {
+      throw new Error(`${error.message}; log ${log}`);
     });
     results.push(...firstFrame.lines);
     const opened = await client.request(++requestId, "new_tab", { url: server.url });

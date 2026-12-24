@@ -240,7 +240,7 @@ test("every lab program that opens a tab waits for the first frame before it", (
     .map(({ name, parentPath }) => ({ name, parts: readFileSync(join(parentPath, name), "utf8").split(/["']new_tab\b/) }))
     .filter(({ parts }) => parts.length > 1);
   assert.ok(programs.some(({ name }) => name === "macos-check.mjs"));
-  for (const { name, parts } of programs) assert.ok(/waitForFirstFrame\(|first_frame_drawn/.test(parts[0]), `${name} sends new_tab without waiting for the first frame`);
+  for (const { name, parts } of programs) assert.ok(/await waitForFirstFrame\(|first_frame_drawn/.test(parts[0]), `${name} sends new_tab without waiting for the first frame`);
 });
 
 test("run-linux.sh validates its sources, modes and release tags before touching a host", () => {
