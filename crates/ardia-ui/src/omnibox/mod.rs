@@ -398,53 +398,42 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
 }
 
 impl CommandPanel {
-    fn refresh_actions(&mut self, state: &BrowserState, cx: &gpui::App) {
-        if self.actions.is_empty() {
-            let window = self.action_window.as_ref().map(|id| id.as_str());
-            keybindings::with_hint_map(state, |map, platform, key| {
-                let prepare = |mut action: CommandAction| {
-                    action.hint = map
-                        .primary(&action.id)
-                        .map(|shortcut| shortcut.format(platform));
-                    PreparedAction::new(action)
-                };
-                if self
-                    .base_actions
-                    .as_ref()
-                    .is_none_or(|(seen, private, _)| *seen != key || *private != self.incognito)
-                {
-                    let actions = base_actions(platform, self.incognito)
-                        .into_iter()
-                        .map(prepare)
-                        .collect();
-                    self.base_actions = Some((key, self.incognito, actions));
-                }
-                if let Some((_, _, base)) = &self.base_actions {
-                    self.actions.extend_from_slice(base);
-                }
-                self.actions
-                    .extend(window_actions(state, window).into_iter().map(prepare));
-            });
-            self.actions.extend(
-                organize::organize_actions(state, window)
+    fn refresh_actions(&mut self, state: &BrowserState, owner: &WindowId, cx: &gpui::App) {
+        let window = Some(owner)
+            .filter(|id| state.window(id.as_str()).is_some())
+            .or(self.action_window.as_ref())
+            .map(|id| id.as_str());
+        self.actions.clear();
+        keybindings::with_hint_map(state, |map, platform, key| {
+            let prepare = |mut action: CommandAction| {
+                action.hint = map
+                    .primary(&action.id)
+                    .map(|shortcut| shortcut.format(platform));
+                PreparedAction::new(action)
+            };
+            if self
+                .base_actions
+                .as_ref()
+                .is_none_or(|(seen, private, _)| *seen != key || *private != self.incognito)
+            {
+                let actions = base_actions(platform, self.incognito)
                     .into_iter()
-                    .map(PreparedAction::new),
-            );
-        }
-        let fresh = crate::plugins::commands::actions(self.incognito, cx);
-        let is_plugin = |action: &&CommandAction| crate::plugins::commands::is_action(&action.id);
-        if self
-            .actions
-            .iter()
-            .map(|p| p.action())
-            .filter(is_plugin)
-            .eq(fresh.iter())
-        {
-            return;
-        }
-        self.actions.retain(|p| !is_plugin(&p.action()));
-        self.actions
-            .extend(fresh.into_iter().map(PreparedAction::new));
+                    .map(prepare)
+                    .collect();
+                self.base_actions = Some((key, self.incognito, actions));
+            }
+            if let Some((_, _, base)) = &self.base_actions {
+                self.actions.extend_from_slice(base);
+            }
+            self.actions
+                .extend(window_actions(state, window).into_iter().map(prepare));
+        });
+        self.actions.extend(
+            organize::organize_actions(state, window)
+                .into_iter()
+                .chain(crate::plugins::commands::actions(self.incognito, cx))
+                .map(PreparedAction::new),
+        );
     }
 }
 
@@ -725,7 +714,6 @@ impl CommandPanel {
         self.typed = text.to_owned();
         self.hero_tab = None;
         self.action_window = state.focus_order.first().cloned();
-        self.actions.clear();
         let incognito = self.incognito;
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
@@ -756,7 +744,6 @@ impl CommandPanel {
         self.edited = !saved.is_empty();
         self.hero_tab = Some(tab.clone());
         self.action_window = state.tab(tab.as_str()).map(|t| t.window_id.clone());
-        self.actions.clear();
         self.input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_placeholder(placeholder(None, incognito), cx);
@@ -897,7 +884,7 @@ impl CommandPanel {
                 self.defer_rows();
                 return;
             };
-            self.refresh_actions(state, cx);
+            self.refresh_actions(state, window, cx);
             Some(indexed)
         } else {
             None
@@ -2176,7 +2163,7 @@ mod tests {
     fn the_command_bar_offers_commands_with_their_shortcuts(cx: &mut gpui::TestAppContext) {
         let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
         let mut panel = cx.update(CommandPanel::new);
-        cx.update(|cx| panel.refresh_actions(&state, cx));
+        cx.update(|cx| panel.refresh_actions(&state, &WindowId::new("none"), cx));
         let actions: Vec<_> = panel.actions.iter().map(|p| p.action()).collect();
         let new_tab = actions.iter().find(|a| a.id == "newTab").expect("new tab");
         assert_eq!(new_tab.title, "New Tab");
@@ -2425,13 +2412,15 @@ mod tests {
             .unwrap();
         let mut panel = cx.update(CommandPanel::new);
         panel.open = true;
-        panel.actions = vec![PreparedAction::new(CommandAction {
+        let maps = PreparedAction::new(CommandAction {
             id: "maps".into(),
             title: "Maps".into(),
             keywords: vec!["link".into()],
             hint: None,
             icon: None,
-        })];
+        });
+        let key = keybindings::with_hint_map(&state, |_, _, key| key);
+        panel.base_actions = Some((key, false, vec![maps]));
         let type_text = |panel: &mut CommandPanel, text: &str, cx: &mut gpui::App| {
             for end in 1..=text.len() {
                 panel.input.update(cx, |input, cx| {
