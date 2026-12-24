@@ -2914,31 +2914,14 @@ mod macos {
             }
         }));
 
-        let left_arrow = unsafe {
-            let characters = ns_string(c"\u{F702}");
-            let window_number: isize = msg_send![&*host_window, windowNumber];
-            let event: *mut AnyObject = msg_send![
-                class!(NSEvent),
-                keyEventWithType: 10usize,
-                location: Point { x: 0., y: 0. },
-                modifierFlags: (1usize << 23) | (1usize << 21),
-                timestamp: 0f64,
-                windowNumber: window_number,
-                context: ptr::null_mut::<AnyObject>(),
-                characters: &*characters,
-                charactersIgnoringModifiers: &*characters,
-                isARepeat: Bool::NO,
-                keyCode: 123u16
-            ];
-            Retained::retain(event).expect("a key event")
-        };
         unsafe {
-            let _: () = msg_send![gpui_view, keyDown: &*left_arrow];
+            let _: () =
+                msg_send![gpui_view, keyDown: &*key_event(&host_window, c"\u{7F}", 51, false)];
         }
         assert_eq!(
             *keys.borrow(),
-            ["left"],
-            "AppKit's moveLeft: reaches GPUI's bindings as the left key, once"
+            ["backspace"],
+            "AppKit's deleteBackward: reaches GPUI's bindings as the backspace key, once"
         );
 
         unsafe {
@@ -3036,7 +3019,9 @@ mod macos {
             move |input| {
                 let mut bound = false;
                 if let PlatformInput::KeyDown(key_down) = input {
-                    bound = key_down.keystroke.modifiers.platform && key_down.keystroke.key == "l";
+                    let keystroke = &key_down.keystroke;
+                    bound = keystroke.modifiers.platform && keystroke.key == "l"
+                        || keystroke.key == "right";
                     keys.borrow_mut().push(key_down.keystroke.key.clone());
                 }
                 DispatchEventResult {
@@ -3084,8 +3069,8 @@ mod macos {
             "command key equivalents never reach doCommandBySelector:"
         );
 
-        let left_arrow = unsafe {
-            let characters = ns_string(c"\u{F702}");
+        let arrow = |key: &CStr, key_code: u16| unsafe {
+            let characters = ns_string(key);
             let window_number: isize = msg_send![&*host_window, windowNumber];
             let event: *mut AnyObject = msg_send![
                 class!(NSEvent),
@@ -3098,12 +3083,19 @@ mod macos {
                 characters: &*characters,
                 charactersIgnoringModifiers: &*characters,
                 isARepeat: Bool::NO,
-                keyCode: 123u16
+                keyCode: key_code
             ];
             Retained::retain(event).expect("a key event")
         };
         unsafe {
-            let _: () = msg_send![gpui_view, keyDown: &*left_arrow];
+            let _: () = msg_send![gpui_view, keyDown: &*arrow(c"\u{F703}", 124)];
+        }
+        assert!(
+            TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
+            "a bound arrow key skips AppKit's input context while nothing is composed"
+        );
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*arrow(c"\u{F702}", 123)];
         }
         assert_eq!(
             TEXT_COMMANDS.with_borrow(|commands| commands.clone()),
