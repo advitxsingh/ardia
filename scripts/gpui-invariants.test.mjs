@@ -1798,6 +1798,8 @@ test("a WebKit history repair is refused before anything else decides, by its ow
     assert.match(body(file, name), /\bkept_address\s*\.\s*take\s*\(\)[^]*\bsend_kept_load\s*\(/,
       `${name} ends the repair, so it must send the request held for it`);
   }
+  assert.match(body("gate.rs", "note_sent"), /\blet\s+kept\s*=[^;]*\bkept_address\s*\.\s*take\s*\(\)[^;]*;[^]*\bqueue_navigation\s*\(\)[^]*\bif\s+kept\s*\{\s*let\s+held\s*=[^;]*\bkept_load\s*;\s*let\s+reload\s*=[^;]*\|held\|\s*held\s*\.\s*next\s*\.\s*is_none\s*\(\)\s*\)\s*;\s*if\s+reload\s*&&\s*load_kept\s*\(\s*delegate\s*\)\s*\{[^{}]*\bfirst_load\s*\.\s*drop_own\s*\(\)\s*;\s*\}\s*send_kept_load\s*\(\s*delegate\s*\)\s*;\s*\}\s*\}\s*\}$/,
+    "an error page that ends the repair replaces the page a held Reload was for, and that Reload would open the failing address: disarm it only while it's the newest request, and still send a held address (#15948)");
   const addresses = maskLiterals(production(read(`${folder}/navigation.rs`)));
   assert.deepEqual([...addresses.matchAll(/(?<!\bfn )\bnext_url\(/g)].map((call) => innermost(braceSpans(addresses, /\bfn\s+(\w+)\b/g), call.index)?.name), ["snapshot"],
     "only the address the tab reports may be the one still waiting: popups, permissions, logins and messages belong to the page on screen");

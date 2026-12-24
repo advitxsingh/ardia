@@ -162,6 +162,14 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
             delegate.queue_navigation();
         }
         if kept {
+            let held = &delegate.ivars().kept_load;
+            let reload = held
+                .borrow()
+                .as_ref()
+                .is_some_and(|held| held.next.is_none());
+            if reload && load_kept(delegate) {
+                delegate.ivars().first_load.drop_own();
+            }
             send_kept_load(delegate);
         }
     }
