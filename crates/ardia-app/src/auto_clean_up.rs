@@ -409,19 +409,20 @@ mod tests {
         use ardia_ui::sidebar::clean_up_upsell::{UNDO_PREFIX, can_undo, clean_up_now};
 
         let _scope = crate::control_scope::ControlScope::isolated();
-        let world = crate::tab_lifecycle::tests::World::new(5);
+        let world = crate::tab_lifecycle::tests::World::new(6);
         let store = world.app.store();
         let window = store.snapshot().tabs[&world.front].window_id.clone();
         for (tab, codes) in world.hidden.iter().zip([
             vec![7, 26],
             vec![7, 101],
             vec![104],
+            vec![-1],
             vec![7, 104],
             vec![7, 13],
         ]) {
             world.engine.set_soft_keeps(world.engine_tab(tab), codes);
         }
-        let (kept, old) = world.hidden.split_at(3);
+        let (kept, old) = world.hidden.split_at(4);
         let listed = |tab: &TabId| store.snapshot().tabs.contains_key(tab);
         let clean_up_after = |minutes: f64| {
             store

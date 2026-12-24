@@ -2,7 +2,7 @@ use ardia_engine::EngineError;
 use ardia_state::TabId;
 use ardia_state::pin_share::live_page_of;
 
-use super::engine_codes::may_hold_unsaved_work;
+use super::engine_codes::{may_hold_unsaved_work, page_went_unchecked};
 use super::is_awake_engine_tab;
 use crate::coordinator::AppCoordinator;
 
@@ -26,8 +26,15 @@ impl AppCoordinator {
                 }
                 *id
             };
-            match engine.sleep_if_hidden(engine_tab, LONGEST_HIDDEN_SECONDS) {
-                Ok(kept_by) => !may_hold_unsaved_work(&kept_by),
+            let safe = match engine.sleep_if_hidden(engine_tab, LONGEST_HIDDEN_SECONDS) {
+                Ok(kept_by) if may_hold_unsaved_work(&kept_by) => Ok(false),
+                Ok(kept_by) if page_went_unchecked(&kept_by) => {
+                    engine.tab_info(engine_tab).map(|info| info.discarded)
+                }
+                answer => answer.map(|_| true),
+            };
+            match safe {
+                Ok(safe) => safe,
                 Err(EngineError::UnknownTab(_)) => true,
                 Err(problem) => {
                     log::debug!("{tab} isn't cleaned up, its page couldn't be checked: {problem}");
