@@ -158,7 +158,12 @@ struct DuoBrowsing: View {
     if DuoSidebarState.leavesDeck(hiding: !shown, surface: model.shell.surface, selected: model.selectedTab) {
       model.send(.closeDeck(selectedHasPage: false), by: model.shell.search == nil ? .person : .app)
     }
-    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) { sidebar.show(shown) }
+    guard sidebar.isShown != shown else { return }
+    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) {
+      sidebar.show(shown)
+    } completion: {
+      sidebar.finishHiding()
+    }
   }
 
   @ViewBuilder

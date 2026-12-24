@@ -2643,7 +2643,11 @@ fn paint_entity_view(
         ViewPrepaint::Built {
             element,
             record: None,
-        } => element.paint(window, cx),
+        } => {
+            let writes_start = cx.entities.write_generation();
+            element.paint(window, cx);
+            crate::fast::layers::reuse::own_paint_writes(window, global_id, writes_start, cx);
+        }
         ViewPrepaint::Built {
             element,
             record: Some(record),
