@@ -300,6 +300,24 @@ test("macOS attached tests wait for a drawable before asserting a draw, and wait
   assert.match(drawn, /wait_for_drawable\(window\)[\s\S]*window\.draw\(scene\)/, `${attached}: drawn() waits for the drawable, then draws`);
 });
 
+test("macOS attached tests never drop a draw's result outside the helper that allows a skipped frame", () => {
+  const files = ["third_party/gpui/gpui_platform/tests/attached_macos.rs", ...rust("third_party/gpui/gpui_platform/tests/macos")];
+  const skipHelper = "draw_if_ready";
+  const statementDraw = /(?<=[;{}]\s*)\b[\w.]+\s*\.draw(?=\()/g;
+  const droppedDraws = ({ name, body }) => [...body.matchAll(statementDraw)].flatMap((match) => {
+    const open = match.index + match[0].length;
+    const args = expressionAt(body, open);
+    return /^\s*;/.test(body.slice(open + args.length)) ? [`${name}: ${match[0]}${args}`] : [];
+  });
+  for (const path of files) {
+    assert.deepEqual(
+      rustFns(withoutComments(read(path))).filter(({ name }) => name !== skipHelper).flatMap(droppedDraws),
+      [],
+      `${path}: these functions ignore whether the window drew; use draw_frame(), which waits for a drawable and fails on a skipped frame, or ${skipHelper}() where a skip is fine`,
+    );
+  }
+});
+
 test("sliding snapshots key PiP badges by tab instead of disabling reuse globally", () => {
   for (const path of rust("crates")) {
     const text = read(path);

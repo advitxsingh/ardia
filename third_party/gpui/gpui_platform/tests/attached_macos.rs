@@ -442,7 +442,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         unsafe {
             let name = ns_string(c"NSWindowDidChangeOcclusionStateNotification");
             let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
@@ -486,7 +486,7 @@ mod macos {
             while logged_frames(&log) <= HIDDEN_FILM_DRAWS
                 && filming.elapsed() < HIDDEN_FILM_DEADLINE
             {
-                window.draw(&scene);
+                draw_if_ready(&*window, &scene);
                 run_main_queue(0.02);
             }
             let logged = logged_frames(&log);
@@ -550,9 +550,23 @@ mod macos {
         assert_eq!(finished.get(), 1, "foreground window teardown stalled");
     }
 
+    #[track_caller]
     fn drawn(window: &dyn PlatformWindow, scene: &Scene) -> bool {
         gpui_macos::wait_for_drawable(window).expect("a drawable to draw into");
         window.draw(scene)
+    }
+
+    #[track_caller]
+    fn draw_frame(window: &dyn PlatformWindow, scene: &Scene) {
+        assert!(
+            drawn(window, scene),
+            "the window skipped the frame: {}",
+            window.debug_state()
+        );
+    }
+
+    fn draw_if_ready(window: &dyn PlatformWindow, scene: &Scene) {
+        window.draw(scene);
     }
 
     fn run_main_queue(seconds: f64) {
@@ -1079,7 +1093,7 @@ mod macos {
             let effect = &scene.visual_effect_regions[0];
             assert!(effect.order > scene.attached_native_views().next().unwrap().order);
             assert!(scene.liquid_glass_regions[0].order > effect.order);
-            window.draw(&scene);
+            draw_frame(&*window, &scene);
             finish_single_present(&*window);
         };
         let stacked = || {
@@ -1395,7 +1409,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(7, scaled(0., 0., 1200., 1000.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
 
         let first_responder =
@@ -1555,7 +1569,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(11, scaled(0., 0., 1600., 1200.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
 
         let info: Retained<AnyObject> = unsafe { msg_send![dragging_info_class(), new] };
@@ -1868,7 +1882,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(13, scaled(0., 0., 400., 1200.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
 
         let hit_at = |x: f64| -> *mut AnyObject {
@@ -1990,7 +2004,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(15, scaled(0., 0., 400., 1200.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
 
         for x in [600., 50.] {
             run_main_queue(0.3);
@@ -2152,7 +2166,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(14, scaled(0., 0., 400., 1200.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
 
         let gesture = |handled: bool| {
@@ -2251,7 +2265,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(scaled_page);
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
 
         let container: *mut AnyObject = unsafe { msg_send![&*page, superview] };
@@ -2319,7 +2333,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(15, device_bounds(200., 150., 400., 300.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
         let alpha: f64 = unsafe { msg_send![container, alphaValue] };
         let bounds: Rect = unsafe { msg_send![container, bounds] };
@@ -2365,7 +2379,7 @@ mod macos {
                 ),
             ));
             scene.finish();
-            window.draw(&scene);
+            draw_frame(&*window, &scene);
             finish_single_present(&*window);
         };
         let frame_of = |view: *const AnyObject| -> Rect { unsafe { msg_send![view, frame] } };
@@ -2537,7 +2551,7 @@ mod macos {
                 ),
             ));
             scene.finish();
-            window.draw(&scene);
+            draw_frame(window, &scene);
             finish_single_present(window);
         };
         let frame_of = |view: *const AnyObject| -> Rect { unsafe { msg_send![view, frame] } };
@@ -3351,7 +3365,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_primitive(page_view(8, scaled(0., 0., 1200., 1000.)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         finish_single_present(&*window);
         window.set_focused_native_view(Some(page_id));
         let first_responder: *mut AnyObject = unsafe { msg_send![&*host_window, firstResponder] };
@@ -3497,7 +3511,7 @@ mod macos {
         scene.insert_liquid_glass(region(1, scaled(40., 40., 400., 200.), Some(3)));
         scene.insert_liquid_glass(region(2, scaled(500., 40., 200., 200.), Some(3)));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         drop(window);
         drop(attachment);
         drain_window_teardown(platform.as_ref());
@@ -3892,7 +3906,7 @@ mod macos {
                 scene.insert_visual_effect(material_region(scaled(500., 40., 200., 200.), alpha));
             }
             scene.finish();
-            window.draw(&scene);
+            draw_frame(&*window, &scene);
         };
         let before = presents(&*window);
         let steps: [(&str, Option<f32>, Option<f32>, u64); 8] = [
@@ -3940,7 +3954,7 @@ mod macos {
                 scene.insert_primitive(page_view(11, scaled(x, 40., 600. - x, 500.)));
             }
             scene.finish();
-            window.draw(&scene);
+            draw_frame(&*window, &scene);
         };
         let before = presents(&*window);
         let steps: [(&str, Option<f32>, u64); 6] = [
@@ -4650,7 +4664,7 @@ mod macos {
                 .expect("the window reports its pending presents")
         };
         let draw = || {
-            window.draw(&scene);
+            draw_frame(&*window, &scene);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
             while pending() > 0 && std::time::Instant::now() < deadline {
                 run_main_queue(0.02);
@@ -5303,7 +5317,7 @@ mod macos {
                 }
                 next.set(step + 1);
                 let before = composited_frames();
-                unsafe { (*window_ptr).draw(&sliding_fade(step, scale)) };
+                unsafe { draw_if_ready(&*window_ptr, &sliding_fade(step, scale)) };
                 let on_link =
                     unsafe { (*window_ptr).debug_state()["frame_source"]["attached"] == true };
                 if composited_frames() > before {
@@ -5648,7 +5662,7 @@ mod macos {
         .expect("native views attach to a GPUI window");
         let mut empty = Scene::default();
         empty.finish();
-        window.draw(&empty);
+        draw_frame(&*window, &empty);
         park_unseen(&*window);
         let scale = window.scale_factor();
         for (step, [x, y, width, height]) in [
@@ -5716,7 +5730,7 @@ mod macos {
             let scene = scene.clone();
             move |_| {
                 if let Some(window) = window.upgrade() {
-                    window.draw(&scene);
+                    draw_if_ready(&*window, &scene);
                     redrew();
                 }
             }
@@ -5828,7 +5842,7 @@ mod macos {
                 } else {
                     settled()
                 };
-                window.draw(&scene);
+                draw_if_ready(&*window, &scene);
                 if options.target_presented_at.is_some() {
                     link_frames.set(link_frames.get() + 1);
                     if placed(&*window) != before {
@@ -6631,7 +6645,7 @@ mod macos {
         ));
         scene.insert_primitive(solid_quad(scaled(0., 0., 100., 100.), gpui::blue()));
         scene.finish();
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
 
         let started = std::time::Instant::now();
         let full = window
@@ -6664,7 +6678,7 @@ mod macos {
         assert!(window.render_to_image(&scene, 0.).is_err());
         assert!(window.render_to_image(&scene, 1.5).is_err());
 
-        window.draw(&scene);
+        draw_frame(&*window, &scene);
         println!(
             "attached_macos: render_to_image {device_width}x{device_height} took {full_took:?}, half took {half_took:?}"
         );
@@ -6722,7 +6736,7 @@ mod macos {
                 });
             }
             scene.finish();
-            window.draw(&scene);
+            draw_frame(&*window, &scene);
             let image = window
                 .render_to_float_image(&scene, 1.)
                 .expect("a window renders its scene in float");
