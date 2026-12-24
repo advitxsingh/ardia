@@ -1080,8 +1080,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     doesn't see new releases until Ardia is on Flathub (#3645, the submission kit is [flathub.md](flathub.md));
     existing bundle installs keep their disabled origin after publication and need to migrate to Flathub
     ([flathub.md](flathub.md) › What changes in Ardia) before `flatpak update` updates them. Saving the
-    Recovery Kit, showing the sync code and words, showing and exporting saved passwords and showing card numbers don't
-    work in the Flatpak (#15604).
+    Recovery Kit, showing the sync code and words, showing, editing, deleting and exporting saved passwords and
+    showing card numbers don't work in the Flatpak (#15604). Saved passwords are still filled in on websites.
 
   `scripts/linux/flatpak-install-test.sh <bundle>` installs the bundle as an ordinary user in privileged
   `ubuntu:24.04` and `fedora:43` containers: the runtime comes from Flathub, the ref is `app/dev.ardia.Ardia/x86_64/stable`
