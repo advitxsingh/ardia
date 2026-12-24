@@ -86,18 +86,20 @@ impl LockWait {
         let mut read = read_regular(path, up_to);
         let started = (self.clock)();
         let in_time = || (self.clock)().saturating_duration_since(started) <= LIMIT;
+        let mut failed = false;
         for _ in 0..PAUSES {
             let held = match &read {
                 Err(e) if (self.held)(e) => true,
                 Err(_) if in_time() && !not_a_regular_file(path) => false,
                 _ => break,
             };
+            failed |= !held;
             (self.pause)(PAUSE);
             if !held && !in_time() {
                 break;
             }
             match read_regular(path, up_to) {
-                Ok(None) if !held => {}
+                Ok(None) if failed => {}
                 again => read = again,
             }
         }

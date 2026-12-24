@@ -58,13 +58,6 @@ fn no_access(path: &Path) -> Release {
 }
 
 #[cfg(unix)]
-fn removed_later(path: &Path) -> Release {
-    drop(no_access(path));
-    let path = path.to_path_buf();
-    Box::new(move || fs::remove_file(path).unwrap())
-}
-
-#[cfg(unix)]
 const LOCKS: [(Lock, i32); 1] = [(no_access, libc::EACCES)];
 #[cfg(unix)]
 const HELD: fn(&io::Error) -> bool = |e| e.kind() == io::ErrorKind::PermissionDenied;
@@ -160,7 +153,7 @@ fn unreadable(
     slow: Duration,
 ) -> Locked {
     let mut locked = locked(files, name, lock, released_at);
-    locked.data.locks.held = platform::held_by_another_program;
+    locked.data.locks.held = |_| false;
     locked.data.locks.clock = clock(&locked.pauses, slow);
     TRIES.set(Vec::new());
     locked
@@ -290,7 +283,6 @@ fn a_session_that_never_reads_is_not_tried_past_the_limit() {
             (Duration::from_millis(300), 4),
             (Duration::from_secs(10), 2),
         ] {
-            let tries = if cfg!(windows) { PAUSES + 1 } else { tries };
             let locked = unreadable(&files, SESSION, lock, usize::MAX, slow);
             let (url, loaded) = open(&locked.data);
             assert_eq!(url, "https://older.example/");
@@ -306,14 +298,25 @@ fn a_session_that_never_reads_is_not_tried_past_the_limit() {
 
 #[cfg(unix)]
 #[test]
-fn a_session_that_fails_to_read_and_then_vanishes_opens_the_backup() {
+fn a_session_that_fails_to_read_then_is_locked_and_vanishes_opens_the_backup() {
     if reads_anything() {
         return;
     }
     let (newest, older) = (session("newest"), backup("older"));
     let files = [(SESSION, newest.as_str()), (BACKUP, older.as_str())];
-    let lock = (removed_later as Lock, libc::EACCES);
-    let locked = unreadable(&files, SESSION, lock, 2, Duration::ZERO);
+    let mut locked = unreadable(&files, SESSION, LOCKS[0], usize::MAX, Duration::ZERO);
+    let (path, pauses) = (locked.data.path(SESSION).unwrap(), Mutex::new(0));
+    locked.data.locks.held = |e| e.raw_os_error() == Some(libc::ELOOP);
+    locked.data.locks.pause = Arc::new(move |_| {
+        let mut pauses = pauses.lock();
+        *pauses += 1;
+        if *pauses <= 2 {
+            fs::remove_file(&path).unwrap();
+        }
+        if *pauses == 1 {
+            std::os::unix::fs::symlink(&path, &path).unwrap();
+        }
+    });
     let (url, loaded) = open(&locked.data);
     assert!(!locked.data.exists(SESSION));
     assert_eq!(url, "https://older.example/");
