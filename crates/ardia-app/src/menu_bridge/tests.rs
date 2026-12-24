@@ -374,6 +374,7 @@ fn chrome_command_reports_false_engine_result_as_not_run() {
 
 #[test]
 fn moving_a_private_tab_to_a_new_window_is_refused_before_a_window_opens() {
+    let _scope = crate::control_scope::ControlScope::isolated();
     let app = routed_app();
     let open_page = |window: &WindowId| {
         let tab = app
