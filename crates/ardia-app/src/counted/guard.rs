@@ -151,7 +151,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("recorder/macos.rs drive executor", "per-event"),
     ("report.rs finish_trace thread", "no-telemetry"),
     ("report.rs save_draft thread", "no-telemetry"),
-    ("auto_clean_up.rs start_with thread", "token-captured"),
+    ("auto_clean_up.rs start_timer thread", "token-captured"),
     (
         "saved_history.rs restore_saved_history thread",
         "no-telemetry",
@@ -210,10 +210,6 @@ const REVIEWED: &[(&str, &str)] = &[
     (
         "system_permissions/macos.rs ask_for_notifications block",
         "no-telemetry",
-    ),
-    (
-        "system_state/linux.rs start_notifications thread",
-        "per-event",
     ),
     (
         "system_state/macos.rs start_notifications block",
@@ -352,7 +348,6 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("control_doorbell/queue.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
     ("control_ops/devtools.rs CLOSED_UNSEEN", "data"),
-    ("control_ops/devtools.rs HeldEvents", "data"),
     ("control_ops/logpoints.rs HELD", "data"),
     ("coordinator.rs events_ahead", "data"),
     ("coordinator.rs jobs", "token-captured"),
