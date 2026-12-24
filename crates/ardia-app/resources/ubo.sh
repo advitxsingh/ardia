@@ -1394,6 +1394,28 @@ patch("js/storage.js",
                     }
 """)
 patch("js/storage.js",
+      "        broadcast({\n            what: 'assetUpdated',\n            key: details.assetKey,\n            cached,\n",
+      r"""        if ( [ 'assets.json', 'ublock-badlists' ].includes(details.assetKey) ) { this.ardiaListEdits += 1; }
+        broadcast({
+            what: 'assetUpdated',
+            key: details.assetKey,
+            cached,
+""")
+patch("js/storage.js",
+      "    return io.put(this.userFiltersPath, content);\n",
+      r"""    const stored = await io.put(this.userFiltersPath, content);
+    this.removeCompiledFilterList(this.userFiltersPath);
+    return stored;
+""")
+patch("js/storage.js",
+      "    const newAvailableLists = {};\n",
+      r"""    const badlists = this.badLists.size === 0 &&
+        await io.get('ublock-badlists', { favorLocal: true });
+    const newAvailableLists = {};
+""")
+patch("js/storage.js", "registeredAssets, badlists ] = await", "registeredAssets ] = await")
+patch("js/storage.js", "        this.badLists.size === 0 ? io.get('ublock-badlists', { favorLocal: true }) : false,\n", "")
+patch("js/storage.js",
       "        this.selfieManager.destroy();\n        return;\n",
       r"""        const leavesEngineCurrent = cached &&
             details.assetKey !== 'ublock-badlists' &&
@@ -1406,8 +1428,23 @@ patch("js/storage.js",
       "    let suspended = false;\n",
       r"""    let suspended = false;
     let again = false;
+    let loadedFrom;
+    let reading = [];
     let listUpdates = 0;
     let listUpdatesSeen = 0;
+
+    const loadsFrom = ( ) => JSON.stringify([
+        µb.selectedFilterLists.toSorted(),
+        µb.inMemoryFilters,
+        µb.userSettings,
+        µb.hiddenSettings,
+        µb.ardiaListEdits,
+    ]);
+
+    µb.ardiaLoadAgainIfChanged = ( ) => {
+        if ( µb.readyToFilter !== true || loadedFrom === undefined ) { return; }
+        again ||= loadsFrom() !== loadedFrom;
+    };
 
     µb.ardiaListUpdated = ( ) => {
         listUpdates += 1;
@@ -1421,24 +1458,41 @@ patch("js/storage.js",
         }
 """)
 patch("js/storage.js",
-      "        µb.compiledFormatChanged = false;\n\n        loadingPromise = undefined;\n",
-      "        µb.compiledFormatChanged = false;\n")
+      "\n        loadingPromise = undefined;\n",
+      "")
+patch("js/storage.js",
+      "        if ( vAPI.Net.canSuspend() && µb.readyToFilter ) {\n",
+      "        if ( vAPI.Net.canSuspend() && µb.readyToFilter && suspended === false ) {\n")
+patch("js/storage.js", "        const toLoad = [];\n", "        const toLoad = reading = [];\n")
 patch("js/storage.js",
       r"""    µb.loadFilterLists = function() {
         if ( loadingPromise instanceof Promise ) { return loadingPromise; }
 """,
-      r"""    const loadUntilCurrent = async ( ) => {
+      r"""    const loadOnce = async ( ) => {
+        again = false;
+        loadedFrom = undefined;
+        µb.ardiaBuiltFrom = undefined;
+        loadedListKeys.length = 0;
+        await µb.loadRedirectResources();
+        ubolog(`loadFilterLists() Redirects/scriptlets ready at ${elapsed()}`);
+        await µb.ardiaUpdatedListsCompiled();
+        listUpdatesSeen = listUpdates;
+        const lists = await µb.getAvailableLists();
+        loadedFrom = loadsFrom();
+        await onFilterListsReady(lists);
+        onDone();
+    };
+
+    const loadUntilCurrent = async ( ) => {
+        let failed = false;
         try {
             do {
-                again = false;
-                µb.ardiaBuiltFrom = undefined;
-                loadedListKeys.length = 0;
-                await µb.loadRedirectResources();
-                ubolog(`loadFilterLists() Redirects/scriptlets ready at ${elapsed()}`);
-                await µb.ardiaUpdatedListsCompiled();
-                listUpdatesSeen = listUpdates;
-                await onFilterListsReady(await µb.getAvailableLists());
-                onDone();
+                await loadOnce().catch(async reason => {
+                    if ( failed ) { throw reason; }
+                    failed = again = true;
+                    ubolog(reason);
+                    await Promise.allSettled(reading);
+                });
             } while ( again );
         } finally {
             if ( suspended ) { vAPI.net.unsuspend(); }
@@ -1449,7 +1503,7 @@ patch("js/storage.js",
 
     µb.loadFilterLists = function() {
         if ( loadingPromise instanceof Promise ) {
-            again = µb.readyToFilter;
+            µb.ardiaLoadAgainIfChanged();
             return loadingPromise;
         }
 """)
@@ -1475,6 +1529,15 @@ patch("js/storage.js",
       r"""const ardiaCompiling = new Map();
 const ardiaCompiledRemovals = new Map();
 
+µb.ardiaListEdits = 0;
+
+const ardiaCacheCompiled = async (assetKey, removals, compiled) => {
+    if ( ardiaCompiledRemovals.get(assetKey) !== removals ) { return; }
+    await io.toCache(`compiled/${assetKey}`, compiled);
+    if ( ardiaCompiledRemovals.get(assetKey) === removals ) { return; }
+    await io.remove(`compiled/${assetKey}`);
+};
+
 µb.ardiaUpdatedListsCompiled = ( ) => Promise.all(ardiaCompiling.values());
 
 µb.ardiaCompileUpdatedList = function(assetKey, content) {
@@ -1486,8 +1549,7 @@ const ardiaCompiledRemovals = new Map();
             assetKey,
             trustedSource: this.isTrustedList(assetKey),
         });
-        if ( ardiaCompiledRemovals.get(assetKey) !== removals ) { return; }
-        await io.toCache(`compiled/${assetKey}`, compiled);
+        await ardiaCacheCompiled(assetKey, removals, compiled);
     };
     const job = compile().catch(reason => {
         ubolog(reason);
@@ -1505,13 +1567,11 @@ const ardiaCompiledRemovals = new Map();
 """)
 patch("js/storage.js",
       "    io.toCache(compiledPath, compiledContent);\n",
-      r"""    if ( ardiaCompiledRemovals.get(assetKey) === removals ) {
-        io.toCache(compiledPath, compiledContent);
-    }
-""")
+      "    ardiaCacheCompiled(assetKey, removals, compiledContent);\n")
 patch("js/storage.js",
       "    io.remove(`compiled/${assetKey}`);\n",
       r"""    ardiaCompiledRemovals.set(assetKey, (ardiaCompiledRemovals.get(assetKey) || 0) + 1);
+    if ( this.selectedFilterLists.includes(assetKey) ) { this.ardiaListEdits += 1; }
     return io.remove(`compiled/${assetKey}`);
 """)
 patch("js/storage.js",
@@ -1782,14 +1842,10 @@ patch("js/storage.js",
 """)
 patch("js/storage.js",
       "    await this.saveUserFilters(details.content.trim() + '\\n' + filters);\n",
-      "    await this.saveUserFilters(details.content.trim() + '\\n' + filters);\n    this.ardiaBuildAgain();\n")
+      "    await this.saveUserFilters(details.content.trim() + '\\n' + filters);\n    this.ardiaLoadAgainIfChanged();\n")
 patch("js/storage.js",
       "    µb.ardiaListUpdated = ( ) => {\n",
       r"""    let builder;
-
-    µb.ardiaBuildAgain = ( ) => {
-        again = µb.readyToFilter;
-    };
 
     const buildInWorker = async lists => {
         let worker;
@@ -1879,7 +1935,7 @@ patch("js/storage.js",
 """)
 patch("js/storage.js", "    const onFilterListsReady = lists => {\n", "    const onFilterListsReady = async lists => {\n")
 patch("js/storage.js",
-      "        if ( vAPI.Net.canSuspend() && µb.readyToFilter ) {\n",
+      "        if ( vAPI.Net.canSuspend() && µb.readyToFilter && suspended === false ) {\n",
       r"""        if ( µb.readyToFilter ) {
             µb.selfieManager.destroy();
             staticFilteringReverseLookup.resetLists();
@@ -1892,9 +1948,8 @@ patch("js/storage.js",
         if ( vAPI.Net.canSuspend() && µb.readyToFilter && suspended === false ) {
 """)
 patch("js/storage.js",
-      "                await onFilterListsReady(await µb.getAvailableLists());\n                onDone();\n",
-      "                if ( await onFilterListsReady(await µb.getAvailableLists()) !== false ) { onDone(); }\n")
-patch("js/storage.js", "            again = µb.readyToFilter;\n            return", "            µb.ardiaBuildAgain();\n            return")
+      "        await onFilterListsReady(lists);\n        onDone();\n",
+      "        if ( await onFilterListsReady(lists) !== false ) { onDone(); }\n")
 patch("js/storage.js",
       "    const create = async function() {\n",
       r"""    let edits = 0;
