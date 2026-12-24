@@ -2,86 +2,9 @@
   if (window.__ardiaNightShade) return;
   const STYLE_ID = "ardia-night-shade";
   const VERDICT_MESSAGE = "nightShadeVerdict:";
-  const CSS = "html{--ardia-night-shade-picture:invert(1) hue-rotate(180deg) brightness(1.05);filter:brightness(0.84) invert(1) hue-rotate(180deg)!important;background-color:#fff!important}" +
-    "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"][style*=\"url(\"],[data-ardia-night-shade-keep]{filter:var(--ardia-night-shade-picture)!important}" +
-    "picture>*,object>*,:not(html)[style*=\"background-image\"][style*=\"url(\"]>*,[data-ardia-night-shade-keep]>*{--ardia-night-shade-picture:none}" +
-    "[data-ardia-night-shade-keep] :is(img,video)[style*=\"--ardia-night-shade-behind\"]{background-color:var(--ardia-night-shade-behind)!important}";
-  const KEEP = "data-ardia-night-shade-keep";
-  const BEHIND = "--ardia-night-shade-behind";
-  const kept = new Map();
-  const textIn = (box) => {
-    const texts = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
-    const range = document.createRange();
-    const rects = [];
-    while (texts.nextNode()) {
-      const { data, parentElement } = texts.currentNode;
-      if (!data.trim() || parentElement.offsetWidth < 5) continue;
-      range.selectNodeContents(texts.currentNode);
-      rects.push(...range.getClientRects());
-    }
-    return rects.filter(({ width }) => width >= 5);
-  };
-  const isOver = (area, text) => {
-    const x = text.left + text.width / 2;
-    const y = text.top + text.height / 2;
-    return x >= area.left && x <= area.right && y >= area.top && y <= area.bottom;
-  };
-  const colorBehind = (element) => {
-    const color = getComputedStyle(element).backgroundColor;
-    const seeThrough = color === "transparent" || color.startsWith("rgba(") || color.includes("/");
-    return seeThrough && element.parentElement ? colorBehind(element.parentElement) : color;
-  };
-  const holdsItsLayout = (box) => {
-    const inside = [...box.querySelectorAll("*")];
-    const drawn = [box, ...inside].flatMap((element) => ["::before", "::after"].map((part) => getComputedStyle(element, part))).filter(({ content }) => content !== "none");
-    const positions = [...inside.map((element) => getComputedStyle(element)), ...drawn].map(({ position }) => position);
-    return !positions.includes("fixed") && (getComputedStyle(box).position !== "static" || !positions.includes("absolute"));
-  };
-  const boxWithText = (picture) => {
-    const area = picture.getBoundingClientRect();
-    if (area.width < 120 || area.height < 80) return null;
-    for (let box = picture.parentElement; box?.parentElement && box !== document.body; box = box.parentElement) {
-      const style = getComputedStyle(box);
-      const insideMarked = box.parentElement.closest(`[${KEEP}]`);
-      if (!insideMarked && style.getPropertyValue("--ardia-night-shade-picture").trim() === "none") return null;
-      const { width, height } = box.getBoundingClientRect();
-      if (width * height > area.width * area.height * 1.3) return null;
-      if (style.display === "contents" || style.display === "inline") continue;
-      const texts = textIn(box);
-      if (texts.length && texts.every((text) => isOver(area, text)) && holdsItsLayout(box)) return box;
-    }
-    return null;
-  };
-  const seen = new IntersectionObserver((entries) => {
-    if (!document.getElementById(STYLE_ID)) return;
-    const found = entries.map(({ target, isIntersecting }) => {
-      const box = isIntersecting ? boxWithText(target) : null;
-      return { target, box, behind: box && colorBehind(target) };
-    });
-    const before = [...kept.values()];
-    for (const { target, box, behind } of found) {
-      if (box) {
-        kept.set(target, box);
-        changes.observe(box, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["class"] });
-        if (target.style.getPropertyValue(BEHIND) !== behind) target.style.setProperty(BEHIND, behind);
-      } else if (kept.delete(target)) target.style.removeProperty(BEHIND);
-    }
-    const boxes = new Set(kept.values());
-    for (const box of [...before, ...boxes]) box.toggleAttribute(KEEP, boxes.has(box));
-  }, { rootMargin: "100%" });
-  const recheck = (pictures) => {
-    if (document.getElementById(STYLE_ID)) pictures.forEach((picture) => { seen.unobserve(picture); seen.observe(picture); });
-  };
-  const changes = new MutationObserver((records) => {
-    const touched = new Set();
-    for (const { target } of records) for (let node = target; node && !touched.has(node); node = node.parentNode) touched.add(node);
-    const added = new Set(records.flatMap(({ addedNodes }) => [...addedNodes]));
-    const tops = [...added].filter((node) => node instanceof Element && !added.has(node.parentNode));
-    const pictures = tops.flatMap((top) => top.matches("img,video") ? [top] : [...top.querySelectorAll("img,video")]);
-    recheck(new Set([...pictures, ...[...kept.keys()].filter((picture) => touched.has(kept.get(picture)))]));
-  });
-  for (const type of ["load", "loadeddata"]) document.addEventListener(type, ({ target }) => target.matches?.("img,video") && recheck([target]), true);
-  window.addEventListener("resize", () => recheck([...kept.keys()]));
+  const CSS = "html{filter:invert(1) hue-rotate(180deg) contrast(0.7241) brightness(1.16)!important;background-color:#fff!important}" +
+    "img,video,canvas,picture,iframe,embed,object,svg image,:not(html)[style*=\"background-image\"]:not([style*=\"background-image:none\"]):not([style*=\"background-image: none\"]){filter:invert(1) hue-rotate(180deg) brightness(1.05)!important}" +
+    "picture img{filter:none!important}";
   const bridge = window.ardiaPage;
   const prefersDark = window.matchMedia("(prefers-color-scheme: dark)");
   const host = location.hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
@@ -114,8 +37,6 @@
   const setStyle = (on) => {
     let style = document.getElementById(STYLE_ID);
     if (!on) {
-      seen.disconnect();
-      changes.disconnect();
       if (style) style.remove();
       return;
     }
@@ -127,8 +48,6 @@
       style.textContent = CSS;
     }
     parent.appendChild(style);
-    recheck([...document.querySelectorAll("img,video"), ...kept.keys()]);
-    changes.observe(document, { childList: true, subtree: true });
   };
   const wanted = () => mode === "always" || (mode === "automatic" && prefersDark.matches);
   const measure = (early) => {

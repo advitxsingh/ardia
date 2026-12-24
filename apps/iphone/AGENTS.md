@@ -259,6 +259,7 @@ UI
   scene-phase change races iOS (cancelled and paused, or a stuck mode with no window; #4845, #9637). Don't retry
   that. With Keep Playing off, leaving spares full-screen videos and pauses whatever hasn't floated 1.5 s later
   (`MediaDeparture`).
+- `brightness` must stay the last step of Night Shade's page filter: WebKit otherwise turns some pages black (#15135).
 - Hide Distracting Items (#8667) runs `ElementZapScript` in its own content world. The page reports the tapped
   element's selector chain up to the child of `body`; Swift owns the Wider/Narrower ladder, the undo stack and
   persistence (`HiddenElementStore`, backed by the core's `hidden_elements` table). Selectors are ASCII, at most 512
