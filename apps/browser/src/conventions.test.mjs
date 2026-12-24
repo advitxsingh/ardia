@@ -1485,6 +1485,13 @@ if (ARGS.includes("--expired")) {
     const [first] = nodes;
     assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
+  test("the iPhone app moves a page through history only once a stopped Back or Forward is undone (#15800)", () => {
+    const direct = /\b(?:webView|view)[?!]?\.(?:goBack\(|goForward\(|go\(to:)|\bwebView[?!]?\.reload\(/g;
+    const paths = git(["ls-files", "-z", "--", "apps/iphone/ArdiaUI/Sources/*.swift"]).toString().split("\0").filter(Boolean);
+    assert.ok(paths.some((path) => path.endsWith("/WebTab.swift")));
+    const found = paths.flatMap((path) => (readFileSync(REPO + path, "utf8").match(direct) ?? []).map((call) => `${posix.basename(path)} ${call}`));
+    assert.deepEqual(found, ["WebTab.swift webView.go(to:"], "move the page inside WebTab.afterHistoryRepair");
+  });
   test("the phone apps copy, share and drag a page's address only through the link cleaner (#13385, #15221)", () => {
     const sinks = /asteboard(?:\.general)?\.(?:urls?|strings?|items) = |\.(?:setItems|addItems|setObjects|setItemProviders)\(|forPasteboardType:|\bUIActivityViewController\(|\bShareLink\(|\bShareActivityView\(|\bTextShare\.present\(|\bshare\(text: S|\.setPrimaryClip\(|\bClipData\.new\w+\(|\bputExtra\(Intent\.EXTRA_(?:TEXT|STREAM),|\b(?:copy|share)Text\(context,|\bLocalClipboard|\bactions\.cleanLink = |\bcleanLink: \{|\.draggableLink\(|\bdraggable\(|\bNSItemProvider\(object:|\bregisterObject\((?!.*\.ownProcess\b)|\bUIAction\(title: String\(localized: "Share"\)/;
     const roots = ["apps/iphone/App", "apps/iphone/Extensions", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources", "apps/android/app/src/main"];

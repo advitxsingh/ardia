@@ -51,6 +51,7 @@ public final class WebTab: NSObject {
   private var pendingTransition: CoreTransition?
   private var isProvisional = false
   private var approvedTraversal: URL?
+  private var historyRepair: HistoryRepair?
   private(set) var lastCommittedURL: URL?
   var lastNavigationCommit: Task<Void, Never>?
   private var restoring: Task<Void, Never>?
@@ -169,7 +170,7 @@ public final class WebTab: NSObject {
       pendingURL = nil
       pendingState = nil
       session?.blocker.prepare(webView.configuration.userContentController, forHost: url.host(), isPrivate: isPrivate)
-      webView.load(URLRequest(url: url))
+      afterHistoryRepair { $0.load(URLRequest(url: url)) }
     } else {
       pendingURL = url
       pendingState = nil
@@ -203,7 +204,7 @@ public final class WebTab: NSObject {
       session?.blocker.prepare(webView.configuration.userContentController, forHost: url.host(), isPrivate: isPrivate)
       webView.load(URLRequest(url: url))
     } else {
-      webView.reload()
+      afterHistoryRepair { $0.reload() }
     }
   }
 
@@ -214,19 +215,61 @@ public final class WebTab: NSObject {
       pendingState = nil
       pendingURL = nil
     }
-    webView?.stopLoading()
+    guard historyRepair == nil else {
+      historyRepair?.next = nil
+      state.isLoading = false
+      return
+    }
+    guard let webView else { return }
+    let wasLoading = webView.isLoading
+    webView.stopLoading()
+    if wasLoading { repairHistory(in: webView) }
+  }
+
+  private func repairHistory(in webView: WKWebView, next: ((WKWebView) -> Void)? = nil, retries: Bool = true) {
+    guard !webView.isLoading, committedGeneration > 0,
+      let unreached = webView.backForwardList.currentItem, unreached.url != webView.url else { return }
+    historyRepair = HistoryRepair(unreached: unreached, retries: retries, next: next)
+    if webView.go(to: unreached) == nil { historyRepair = nil }
+  }
+
+  private func afterHistoryRepair(_ step: @escaping (WKWebView) -> Void) {
+    guard let webView else { return }
+    guard let historyRepair else { return step(webView) }
+    historyRepair.next = step
+    state.isLoading = true
+  }
+
+  private func endHistoryRepairOnceListIsBack() {
+    guard let repair = historyRepair else { return }
+    Task { [weak self] in
+      self?.webView?.callAsyncJavaScript("", arguments: [:], in: nil, in: .defaultClient) { [weak self] _ in
+        if let self, self.historyRepair === repair { self.endHistoryRepair(retries: repair.retries) }
+      }
+    }
+  }
+
+  private func endHistoryRepair(retries: Bool = false) {
+    guard let repair = historyRepair, let webView else { return }
+    historyRepair = nil
+    if retries { repairHistory(in: webView, next: repair.next, retries: false) }
+    guard historyRepair == nil else { return }
+    loadingChanged(webView.isLoading)
+    progressChanged(webView.estimatedProgress)
+    urlChanged(webView.url)
+    repair.next?(webView)
   }
 
   public func goBack() {
     session?.model?.personActed()
     state.failure = nil
-    webView?.goBack()
+    afterHistoryRepair { $0.goBack() }
   }
 
   public func goForward() {
     session?.model?.personActed()
     state.failure = nil
-    webView?.goForward()
+    afterHistoryRepair { $0.goForward() }
   }
 
   public func visitDespiteCertificate() {
@@ -320,7 +363,7 @@ public final class WebTab: NSObject {
   func unload() {
     guard let webView else { return }
     captureSnapshot()
-    if let url = webView.url {
+    if let url = historyRepair == nil ? webView.url : state.url {
       pendingState = saveState(forUnload: true)
       pendingURL = url
     } else if pendingURL == nil {
@@ -366,7 +409,7 @@ public final class WebTab: NSObject {
   @discardableResult
   func saveState(forUnload: Bool = false) -> Data? {
     let persistent = !isPrivate && !isPeek
-    guard persistent || forUnload, let webView, webView.url != nil, let data = webView.interactionState as? Data else { return nil }
+    guard persistent || forUnload, historyRepair == nil, let webView, webView.url != nil, let data = webView.interactionState as? Data else { return nil }
     if persistent { session?.sessions.save(data, for: id) }
     return data
   }
@@ -562,6 +605,7 @@ public final class WebTab: NSObject {
   private func teardown(_ view: WKWebView) {
     blockerWait?.cancel()
     blockerWait = nil
+    historyRepair = nil
     stopFloatingVideo()
     observations.forEach { $0.invalidate() }
     observations.removeAll()
@@ -652,6 +696,7 @@ public final class WebTab: NSObject {
   }
 
   private func progressChanged(_ value: Double) {
+    guard historyRepair == nil else { return }
     switch progressGate.offer(value, at: ProcessInfo.processInfo.systemUptime) {
     case .show(let shown):
       progressFlush?.cancel()
@@ -671,6 +716,10 @@ public final class WebTab: NSObject {
   }
 
   private func loadingChanged(_ loading: Bool) {
+    if historyRepair != nil {
+      if !loading { endHistoryRepairOnceListIsBack() }
+      return
+    }
     if loading, !state.isLoading { state.loadGeneration &+= 1 }
     state.isLoading = loading
     if !loading {
@@ -681,7 +730,7 @@ public final class WebTab: NSObject {
   }
 
   private func urlChanged(_ url: URL?) {
-    guard let url else { return }
+    guard historyRepair == nil, let url else { return }
     if state.url != url {
       state.url = url
       session?.pageMoved(self)
@@ -691,7 +740,7 @@ public final class WebTab: NSObject {
   }
 
   private func commitMoveInPlace() {
-    guard navigationCounter > 0, let webView, let url = webView.url, url != lastCommittedURL else { return }
+    guard historyRepair == nil, navigationCounter > 0, let webView, let url = webView.url, url != lastCommittedURL else { return }
     let entries = webView.backForwardList
     let isCurrentEntry = !isProvisional && url != approvedTraversal && entries.currentItem?.url == url
     if !webView.isLoading || isCurrentEntry {
@@ -720,7 +769,7 @@ public final class WebTab: NSObject {
   }
 
   private func securityChanged() {
-    guard let webView else { return }
+    guard historyRepair == nil, let webView else { return }
     updateSecurity(url: webView.url, hasOnlySecureContent: webView.hasOnlySecureContent)
   }
 
@@ -874,6 +923,12 @@ extension WebTab: WKNavigationDelegate {
   ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
     guard webView === self.webView else { return (.cancel, preferences) }
     let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+    if isMainFrame, let historyRepair {
+      let isHistoryMove = [.backForward, .formResubmitted].contains(navigationAction.navigationType)
+      let isRefused = isHistoryMove ? webView.backForwardList.currentItem === historyRepair.unreached : historyRepair.next != nil
+      if isRefused { return (.cancel, preferences) }
+      if let url = navigationAction.request.url, NavigationPolicy.isWebPage(url) { historyRepair.retries = false }
+    }
     if isMainFrame, pendingTransition != .typed || navigationAction.navigationType != .other {
       pendingTransition = Self.transition(for: navigationAction.navigationType, previous: pendingTransition)
     }
@@ -942,6 +997,7 @@ extension WebTab: WKNavigationDelegate {
     state.failure = nil
     refusedSite = nil
     snapshotTask?.cancel()
+    endHistoryRepair()
   }
 
   public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
@@ -1015,6 +1071,8 @@ extension WebTab: WKNavigationDelegate {
 
   public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     guard webView === self.webView else { return }
+    historyRepair?.next = nil
+    endHistoryRepair()
     if state.media != nil {
       resetMedia()
       session?.mediaChanged(self)
@@ -1258,6 +1316,18 @@ extension WebTab: UIScrollViewDelegate {
 
   public func scrollViewDidScrollToTop(_ scrollView: UIScrollView) {
     expandBar()
+  }
+}
+
+private final class HistoryRepair {
+  let unreached: WKBackForwardListItem
+  var retries: Bool
+  var next: ((WKWebView) -> Void)?
+
+  init(unreached: WKBackForwardListItem, retries: Bool, next: ((WKWebView) -> Void)?) {
+    self.unreached = unreached
+    self.retries = retries
+    self.next = next
   }
 }
 
