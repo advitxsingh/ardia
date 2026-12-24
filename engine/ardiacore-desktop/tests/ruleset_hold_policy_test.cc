@@ -202,6 +202,36 @@ void AQuietAppLosesItsHoldEvenOnABlockedThread() {
   EXPECT(crawling.ended_at > 0 && crawling.beats <= 10);
 }
 
+int64_t EndedByTheClock(const std::vector<Blocked>& blocks) {
+  int64_t ended = hold::kDeadlineMs;
+  for (const Blocked& block : blocks) {
+    if (ended >= block.from && ended < block.until) ended = block.until;
+  }
+  return ended;
+}
+
+void AQuietAppWaitsLongerOnlyByWhatWasBlocked() {
+  ++tests;
+  int64_t longest_once = 0;
+  for (int64_t length = 0; length <= 30000; length += 250) {
+    for (int64_t from = 0; from <= 12000; from += 100) {
+      for (int count : {1, 2, 3, 6}) {
+        std::vector<Blocked> blocks;
+        for (int each = 0; each < count; ++each) {
+          const int64_t start = from + each * (length + 600);
+          blocks.push_back({start, start + length});
+        }
+        const Outcome quiet = RunOneThread(std::nullopt, blocks, true, 600000);
+        const int64_t longer = quiet.ended_at - EndedByTheClock(blocks);
+        EXPECT(quiet.ended_at > 0);
+        EXPECT(longer <= count * length + ardia::kQuietBeatMs);
+        if (count == 1) longest_once = std::max(longest_once, longer);
+      }
+    }
+  }
+  EXPECT(longest_once == hold::kDeadlineMs - ardia::kMostQuietPerBeatMs);
+}
+
 void ABeatForgivesEveryProfileAndARepeatOnlyItsOwn() {
   ++tests;
   Book book;
@@ -473,6 +503,7 @@ int main() {
   AnAppThatOnlyRepeatsTheOldRequestGetsNoMoreTime();
   ABlockedThreadNeverEndsAHoldTheAppStillWants();
   AQuietAppLosesItsHoldEvenOnABlockedThread();
+  AQuietAppWaitsLongerOnlyByWhatWasBlocked();
   ABeatForgivesEveryProfileAndARepeatOnlyItsOwn();
   ARepeatRightAfterABlockIsWorthTenSecondsAndNoMore();
   AnEarlyDeadlineWakeRearmsInsteadOfStranding();
