@@ -434,61 +434,6 @@ fn taking_out_a_blank_copy_gives_it_the_address_another_window_kept() {
     check_invariants(&w.state);
 }
 
-fn probed_rows(w: &World, win: &WindowId) -> String {
-    let rows: Vec<String> = w
-        .order(win)
-        .iter()
-        .map(|id| {
-            let group = w.state.group_of(id.as_str()).map(|g| g.name.as_str());
-            let pinned = w.state.in_pinned_container(id.as_str());
-            format!("({:?}, {group:?}, {pinned})", w.state.tabs[id].url)
-        })
-        .collect();
-    format!("  {win}: {}", rows.join(" "))
-}
-
-#[test]
-fn probe_other_ways_out_of_a_shared_pinned_group() {
-    let ways = [
-        "AddToGroup",
-        "DropIntoGroup",
-        "CreateGroup",
-        "GroupTabs",
-        "SetPin",
-    ];
-    let mut report = Vec::new();
-    for way in ways {
-        let (mut w, f) = folder(3, true);
-        let front = &f.all[1];
-        let other = w.open_tab(front, &site("other"));
-        let group = group_tabs(&mut w, vec![other], "Regular", false);
-        let row = w.open_tab(front, &site("row"));
-        w.set_pin(&row, Some(TabPin::Row));
-        let name = if way == "SetPin" { "row" } else { "one" };
-        show_elsewhere(&mut w, front, &f.all[2], name);
-        let tab = row_of(&w, front, &site(name));
-        let tabs = vec![tab.clone()];
-        let action = match way {
-            "AddToGroup" => Action::AddToGroup { group, tabs },
-            "DropIntoGroup" => Action::DropIntoGroup { group, tabs },
-            "CreateGroup" => Action::CreateGroup {
-                tabs,
-                name: "New".into(),
-            },
-            "GroupTabs" => Action::GroupTabs {
-                tabs,
-                name: "New".into(),
-                pinned: false,
-            },
-            _ => Action::SetPin { tab, pin: None },
-        };
-        let result = w.try_act(action).map(|_| ());
-        report.push(format!("{way} of {name}: {result:?}"));
-        report.extend(f.all.iter().map(|win| probed_rows(&w, win)));
-    }
-    panic!("{}", report.join("\n"));
-}
-
 #[test]
 fn shared_unpin_by_dragging_into_a_regular_folder_unpins_it_in_every_window() {
     let (mut w, f) = folder(2, true);

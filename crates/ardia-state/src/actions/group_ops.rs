@@ -830,9 +830,9 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn remove_from_groups(&mut self, tabs: Vec<TabId>) -> Result<(), ActionError> {
+    pub(super) fn leave_innermost_groups(&mut self, tabs: Vec<TabId>) {
         let mut leaving: IndexMap<GroupId, Vec<TabId>> = IndexMap::new();
-        for tab in self.with_split_partners(tabs) {
+        for tab in tabs {
             if let Some(group) = self.s.group_of(tab.as_str()) {
                 leaving.entry(group.id.clone()).or_default().push(tab);
             }
@@ -876,6 +876,5 @@ impl Tx<'_> {
             self.set_groups(next);
             self.reorder_window(&g.window_id);
         }
-        Ok(())
     }
 }

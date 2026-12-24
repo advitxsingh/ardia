@@ -3,6 +3,8 @@ use super::*;
 use crate::pin_share::holder_of_page;
 use crate::tab_share::shares_tabs;
 
+mod copies;
+
 pub const SHARED_GROUPS_UNGROUPED: &str = "shared_groups_ungrouped";
 pub const SHARED_GROUPS_UNPINNED: &str = "shared_groups_unpinned";
 
@@ -102,23 +104,11 @@ impl Tx<'_> {
             .get(&group)
             .cloned()
             .ok_or_else(|| ActionError::NoGroup(group.to_string()))?;
-        let shared =
-            g.pinned && shares_tabs(self.s) && is_regular(self.s.windows.get(&g.window_id));
-        let removing: Vec<Arc<TabGroup>> = if shared {
-            self.s
-                .groups
-                .values()
-                .filter(|x| {
-                    x.pinned
-                        && x.profile_id == g.profile_id
-                        && x.pin_key() == g.pin_key()
-                        && is_regular(self.s.windows.get(&x.window_id))
-                })
-                .cloned()
-                .collect()
-        } else {
-            vec![Arc::clone(&g)]
-        };
+        let mut removing = self.shared_copies(&g);
+        let shared = !removing.is_empty();
+        if !shared {
+            removing.push(Arc::clone(&g));
+        }
         let snapshot = Arc::clone(&self.s.groups);
         let mut groups = (*snapshot).clone();
         for x in &removing {
@@ -360,7 +350,8 @@ impl Tx<'_> {
         let mut apart: Vec<TabId> = Vec::new();
         let mut follow: Vec<(TabId, Arc<Tab>)> = Vec::new();
         for family in families.values() {
-            let Some(primary) = best(home, family) else {
+            let addressed = family.iter().filter(|t| !t.url.is_empty());
+            let Some(primary) = best(home, addressed).or_else(|| best(home, family)) else {
                 continue;
             };
             for t in family {

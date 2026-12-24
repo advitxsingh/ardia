@@ -15,7 +15,7 @@ enum Leaving {
     KeepPages,
 }
 
-fn listable(t: &Tab) -> bool {
+pub(super) fn listable(t: &Tab) -> bool {
     t.pin.is_none() && !t.url.is_empty() && t.live_item.is_none()
 }
 

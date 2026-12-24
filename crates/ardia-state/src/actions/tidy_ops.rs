@@ -102,7 +102,8 @@ impl Tx<'_> {
             return Ok(());
         }
         if !present.is_empty() {
-            self.remove_from_groups(present.clone())?;
+            let panes = self.with_split_partners(present.clone());
+            self.leave_innermost_groups(panes);
             let loose: HashSet<TabId> = self
                 .with_split_partners(present.clone())
                 .into_iter()
