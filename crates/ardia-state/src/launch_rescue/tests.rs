@@ -3,7 +3,6 @@ use super::*;
 use crate::persistence::session::{DAILY_BACKUP, SessionSource};
 use crate::state::BrowserState;
 use std::fs::File;
-use std::path::Path;
 
 mod clock;
 mod failed_write;

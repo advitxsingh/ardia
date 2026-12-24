@@ -1,4 +1,5 @@
 use super::*;
+use crate::launch_rescue::{self, GuardNote, RECOVERY_FOLDER};
 use crate::persistence::DataDir;
 use crate::persistence::session::{
     BACKUP_EVERY_MS, LoadOptions, Loaded, SESSION, SessionData, SessionSource, load,
@@ -116,7 +117,9 @@ fn clock(
 fn locked(files: &[(&str, &str)], name: &str, lock: (Lock, i32), released_at: usize) -> Locked {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in files {
-        fs::write(dir.path().join(name), text).unwrap();
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
     let path = dir.path().join(name);
     let release = Arc::new(Mutex::new(Some((lock.0)(&path))));
@@ -292,6 +295,46 @@ fn a_session_that_never_reads_is_not_tried_past_the_limit() {
             assert_eq!(tried, tries, "{slow:?}");
             assert_eq!(*locked.pauses.lock(), vec![PAUSE; tries - 1]);
             locked.release.lock().take().unwrap()();
+        }
+    }
+}
+
+#[test]
+fn a_set_aside_session_is_read_again_before_a_backup_opens_instead() {
+    if reads_anything() {
+        return;
+    }
+    let (newest, older) = (session("newest"), backup("older"));
+    let aside = format!("{RECOVERY_FOLDER}/20261222-081500/{SESSION}");
+    let files = [(aside.as_str(), newest.as_str()), (BACKUP, older.as_str())];
+    let just_set_aside = GuardNote {
+        set_aside: true,
+        settled_before: false,
+    };
+    for lock in LOCKS {
+        for (released_at, pauses, url, source) in [
+            (1, 1, "https://newest.example/", SESSION),
+            (usize::MAX, PAUSES, "https://older.example/", BACKUP),
+        ] {
+            let locked = unreadable(&files, &aside, lock, released_at, Duration::ZERO);
+            let dir = locked.data.clone();
+            let opened =
+                launch_rescue::open(dir, LoadOptions::default(), Some(just_set_aside)).unwrap();
+            assert_eq!(locked.pauses.lock().len(), pauses);
+            let from = match &opened.report.source {
+                SessionSource::Primary => SESSION,
+                SessionSource::Backup { name, .. } => name.as_str(),
+                other => panic!("opened {other:?}"),
+            };
+            assert_eq!(from, source);
+            assert!(opened.tabs_unloaded);
+            let state = opened.store.snapshot();
+            let urls = state.tabs.values().map(|tab| tab.url.as_str());
+            let saved: Vec<&str> = urls.filter(|url| !url.is_empty()).collect();
+            assert_eq!(saved, [url]);
+            if let Some(release) = locked.release.lock().take() {
+                release();
+            }
         }
     }
 }

@@ -256,6 +256,13 @@ impl DataDir {
         }
     }
 
+    pub(crate) fn subfolder(&self, path: &Path) -> Self {
+        DataDir {
+            root: self.root.join(path),
+            ..self.clone()
+        }
+    }
+
     pub fn fence(&self) -> &std::sync::Arc<WriteFence> {
         &self.fence
     }

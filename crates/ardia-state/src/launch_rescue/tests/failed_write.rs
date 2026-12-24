@@ -72,37 +72,3 @@ fn a_session_that_may_have_been_opened_keeps_its_note() {
     assert!(prepare_with(&dir, UNFINISHED, |_| Err(no_space())).is_err());
     assert!(dir.exists(TRIED));
 }
-
-#[cfg(unix)]
-fn made_unreadable(path: &Path) -> Option<impl FnOnce()> {
-    use std::os::unix::fs::PermissionsExt;
-    let set = move |mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-    let reads_anything = unsafe { libc::geteuid() == 0 };
-    (!reads_anything).then(|| {
-        set(0o000);
-        move || set(0o600)
-    })
-}
-
-#[cfg(windows)]
-fn made_unreadable(path: &Path) -> Option<impl FnOnce()> {
-    use std::os::windows::fs::OpenOptionsExt;
-    let mut options = fs::OpenOptions::new();
-    let file = options.read(true).share_mode(0).open(path).unwrap();
-    Some(move || drop(file))
-}
-
-#[test]
-fn a_set_aside_session_that_cant_be_read_is_tried_again_at_the_next_start() {
-    let (_folder, dir) = data_dir();
-    let aside = put_aside(&dir, STAMP, b"set aside");
-    let Some(make_readable) = made_unreadable(&aside) else {
-        return;
-    };
-    let failed = prepare(&dir, JUST_SET_ASIDE);
-    assert!(matches!(failed, Err(PersistError::Io(_))), "{failed:?}");
-    assert!(!dir.exists(TRIED) && !dir.exists(SESSION));
-    make_readable();
-    assert!(prepare(&next_start(&dir), UNFINISHED).unwrap());
-    assert_eq!(saved_session(&dir).unwrap(), b"set aside");
-}

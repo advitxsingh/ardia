@@ -1,5 +1,6 @@
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -130,15 +131,14 @@ fn set_aside_sessions(dir: &DataDir) -> Vec<SetAside> {
         .collect()
 }
 
-fn set_aside_session(dir: &DataDir, stamp: &str) -> Result<Option<String>, PersistError> {
-    let folder = dir.root().join(RECOVERY_FOLDER).join(stamp);
-    if !fs::symlink_metadata(folder.join(SESSION)).is_ok_and(|found| found.is_file()) {
-        return Ok(None);
-    }
-    match DataDir::new(folder).read_again(SESSION, Limits::SESSION.max_bytes) {
-        Err(PersistError::Json(_)) => Ok(Some(String::new())),
-        read => Ok(read?.map(|bytes| String::from_utf8(bytes).unwrap_or_default())),
-    }
+fn set_aside_session(dir: &DataDir, stamp: &str) -> Option<Vec<u8>> {
+    let folder = dir.subfolder(&Path::new(RECOVERY_FOLDER).join(stamp));
+    fs::symlink_metadata(folder.root().join(SESSION))
+        .is_ok_and(|found| found.is_file())
+        .then(|| {
+            let read = folder.read_again(SESSION, Limits::SESSION.max_bytes);
+            read.ok().flatten().unwrap_or_default()
+        })
 }
 
 fn tried(dir: &DataDir) -> Option<Try> {
@@ -159,13 +159,13 @@ fn reopen(
     first_try: bool,
     write_session: impl FnOnce(&str) -> Result<bool, PersistError>,
 ) -> Result<bool, PersistError> {
-    let Some(session) = set_aside_session(dir, stamp)? else {
+    let Some(session) = set_aside_session(dir, stamp) else {
         return Ok(false);
     };
     let Try { stamp, known } = Try::of(stamp, found);
     let memory = json!({ "setAside": stamp, "known": known }).to_string();
     dir.write_atomic(TRIED, memory.as_bytes())?;
-    let written = write_session(&session);
+    let written = write_session(&String::from_utf8(session).unwrap_or_default());
     if written.is_err() && first_try && !dir.exists(SESSION) {
         let _ = forget_the_try(dir);
     }
