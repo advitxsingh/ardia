@@ -98,13 +98,12 @@ fn config_schema() -> Value {
 
 fn put(folder: &Path, name: &str, contents: &str, replace: bool) -> std::io::Result<()> {
     let path = folder.join(name);
-    if let Ok(found) = std::fs::symlink_metadata(&path) {
-        if !replace
+    if let Ok(found) = std::fs::symlink_metadata(&path)
+        && (!replace
             || found.is_file()
-                && std::fs::read(&path).is_ok_and(|bytes| bytes == contents.as_bytes())
-        {
-            return Ok(());
-        }
+                && std::fs::read(&path).is_ok_and(|bytes| bytes == contents.as_bytes()))
+    {
+        return Ok(());
     }
     std::fs::create_dir_all(folder)?;
     let staged = folder.join(format!(".{name}.{}.tmp", std::process::id()));
