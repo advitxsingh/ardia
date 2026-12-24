@@ -16,9 +16,8 @@ the CLI theme choice and its sibling `themes/` folder. An explicit GPUI choice, 
 An explicit data directory keeps its own `config/` folder.
 
 [shared_table.json](../crates/ardia-app/src/plugins/folders/shared_table.json) is the one list of cases for this rule.
-The app's test beside it reads it. The `ardia` command is to follow its `command` column with a copy of the file in
-ardia-browser/plugins (#15845); released commands up to 0.12.1 still use the nested folder. Change
-the rule there first, then in both programs.
+The app's test beside it reads it. The `ardia` command tests against a copy of the file in ardia-browser/plugins
+(#15845); released commands up to 0.12.1 still use the nested folder. Change the rule there first, then in both programs.
 
 `hooks.json` on Linux is the first one found in: `${XDG_CONFIG_HOME:-~/.config}/ardia/`, the nested `config/` folder
 above, `~/.config/ardia/`. The app logs when it leaves another one unused. No other file has this fallback: settings

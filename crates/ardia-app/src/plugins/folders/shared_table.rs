@@ -18,9 +18,7 @@ fn the_app_picks_the_config_folder_of_the_table_it_shares_with_the_command() {
     let mut seen = Vec::new();
     for case in table["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
-        let Some(expected) = case["app"].as_str().map(filled) else {
-            continue;
-        };
+        let expected = filled(case["folder"].as_str().unwrap());
         let system = match case["system"].as_str().unwrap() {
             "macos" => OsKind::Mac,
             "windows" => OsKind::Windows,
