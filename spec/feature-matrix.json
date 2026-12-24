@@ -2044,7 +2044,7 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#8377",
+      "iphone": "implemented",
       "android": "implemented"
     },
     "openPeekAsTab": {
