@@ -316,11 +316,11 @@ pub fn autofill_wire(addresses: &[ImportedAddress], cards: &[ImportedCard]) -> Z
 pub fn payment_cards(data: &[u8]) -> Result<Vec<ImportedCard>, String> {
     let top: serde_json::Value =
         serde_json::from_slice(data).map_err(|_| "PaymentCards.json is malformed".to_owned())?;
-    let rows = top
-        .get("payment_cards")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let rows = match top.get("payment_cards") {
+        Some(serde_json::Value::Array(rows)) => rows.as_slice(),
+        Some(_) => return Err("PaymentCards.json is malformed".into()),
+        None => &[],
+    };
     let text = |row: &serde_json::Value, key: &str| {
         row.get(key)
             .and_then(serde_json::Value::as_str)

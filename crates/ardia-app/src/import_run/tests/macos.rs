@@ -298,6 +298,85 @@ fn safari_is_read_in_timed_parts_and_a_stuck_one_fails_alone() {
 }
 
 #[test]
+fn an_unreadable_file_in_a_safari_export_fails_its_kind_and_the_rest_come_over() {
+    let export = |files: &[(&str, bool)]| {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, healthy) in files {
+            let bytes = match healthy {
+                true => std::fs::read(fixture("safari/Safari Export").join(name)).unwrap(),
+                false => Vec::new(),
+            };
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        dir
+    };
+    let import = |dir: &std::path::Path, kinds: &[&str]| {
+        let plan = ImportPlan {
+            source_id: SAFARI_EXPORT.into(),
+            source_name: "Safari".into(),
+            kinds: kinds.iter().map(|kind| (*kind).to_owned()).collect(),
+            file: Some(dir.display().to_string()),
+            ..ImportPlan::default()
+        };
+        let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        let app = coordinator(|engine| {
+            for call in [
+                "ac_history_import",
+                "ac_passwords_add",
+                "ac_bookmarks_apply",
+            ] {
+                engine.set_service_handler(call, |_, _| Ok(serde_json::json!({ "ok": true })));
+            }
+            engine.set_service_handler("ac_autofill_import", |_, args| {
+                Ok(serde_json::json!({ "cards": args["cards"].as_array().map_or(0, Vec::len) }))
+            });
+        });
+        apply(&app, plan, read);
+        app.import_progress().unwrap()
+    };
+    let kinds = ["bookmarks", "history", "passwords", "cards"];
+    let healthy = [
+        ("Bookmarks.html", true),
+        ("History.json", true),
+        ("Passwords.csv", true),
+        ("PaymentCards.json", true),
+    ];
+    let whole = import(export(&healthy).path(), &kinds);
+    let count = |kind: &str| whole.stage(kind).unwrap().done;
+    let beside = [
+        "Bookmarks-Work.html",
+        "History_Work.json",
+        "Passwords-Work.csv",
+        "PaymentCards-Work.json",
+    ];
+    for (at, broken) in kinds.into_iter().enumerate() {
+        assert!(count(broken) > 0, "{broken}");
+        let mut files = healthy.to_vec();
+        files.push((beside[at], false));
+        let progress = import(export(&files).path(), &kinds);
+        for kind in kinds {
+            let stage = progress.stage(kind).unwrap();
+            assert_eq!(stage.done, count(kind), "{broken}: {kind}");
+            let failed = matches!(stage.state, StageState::Failed(_));
+            assert_eq!(failed, kind == broken, "{broken}: {kind}");
+        }
+
+        let mut files = healthy.to_vec();
+        files.remove(at);
+        let progress = import(export(&files).path(), &kinds);
+        let stage = progress.stage(broken).unwrap();
+        assert_eq!((stage.done, &stage.state), (0, &StageState::Done));
+
+        files.push((beside[at], false));
+        let others: Vec<&str> = kinds.into_iter().filter(|kind| *kind != broken).collect();
+        let progress = import(export(&files).path(), &others);
+        for stage in &progress.stages {
+            assert_eq!(stage.state, StageState::Done, "{broken}: {}", stage.key);
+        }
+    }
+}
+
+#[test]
 fn a_stuck_safari_export_fails_every_kind_it_holds() {
     let waits = Hand::waits(|hand, _, read| {
         hand.never_answer();

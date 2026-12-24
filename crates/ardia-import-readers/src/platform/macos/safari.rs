@@ -22,11 +22,10 @@ pub struct SafariProfile {
 #[derive(Clone, Debug, Default)]
 pub struct SafariData {
     pub bookmarks: Option<BookmarkNode>,
-    pub bookmarks_problem: Option<String>,
     pub credentials: Vec<Credential>,
     pub cards: Vec<crate::ImportedCard>,
     pub profiles: Vec<SafariProfile>,
-    pub warnings: Vec<String>,
+    pub unread: Vec<&'static str>,
 }
 
 impl SafariData {
@@ -37,6 +36,12 @@ impl SafariData {
             .or_else(|| self.profiles.first())
             .map(|p| p.history.clone())
             .unwrap_or_default()
+    }
+
+    fn lose(&mut self, kind: &'static str) {
+        if !self.unread.contains(&kind) {
+            self.unread.push(kind);
+        }
     }
 
     fn profile_mut(&mut self, name: Option<String>) -> &mut SafariProfile {
@@ -299,6 +304,15 @@ fn names_bookmarks(name: &str) -> bool {
         .is_some_and(|stem| stem.to_string_lossy().to_lowercase().contains("bookmark"))
 }
 
+fn unread_json_kind(name: &str, data: &[u8]) -> Option<&'static str> {
+    let name = name.to_lowercase();
+    if data.windows(9).any(|w| w == b"\"history\"") || name.starts_with("history") {
+        Some("history")
+    } else {
+        name.starts_with("payment").then_some("cards")
+    }
+}
+
 pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, String> {
     files.retain(|(name, _)| !name.starts_with('.'));
     files.sort_by(|a, b| a.0.cmp(&b.0));
@@ -314,9 +328,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 let text = String::from_utf8_lossy(&data);
                 if !text.to_lowercase().contains("netscape-bookmark-file") {
                     if names_bookmarks(&name) {
-                        let problem = format!("Couldn't read {name}: it isn't a bookmarks file");
-                        out.bookmarks_problem.get_or_insert_with(|| problem.clone());
-                        out.warnings.push(problem);
+                        out.lose("bookmarks");
                     }
                     continue;
                 }
@@ -329,11 +341,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                             .get_or_insert_with(Vec::new)
                             .extend(parsed.children.unwrap_or_default()),
                     },
-                    Err(problem) => {
-                        let problem = format!("Couldn't read {name}: {problem}");
-                        out.bookmarks_problem.get_or_insert_with(|| problem.clone());
-                        out.warnings.push(problem);
-                    }
+                    Err(_) => out.lose("bookmarks"),
                 }
             }
             "csv" => {
@@ -341,9 +349,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 let text = String::from_utf8_lossy(&data);
                 match crate::csv::passwords(&text) {
                     Ok(found) => out.credentials.extend(found),
-                    Err(problem) => out
-                        .warnings
-                        .push(format!("Couldn't read {name}: {problem}")),
+                    Err(_) => out.lose("passwords"),
                 }
             }
             "json" => {
@@ -351,14 +357,14 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                     recognised = true;
                     match crate::payment_cards(&data) {
                         Ok(found) => out.cards.extend(found),
-                        Err(problem) => out
-                            .warnings
-                            .push(format!("Couldn't read {name}: {problem}")),
+                        Err(_) => out.lose("cards"),
                     }
                     continue;
                 }
                 let Ok(top) = serde_json::from_slice::<Value>(&data) else {
-                    out.warnings.push(format!("Couldn't read {name}"));
+                    if let Some(kind) = unread_json_kind(&name, &data) {
+                        out.lose(kind);
+                    }
                     continue;
                 };
                 let kind = top
@@ -378,12 +384,14 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 match kind.as_str() {
                     "history" => {
                         recognised = true;
-                        let rows = top
-                            .get("history")
-                            .and_then(Value::as_array)
-                            .cloned()
-                            .unwrap_or_default();
-                        let entries = export_history(&rows);
+                        let entries = match top.get("history") {
+                            Some(Value::Array(rows)) => export_history(rows),
+                            Some(_) => {
+                                out.lose("history");
+                                continue;
+                            }
+                            None => Vec::new(),
+                        };
                         out.profile_mut(profile).history.extend(entries);
                     }
                     "extensions" => {
@@ -407,15 +415,17 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
             _ => {}
         }
     }
-    if !recognised {
+    if !recognised && out.unread.is_empty() {
         return Err(NOT_AN_EXPORT.into());
     }
     Ok(out)
 }
 
-fn unread_bookmarks_problem(file_name: &str, error: &std::io::Error) -> Option<String> {
-    (names_bookmarks(file_name) && error.kind() != std::io::ErrorKind::NotFound)
-        .then(|| format!("Couldn't read {file_name}: {error}"))
+fn empty_if_unreadable(read: std::io::Result<Vec<u8>>) -> Option<Vec<u8>> {
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        read => Some(read.unwrap_or_default()),
+    }
 }
 
 pub fn load_export(path: &Path) -> Result<SafariData, String> {
@@ -427,7 +437,6 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
         return Err(format!("{name} doesn't exist"));
     }
     let mut files = Vec::new();
-    let mut unread_bookmarks = None;
     if path.is_dir() {
         let mut stack = vec![path.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -443,13 +452,8 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
                     stack.push(file);
                 } else if kind.is_file() {
                     let file_name = entry.file_name().to_string_lossy().into_owned();
-                    match crate::pulse::read(&file) {
-                        Ok(bytes) => files.push((file_name, bytes)),
-                        Err(e) => {
-                            if let Some(problem) = unread_bookmarks_problem(&file_name, &e) {
-                                unread_bookmarks.get_or_insert(problem);
-                            }
-                        }
+                    if let Some(bytes) = empty_if_unreadable(crate::pulse::read(&file)) {
+                        files.push((file_name, bytes));
                     }
                 }
             }
@@ -467,16 +471,10 @@ pub fn load_export(path: &Path) -> Result<SafariData, String> {
                 .next()
                 .unwrap_or(&entry.name)
                 .to_owned();
-            files.push((base, archive.extract(entry)?));
+            files.push((base, archive.extract(entry).unwrap_or_default()));
         }
     }
-    let mut data = parse_export(files)?;
-    if let Some(problem) = unread_bookmarks {
-        data.bookmarks = None;
-        data.warnings.push(problem.clone());
-        data.bookmarks_problem = Some(problem);
-    }
-    Ok(data)
+    parse_export(files)
 }
 
 #[cfg(test)]
@@ -585,95 +583,161 @@ mod tests {
         assert_eq!(only_work.history(), work.history);
     }
 
+    const KINDS: [&str; 4] = ["bookmarks", "history", "passwords", "cards"];
+
+    fn healthy() -> Vec<(String, Vec<u8>)> {
+        [
+            "Bookmarks.html",
+            "History.json",
+            "Passwords.csv",
+            "PaymentCards.json",
+        ]
+        .map(|name| {
+            let file = fixture("safari/Safari Export").join(name);
+            (name.to_owned(), std::fs::read(file).unwrap())
+        })
+        .to_vec()
+    }
+
+    fn held(data: &SafariData) -> [usize; 4] {
+        [
+            data.bookmarks.as_ref().map_or(0, BookmarkNode::link_count),
+            data.history().len(),
+            data.credentials.len(),
+            data.cards.len(),
+        ]
+    }
+
+    fn without(counts: [usize; 4], kind: usize) -> [usize; 4] {
+        let mut counts = counts;
+        counts[kind] = 0;
+        counts
+    }
+
     #[test]
-    fn an_export_bookmarks_file_that_isnt_one_is_a_bookmarks_problem() {
-        for bytes in [Vec::new(), b"<html><body>cut off".to_vec()] {
-            let data = parse_export(vec![
-                ("Bookmarks.html".into(), bytes),
-                (
-                    "Passwords.csv".into(),
-                    b"Title,URL,Username,Password,Notes,OTPAuth\n".to_vec(),
-                ),
-            ])
-            .unwrap();
-            assert!(data.bookmarks.is_none());
-            assert!(data.bookmarks_problem.is_some());
+    fn a_file_that_cant_be_read_loses_its_kind_and_keeps_the_rest() {
+        let files = healthy();
+        let whole = parse_export(files.clone()).unwrap();
+        let all = held(&whole);
+        assert!(whole.unread.is_empty() && !all.contains(&0), "{all:?}");
+        for (at, kind) in KINDS.into_iter().enumerate() {
+            let mut missing = files.clone();
+            let (name, bytes) = missing.remove(at);
+            let data = parse_export(missing.clone()).unwrap();
+            assert!(data.unread.is_empty(), "no {name} is no problem");
+            assert_eq!(held(&data), without(all, at));
+
+            let mut damaged = vec![Vec::new(), b"cut off".to_vec()];
+            if name.ends_with(".json") {
+                damaged.push(bytes[..bytes.len() - 9].to_vec());
+                let key = if kind == "cards" {
+                    "payment_cards"
+                } else {
+                    kind
+                };
+                damaged.push(format!("{{\"{key}\": 7}}").into_bytes());
+            }
+            for broken in damaged {
+                let alone = parse_export(vec![(name.clone(), broken.clone())]).unwrap();
+                assert_eq!(
+                    (alone.unread.as_slice(), held(&alone)),
+                    (&[kind][..], [0; 4])
+                );
+
+                let mut beside = missing.clone();
+                beside.push((name.clone(), broken.clone()));
+                let data = parse_export(beside).unwrap();
+                assert_eq!(
+                    (data.unread.as_slice(), held(&data)),
+                    (&[kind][..], without(all, at))
+                );
+
+                let mut twice = files.clone();
+                twice.push((name.replace('.', "_Work."), broken));
+                let data = parse_export(twice).unwrap();
+                assert_eq!((data.unread.as_slice(), held(&data)), (&[kind][..], all));
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_off_json_file_is_known_by_what_it_still_shows() {
+        let unread = |name: &str, bytes: &[u8]| {
+            parse_export(vec![(name.into(), bytes.to_vec())]).map(|data| data.unread)
+        };
+        let not_one = Err(NOT_AN_EXPORT.to_owned());
+        assert_eq!(unread("a.json", b"{\"history\": ["), Ok(vec!["history"]));
+        assert_eq!(
+            unread("a.json", b"{\"payment_cards\": ["),
+            Ok(vec!["cards"])
+        );
+        assert_eq!(unread("a.json", b"{"), not_one);
+        assert_eq!(unread("Extensions.json", b"{\"extensions\": ["), not_one);
+    }
+
+    #[test]
+    fn a_damaged_zip_entry_loses_only_its_own_kind() {
+        let zip = std::fs::read(fixture("safari/Safari Export.zip")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Safari Export.zip");
+        std::fs::write(&file, &zip).unwrap();
+        let all = held(&load_export(&file).unwrap());
+        let names = [
+            "Bookmarks.html",
+            "History.json",
+            "Passwords.csv",
+            "PaymentCards.json",
+        ];
+        for (at, (name, kind)) in names.into_iter().zip(KINDS).enumerate() {
+            let entry = format!("Safari Export/{name}").into_bytes();
+            let header = zip.windows(entry.len()).position(|w| w == entry).unwrap();
+            let mut damaged = zip.clone();
+            damaged[header + entry.len() + 40] ^= 0xFF;
+            std::fs::write(&file, &damaged).unwrap();
+            let data = load_export(&file).unwrap();
+            assert_eq!(data.unread, [kind]);
+            let left = held(&data);
+            if kind == "history" {
+                assert_eq!(left[at], 1, "the Work profile's history still comes over");
+            }
+            assert_eq!(without(left, at), without(all, at));
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn an_export_folder_with_an_unreadable_bookmarks_file_is_a_bookmarks_problem() {
+    fn a_file_the_export_folder_wont_open_loses_its_kind() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("Passwords.csv"),
-            b"Title,URL,Username,Password,Notes,OTPAuth\n",
-        )
-        .unwrap();
-        let file = dir.path().join("Bookmarks.html");
-        std::fs::write(&file, b"<!DOCTYPE NETSCAPE-Bookmark-file-1>").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&file).is_ok() {
-            eprintln!("skipped: a file stays readable with no permissions (running as root?)");
-            return;
+        for (name, bytes) in healthy() {
+            std::fs::write(dir.path().join(name), bytes).unwrap();
         }
-        let data = load_export(dir.path()).unwrap();
-        assert!(data.bookmarks.is_none());
-        assert!(data.bookmarks_problem.is_some());
-        std::fs::remove_file(&file).unwrap();
-        let data = load_export(dir.path()).unwrap();
-        assert!(data.bookmarks_problem.is_none());
+        let all = held(&load_export(dir.path()).unwrap());
+        for (at, ((name, _), kind)) in healthy().into_iter().zip(KINDS).enumerate() {
+            let file = dir.path().join(name);
+            let allow = |mode| {
+                std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            allow(0o000);
+            if std::fs::read(&file).is_ok() {
+                eprintln!("skipped: a file stays readable with no permissions (running as root?)");
+                return;
+            }
+            let data = load_export(dir.path()).unwrap();
+            assert_eq!(
+                (data.unread.as_slice(), held(&data)),
+                (&[kind][..], without(all, at))
+            );
+            allow(0o644);
+        }
     }
 
     #[test]
-    fn a_bookmarks_file_gone_mid_read_is_no_problem_but_an_unreadable_one_is() {
+    fn a_file_gone_mid_read_is_no_problem_but_an_unreadable_one_is() {
         let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-        assert_eq!(unread_bookmarks_problem("Bookmarks.html", &gone), None);
-        assert!(unread_bookmarks_problem("Bookmarks.html", &denied).is_some());
-        assert_eq!(unread_bookmarks_problem("Passwords.csv", &denied), None);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_unreadable_bookmarks_file_fails_beside_one_that_loads() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("Bookmarks-Personal.html"),
-            b"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>",
-        )
-        .unwrap();
-        let work = dir.path().join("Bookmarks-Work.html");
-        std::fs::write(&work, b"<!DOCTYPE NETSCAPE-Bookmark-file-1>").unwrap();
-        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read(&work).is_ok() {
-            eprintln!("skipped: a file stays readable with no permissions (running as root?)");
-            return;
-        }
-        let data = load_export(dir.path()).unwrap();
-        assert!(data.bookmarks.is_none());
-        assert!(
-            data.bookmarks_problem
-                .as_deref()
-                .is_some_and(|p| p.contains("Bookmarks-Work.html"))
-        );
-        std::fs::remove_file(&work).unwrap();
-        let data = load_export(dir.path()).unwrap();
-        assert!(data.bookmarks.is_some_and(|b| b.link_count() == 1));
-        assert!(data.bookmarks_problem.is_none());
-    }
-
-    #[test]
-    fn an_export_without_a_bookmarks_file_has_no_bookmarks_problem() {
-        let data = parse_export(vec![(
-            "Passwords.csv".into(),
-            b"Title,URL,Username,Password,Notes,OTPAuth\n".to_vec(),
-        )])
-        .unwrap();
-        assert!(data.bookmarks.is_none());
-        assert!(data.bookmarks_problem.is_none());
+        assert_eq!(empty_if_unreadable(Err(gone)), None);
+        assert_eq!(empty_if_unreadable(Err(denied)), Some(Vec::new()));
     }
 
     #[test]

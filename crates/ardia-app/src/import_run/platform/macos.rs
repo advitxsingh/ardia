@@ -112,12 +112,15 @@ pub(crate) fn read_safari(
         let data = data?;
         let history = data.history();
         return Ok(ReadProfile {
-            bookmarks: wants(plan, "bookmarks")
-                .then(|| data.bookmarks.map(Ok).or(data.bookmarks_problem.map(Err)))
-                .flatten(),
+            bookmarks: data.bookmarks.filter(|_| wants(plan, "bookmarks")).map(Ok),
             history: wants(plan, "history").then_some(Ok(history)),
             passwords: wants(plan, "passwords").then_some(Ok(data.credentials)),
             cards: wants(plan, "cards").then_some(Ok(data.cards)),
+            refused: data
+                .unread
+                .into_iter()
+                .filter(|kind| wants(plan, kind))
+                .collect(),
             ..ReadProfile::default()
         });
     }
