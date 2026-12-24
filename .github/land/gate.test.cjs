@@ -2151,3 +2151,47 @@ test("serve() reuses issue, visual, and UI surface caches across passes and into
   assert.deepEqual(thirdTry.issue, { state: "linked", numbers: [12] });
   assert.equal(attempts, 2);
 });
+
+test("serve() does not cache a truncated UI surface patch across passes and settles once GitHub returns the patch", async () => {
+  const clock = serveClock();
+  const cleanPatch = "@@ -1 +1 @@\n-    .px(px(8.0))\n+    .px(px(10.0))";
+  const videoBody = `<p>Closes #12</p><video src="${PRIVATE_VIDEO}"></video>`;
+  let gateWritten = null;
+  const pull = graphNode({
+    number: 1,
+    files: [UI_FILE],
+    bodyHTML: videoBody,
+    contexts: [conventionsNode, mergeNode],
+  });
+  let listCalls = 0;
+  const github = fakeGithub({
+    queue: () => {
+      pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = gateWritten ? [conventionsNode, mergeNode, gateWritten] : [conventionsNode, mergeNode];
+      return [pull];
+    },
+    sweepPages: Array.from({ length: 10 }, () => ({ nodes: [] })),
+    pulls: { 1: pull },
+    prFiles: { 1: [] },
+  });
+  github.paginate = async (fn, params, map) => {
+    github.calls.push({ kind: "listFiles", params });
+    listCalls += 1;
+    const data = listCalls <= 2
+      ? [{ filename: UI_FILE, status: "modified", changes: 2, additions: 1, deletions: 1 }]
+      : [{ filename: UI_FILE, status: "modified", patch: cleanPatch, changes: 2, additions: 1, deletions: 1 }];
+    return map ? map({ data, headers: {} }, () => {}) : data;
+  };
+  const recordGate = (kind) => async (params) => {
+    github.calls.push({ kind, params });
+    gateWritten = gateNode(params.status === "completed" ? "COMPLETED" : "IN_PROGRESS", params.conclusion ? params.conclusion.toUpperCase() : null, params.output.title, 77);
+  };
+  github.rest.checks.create = recordGate("create");
+  github.rest.checks.update = recordGate("update");
+  await gate.serve({ github, context: finishedElsewhere, core: null, ...clock });
+  assert.equal(clock.minutes(), 2);
+  assert.equal(listCalls, 3);
+  assert.deepEqual(
+    writes(github).map(({ kind, params }) => [kind, params.conclusion || params.status]),
+    [["create", "in_progress"], ["update", "success"]],
+  );
+});

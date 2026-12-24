@@ -789,7 +789,7 @@ function cachedUiSurface(cache, key) {
   if (!entry) return null;
   if (entry.state === "clean" || entry.state === "unneeded") return { state: entry.state };
   if (entry.state === "needs_approval") return { state: "needs_approval", files: entry.files || [], more: Boolean(entry.more), signals: entry.signals || [] };
-  if (entry.state === "overLimit" || entry.state === "truncated") return { state: "unknown", detail: entry.detail };
+  if (entry.state === "overLimit") return { state: "unknown", detail: entry.detail };
   return null;
 }
 
@@ -851,7 +851,6 @@ async function resolveUiSurface(github, repo, pull, uiSurfaceCache) {
     return { ...pull, uiSurface: entry };
   }
   if (result.state === "unknown") {
-    storeVisual(uiSurfaceCache, cacheTarget, { state: "truncated", detail: result.detail });
     return { ...pull, uiSurface: { state: "unknown", detail: result.detail } };
   }
   if (overLimit) {
