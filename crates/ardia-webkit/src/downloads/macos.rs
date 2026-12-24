@@ -25,7 +25,7 @@ mod tests;
 mod transfer;
 
 #[cfg(test)]
-use destination::place;
+use destination::{claim_name_and_move, place};
 pub use destination::{FileIdentity, identity, mark_downloaded, place_checked};
 use destination::{ask_where, background, decide_destination, drop_staging, settle_staged};
 pub use transfer::command;

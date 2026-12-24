@@ -311,3 +311,138 @@ fn a_confirmed_replace_overwrites_the_chosen_file() {
         Some(dir.path().join("a (2).txt"))
     );
 }
+
+fn without_disk_notes(folder: &Path) -> Vec<String> {
+    let mut names = listing(folder);
+    names.retain(|name| !name.starts_with("._"));
+    names
+}
+
+fn a_name_is_claimed_only_while_free(folder: &Path) {
+    let file = folder.join("staged");
+    let target = folder.join("a.txt");
+    let staged = || std::fs::write(&file, "download").unwrap();
+    let refused = |before_move: &dyn Fn()| {
+        staged();
+        let refused = claim_name_and_move(&file, &target, before_move).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "download");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "another file");
+        std::fs::remove_file(&target).unwrap();
+    };
+    std::fs::write(&target, "another file").unwrap();
+    refused(&|| {});
+    refused(&|| std::fs::write(&target, "another file").unwrap());
+    refused(&|| {
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(&target, "another file").unwrap();
+    });
+    refused(&|| {
+        std::fs::write(folder.join("b.txt"), "another file").unwrap();
+        std::fs::rename(folder.join("b.txt"), &target).unwrap();
+    });
+
+    std::fs::remove_file(&file).unwrap();
+    let missing = claim_name_and_move(&file, &target, || {}).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        without_disk_notes(folder).is_empty(),
+        "no empty file stays behind"
+    );
+
+    staged();
+    claim_name_and_move(&file, &target, || {}).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "download");
+    assert_eq!(without_disk_notes(folder), ["a.txt"]);
+}
+
+#[test]
+fn a_name_claimed_for_a_download_never_costs_another_file() {
+    a_name_is_claimed_only_while_free(tempfile::tempdir().unwrap().path());
+}
+
+fn hdiutil(what: &str, args: &[&str]) {
+    const RESOURCE_BUSY: i32 = 16;
+    for attempt in 1..=5 {
+        let status = std::process::Command::new("/usr/bin/hdiutil")
+            .args(args)
+            .status()
+            .unwrap();
+        if status.success() {
+            return;
+        }
+        assert_eq!(status.code(), Some(RESOURCE_BUSY), "{what}");
+        std::thread::sleep(std::time::Duration::from_secs(attempt));
+    }
+    panic!("{what}: hdiutil stayed busy");
+}
+
+struct Disk(tempfile::TempDir);
+
+impl Disk {
+    fn exfat() -> Self {
+        let disk = Self(tempfile::tempdir().unwrap());
+        let folder = disk.folder();
+        std::fs::create_dir(&folder).unwrap();
+        let image = disk.0.path().join("disk.dmg");
+        let (image, folder) = (image.to_str().unwrap(), folder.to_str().unwrap());
+        let size = ["-size", "10m", "-fs", "ExFAT", "-volname", "ardia-test"];
+        hdiutil(
+            "make an ExFAT disk image",
+            &[&["create", "-quiet"], &size[..], &[image]].concat(),
+        );
+        hdiutil(
+            "attach it as a disk",
+            &["attach", "-quiet", "-nobrowse", "-mountpoint", folder, image],
+        );
+        disk
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.0.path().join("disk")
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("/usr/bin/hdiutil")
+            .args(["detach", "-quiet", "-force"])
+            .arg(self.folder())
+            .status();
+    }
+}
+
+#[test]
+fn a_download_to_an_exfat_disk_lands_and_never_costs_another_file() {
+    let disk = Disk::exfat();
+    let folder = disk.folder().join("Downloads");
+    std::fs::create_dir(&folder).unwrap();
+    let target = folder.join("a.txt");
+    let marked = |file: &Path| {
+        let mark = std::process::Command::new("/usr/bin/xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(file)
+            .output();
+        mark.is_ok_and(|mark| mark.status.success() && !mark.stdout.is_empty())
+    };
+    for (n, landed) in ["a.txt", "a (1).txt", "a (2).txt"].iter().enumerate() {
+        let staging = folder.join(".ardia-download-s34");
+        std::fs::create_dir(&staging).unwrap();
+        let staged = staging.join("a.txt");
+        std::fs::write(&staged, format!("download {n}")).unwrap();
+        mark_downloaded(&staged, "https://example.com/a.txt", None, false);
+        let placed = settle_staged(&staging, &staged, &target, None, || {}).unwrap();
+        assert_eq!(placed, folder.join(landed));
+        assert!(marked(&placed), "{landed} is marked as downloaded");
+        assert!(!staging.exists());
+    }
+    for (n, landed) in ["a.txt", "a (1).txt", "a (2).txt"].iter().enumerate() {
+        let kept = std::fs::read_to_string(folder.join(landed)).unwrap();
+        assert_eq!(kept, format!("download {n}"));
+    }
+    assert_eq!(without_disk_notes(&folder).len(), 3);
+
+    let empty = disk.folder().join("Claims");
+    std::fs::create_dir(&empty).unwrap();
+    a_name_is_claimed_only_while_free(&empty);
+}

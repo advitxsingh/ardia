@@ -197,7 +197,6 @@ fn place_result(
     replacing: Option<FileIdentity>,
     before_check: impl FnOnce(),
 ) -> io::Result<PathBuf> {
-    let from = CString::new(file.as_os_str().as_bytes())?;
     before_check();
     if replacing.is_some() {
         if identity(final_path) != replacing {
@@ -206,7 +205,7 @@ fn place_result(
             return Ok(final_path.to_path_buf());
         }
     }
-    place_numbered(&from, final_path)
+    place_numbered(file, final_path)
 }
 
 pub fn settle_staged(
@@ -221,18 +220,53 @@ pub fn settle_staged(
     placed
 }
 
-fn place_numbered(from: &CString, final_path: &Path) -> io::Result<PathBuf> {
+fn place_numbered(file: &Path, final_path: &Path) -> io::Result<PathBuf> {
     for candidate in placed_candidates(final_path) {
-        let to = CString::new(candidate.as_os_str().as_bytes())?;
-        if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
-            return Ok(candidate);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::AlreadyExists {
-            return Err(error);
+        match move_to_free_name(file, &candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn move_to_free_name(file: &Path, target: &Path) -> io::Result<()> {
+    let from = CString::new(file.as_os_str().as_bytes())?;
+    let to = CString::new(target.as_os_str().as_bytes())?;
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return claim_name_and_move(file, target, || {});
+    }
+    Err(error)
+}
+
+pub fn claim_name_and_move(
+    file: &Path,
+    target: &Path,
+    before_move: impl FnOnce(),
+) -> io::Result<()> {
+    let claimed = std::fs::File::create_new(target)?;
+    before_move();
+    if !still_claimed(&claimed, target) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(file, target).inspect_err(|_| {
+        if still_claimed(&claimed, target) {
+            let _ = std::fs::remove_file(target);
+        }
+    })
+}
+
+fn still_claimed(claimed: &std::fs::File, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let (Ok(ours), Ok(there)) = (claimed.metadata(), std::fs::symlink_metadata(target)) else {
+        return false;
+    };
+    there.is_file() && there.len() == 0 && (ours.dev(), ours.ino()) == (there.dev(), there.ino())
 }
 
 pub fn mark_downloaded(file: &Path, source: &str, referrer: Option<&str>, private: bool) {
