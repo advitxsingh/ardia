@@ -6,6 +6,7 @@ mod memory_pressure;
 mod menu_sleep;
 mod power_reading;
 pub mod pressure_budget;
+mod woken;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -2014,6 +2015,8 @@ pub(crate) mod tests {
     use crate::system_state::{WatchHub, current_for_hub};
     use ardia_state::model::TabPage;
     use ardia_state::{ProfileId, WindowId};
+
+    mod woken_tabs;
 
     fn system(gib: u64) -> SystemState {
         SystemState {
