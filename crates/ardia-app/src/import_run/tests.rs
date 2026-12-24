@@ -896,6 +896,76 @@ fn importing_again_into_the_starter_offers_the_imported_profile_of_the_same_name
 }
 
 #[test]
+fn skipping_the_key_refuses_tabs_only_for_a_profile_dia_leaves_out() {
+    use crate::import_readers::dia_tabs;
+    let user_data = tempfile::tempdir().unwrap();
+    let folder = user_data.path().join("Default");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Preferences"), "{}").unwrap();
+    std::fs::write(
+        user_data.path().join("Local State"),
+        r#"{"profile":{"info_cache":{"Default":{"name":"Personal"}}}}"#,
+    )
+    .unwrap();
+    let plan = ImportPlan {
+        profiles: vec![ImportBrowserProfile {
+            id: "Default".into(),
+            name: "Personal".into(),
+            path: folder.display().to_string(),
+            is_default: true,
+            dia_sidebar: true,
+            tabs_need_key: true,
+            ..Default::default()
+        }],
+        without_key: true,
+        ..dia_tabs_into(None)
+    };
+    for (name, index, url, refused, brought) in [
+        (
+            "Work",
+            2,
+            "https://work.example/",
+            vec!["tabs", "pinnedTabs"],
+            vec!["Personal", "Work"],
+        ),
+        ("Personal", 1, "dia://newtab", Vec::new(), vec!["Personal"]),
+        (
+            "Side project",
+            1,
+            "dia://newtab",
+            vec!["tabs", "pinnedTabs"],
+            vec!["Personal"],
+        ),
+    ] {
+        let answer = dia_tabs::build(&[dia_tabs::ScriptWindow {
+            id: "window".into(),
+            name: "Window".into(),
+            index: 1,
+            profiles: vec![dia_tabs::ScriptProfile {
+                name: name.into(),
+                index,
+                tabs: vec![dia_tabs::ScriptTab {
+                    id: "tab".into(),
+                    title: "Tab".into(),
+                    url: Some(url.into()),
+                    is_pinned: false,
+                    is_focused: true,
+                }],
+            }],
+        }]);
+        let read = read_plan_reading(&plan, None, &AtomicBool::new(false), None, true, &|| {
+            Some(Ok(answer.clone()))
+        })
+        .unwrap();
+        assert_eq!(read[0].refused, refused, "Dia listed only {name}");
+        assert_eq!(
+            read.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            brought
+        );
+    }
+}
+
+#[test]
 fn two_dia_profiles_land_in_two_profiles_with_their_groups_whole() {
     let _serial = crate::telemetry::test_client::serial();
     let app = coordinator(|_| {});

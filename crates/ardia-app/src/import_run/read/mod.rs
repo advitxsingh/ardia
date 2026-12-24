@@ -335,7 +335,10 @@ pub fn read_plan_reading(
                     let listed = crate::import_readers::dia_tabs::profiles_for(result, &disk)
                         .get(&profile.id)
                         .copied();
-                    if read.dia.unreadable && listed.is_none() {
+                    let file_unread =
+                        read.dia.unreadable || (plan.without_key && profile.dia_sidebar);
+                    if file_unread && listed.is_none() && !result.lists_without_tabs(&profile.name)
+                    {
                         read.refused.extend(app_kinds.iter().copied());
                     }
                     read.tabs = Some(Ok(listed

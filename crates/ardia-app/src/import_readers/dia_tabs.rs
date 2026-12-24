@@ -57,9 +57,17 @@ pub struct DiaTabsProfile {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiaTabsResult {
     pub profiles: Vec<DiaTabsProfile>,
+    pub without_tabs: Vec<String>,
     pub window_count: usize,
     pub skipped: usize,
     pub duplicates: usize,
+}
+
+impl DiaTabsResult {
+    pub fn lists_without_tabs(&self, name: &str) -> bool {
+        let wanted = name_key(name);
+        self.without_tabs.iter().any(|n| name_key(n) == wanted)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,15 +170,17 @@ pub fn build(windows: &[ScriptWindow]) -> DiaTabsResult {
         .into_iter()
         .filter_map(|id| {
             let p = profiles.remove(&id)?;
+            let name = if p.name.is_empty() {
+                format!("Profile {}", p.index)
+            } else {
+                p.name
+            };
             if p.pinned.is_empty() && p.tabs.is_empty() {
+                out.without_tabs.push(name);
                 return None;
             }
             Some(DiaTabsProfile {
-                name: if p.name.is_empty() {
-                    format!("Profile {}", p.index)
-                } else {
-                    p.name
-                },
+                name,
                 id,
                 index: p.index,
                 pinned: p.pinned,
