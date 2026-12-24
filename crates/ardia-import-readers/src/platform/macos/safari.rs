@@ -318,6 +318,8 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
     files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = SafariData::default();
     let mut recognised = false;
+    let mut given: Vec<&'static str> = Vec::new();
+    let mut doubtful: Vec<&'static str> = Vec::new();
     for (name, data) in files {
         let ext = Path::new(&name)
             .extension()
@@ -327,7 +329,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
             "html" | "htm" => {
                 let text = String::from_utf8_lossy(&data);
                 if !text.to_lowercase().contains("netscape-bookmark-file") {
-                    if names_bookmarks(&name) {
+                    if data.is_empty() || names_bookmarks(&name) {
                         out.lose("bookmarks");
                     }
                     continue;
@@ -348,22 +350,34 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 recognised = true;
                 let text = String::from_utf8_lossy(&data);
                 match crate::csv::passwords(&text) {
-                    Ok(found) => out.credentials.extend(found),
-                    Err(_) => out.lose("passwords"),
+                    Ok(found) => {
+                        given.push("passwords");
+                        out.credentials.extend(found);
+                    }
+                    Err(_) if data.is_empty() => out.lose("passwords"),
+                    Err(_) => doubtful.push("passwords"),
                 }
             }
             "json" => {
                 if data.windows(15).any(|w| w == b"\"payment_cards\"") {
                     recognised = true;
                     match crate::payment_cards(&data) {
-                        Ok(found) => out.cards.extend(found),
+                        Ok(found) => {
+                            given.push("cards");
+                            out.cards.extend(found);
+                        }
                         Err(_) => out.lose("cards"),
                     }
                     continue;
                 }
                 let Ok(top) = serde_json::from_slice::<Value>(&data) else {
-                    if let Some(kind) = unread_json_kind(&name, &data) {
-                        out.lose(kind);
+                    let extensions = name.to_lowercase().starts_with("extensions");
+                    match unread_json_kind(&name, &data) {
+                        Some(kind) => out.lose(kind),
+                        None if data.is_empty() && !extensions => {
+                            doubtful.extend(["history", "cards"]);
+                        }
+                        None => {}
                     }
                     continue;
                 };
@@ -392,6 +406,9 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                             }
                             None => Vec::new(),
                         };
+                        if profile.is_none() {
+                            given.push("history");
+                        }
                         out.profile_mut(profile).history.extend(entries);
                     }
                     "extensions" => {
@@ -413,6 +430,11 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 }
             }
             _ => {}
+        }
+    }
+    for kind in doubtful {
+        if !given.contains(&kind) {
+            out.lose(kind);
         }
     }
     if !recognised && out.unread.is_empty() {
@@ -652,12 +674,75 @@ mod tests {
                     (&[kind][..], without(all, at))
                 );
 
+                let unrelated = kind == "passwords" && !broken.is_empty();
+                let lost = if unrelated { vec![] } else { vec![kind] };
                 let mut twice = files.clone();
                 twice.push((name.replace('.', "_Work."), broken));
                 let data = parse_export(twice).unwrap();
-                assert_eq!((data.unread.as_slice(), held(&data)), (&[kind][..], all));
+                assert_eq!((data.unread.clone(), held(&data)), (lost, all));
             }
         }
+    }
+
+    #[test]
+    fn an_unreadable_file_with_a_translated_name_still_loses_its_kind() {
+        let all = held(&parse_export(healthy()).unwrap());
+        let names = [
+            "Lesezeichen.html",
+            "Verlauf.json",
+            "Passwörter.csv",
+            "Zahlungskarten.json",
+        ];
+        let files: Vec<(String, Vec<u8>)> = names
+            .into_iter()
+            .zip(healthy())
+            .map(|(name, (_, bytes))| (name.to_owned(), bytes))
+            .collect();
+        let read = |files: &[(String, Vec<u8>)]| {
+            let data = parse_export(files.to_vec()).unwrap();
+            (data.unread.clone(), held(&data))
+        };
+        assert_eq!(read(&files), (vec![], all));
+        for (at, kind) in KINDS.into_iter().enumerate() {
+            let mut damaged = files.clone();
+            damaged[at].1.clear();
+            assert_eq!(read(&damaged), (vec![kind], without(all, at)));
+        }
+
+        let other = |name: &str| {
+            let file = fixture("safari/Safari Export").join(name);
+            std::fs::read(file).unwrap()
+        };
+        let mut damaged = files.clone();
+        damaged[1].1.clear();
+        damaged.push(("Verlauf_Work.json".into(), other("History_Work.json")));
+        assert_eq!(read(&damaged).0, ["history"], "only Work's history is left");
+        damaged.push(("Erweiterungen.json".into(), other("Extensions.json")));
+        assert_eq!(read(&damaged), (vec!["history"], without(all, 1)));
+
+        let mut more = files.clone();
+        more.push(("Erweiterungen.json".into(), Vec::new()));
+        assert_eq!(read(&more), (vec![], all), "history and cards both came");
+        more.remove(3);
+        assert_eq!(read(&more), (vec!["cards"], without(all, 3)));
+        more.remove(1);
+        assert_eq!(read(&more).0, ["history", "cards"]);
+        more.pop();
+        more.push(("Extensions.json".into(), Vec::new()));
+        assert!(read(&more).0.is_empty(), "extensions have no step to fail");
+    }
+
+    #[test]
+    fn an_unrelated_csv_beside_the_passwords_is_no_problem() {
+        let budget = ("budget.csv".to_owned(), b"Month,Amount\nMay,3\n".to_vec());
+        let alone = parse_export(vec![budget.clone()]).unwrap();
+        assert_eq!(alone.unread, ["passwords"]);
+        let mut files = healthy();
+        let all = held(&parse_export(files.clone()).unwrap());
+        files.push(budget);
+        let data = parse_export(files).unwrap();
+        assert_eq!(held(&data), all);
+        assert!(data.unread.is_empty());
     }
 
     #[test]
@@ -682,13 +767,21 @@ mod tests {
         let file = dir.path().join("Safari Export.zip");
         std::fs::write(&file, &zip).unwrap();
         let all = held(&load_export(&file).unwrap());
-        let names = [
-            "Bookmarks.html",
-            "History.json",
-            "Passwords.csv",
-            "PaymentCards.json",
-        ];
-        for (at, (name, kind)) in names.into_iter().zip(KINDS).enumerate() {
+        let mut translated = zip.clone();
+        let english = b"Safari Export/History.json";
+        for at in 0..zip.len() - english.len() {
+            if zip[at..].starts_with(english) {
+                translated[at..at + english.len()].copy_from_slice(b"Safari Export/Verlauf.json");
+            }
+        }
+        for (zip, name, at) in [
+            (&zip, "Bookmarks.html", 0),
+            (&zip, "History.json", 1),
+            (&zip, "Passwords.csv", 2),
+            (&zip, "PaymentCards.json", 3),
+            (&translated, "Verlauf.json", 1),
+        ] {
+            let kind = KINDS[at];
             let entry = format!("Safari Export/{name}").into_bytes();
             let header = zip.windows(entry.len()).position(|w| w == entry).unwrap();
             let mut damaged = zip.clone();
