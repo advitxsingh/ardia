@@ -104,6 +104,7 @@ When a GPUI test flakes only in parallel runs or a race lab passes vacuously, ch
 - Elements using `on_mouse_down` instead of `on_click` must call `.aria_pressable()` (set by `a11y_button`) to advertise `AXPress`.
 - The first AX query only activates the tree; query again to read nodes. Skip `AXWindow` nodes when matching button labels (window titles can collide with button labels like `"New Tab"`).
 - In Rust tests, use `window.activate_a11y_for_tests()`, `a11y_tree_for_tests()`, and `perform_a11y_action_for_tests(node, Click)` (see `crates/ardia-ui/src/tests/a11y_labels.rs`).
+- **The control pill's row turns announcing off on purpose (#14774)**: every window draws the pill, so each one would speak.
 
 ## Benchmarking and Crash Debugging
 

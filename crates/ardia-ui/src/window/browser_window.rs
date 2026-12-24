@@ -5530,11 +5530,6 @@ impl BrowserWindowView {
             crate::window::page_overlays::loading_glow_room(&layout, collapsed_toolbar.is_some())
                 && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
         let active_tab = state.active_tab(self.window_id.as_str());
-        let front = state
-            .focus_order
-            .iter()
-            .chain(state.window_order.iter())
-            .find(|id| state.active_tab(id.as_str()).is_some());
         let overlay_motion = self.overlays.sync(
             OverlayInput {
                 tab: active_id.as_ref(),
@@ -5550,7 +5545,6 @@ impl BrowserWindowView {
                     reduce_motion: self.reduce_motion(cx),
                 },
                 control: self.host.program_control(),
-                front: front == Some(&self.window_id),
             },
             now,
         );
