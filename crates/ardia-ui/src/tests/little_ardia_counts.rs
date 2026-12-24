@@ -325,7 +325,7 @@ fn the_new_tab_toast_in_little_ardia_shows_the_tab_in_its_main_window(cx: &mut T
     assert!(crate::popovers::toast::still_shown(&state, &little, &toast));
     let press = crate::msg::Msg::ToastAction {
         id: toast.id,
-        command: toast.action.clone().expect("an action").into(),
+        command: toast.action.expect("an action").into(),
     };
     handle.with_view(cx, |view, window, cx| view.handle(press, window, cx));
     let state = host.store().snapshot();
