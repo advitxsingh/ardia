@@ -325,11 +325,15 @@ nonisolated final class FakeWeb: @unchecked Sendable {
 
   private static func rawRoundTrip(to endpoint: NWEndpoint, send text: String) async throws -> String {
     let queue = DispatchQueue(label: "ardia.research.test.tunnel")
-    let connection = NWConnection(to: endpoint, using: .tcp)
+    let parameters = NWParameters.tcp
+    parameters.preferNoProxies = true
+    let connection = NWConnection(to: endpoint, using: parameters)
+    let limit = 30
     return try await withCheckedThrowingContinuation { continuation in
       let reader = RawRoundTripReader(connection: connection, continuation: continuation)
-      queue.asyncAfter(deadline: .now() + 3) { reader.finishWithBuffer() }
+      queue.asyncAfter(deadline: .now() + .seconds(limit)) { reader.finish(.failure(reader.timeout(after: limit))) }
       connection.stateUpdateHandler = { state in
+        reader.record("\(state)")
         switch state {
         case .ready:
           connection.send(content: Data(text.utf8), completion: .contentProcessed { error in
@@ -345,21 +349,37 @@ nonisolated final class FakeWeb: @unchecked Sendable {
   }
 }
 
+nonisolated private struct RawRoundTripTimeout: Error, CustomStringConvertible {
+  let description: String
+}
+
 nonisolated private final class RawRoundTripReader: @unchecked Sendable {
   private let connection: NWConnection
   private let lock = NSLock()
   private var continuation: CheckedContinuation<String, any Error>?
   private var buffer = Data()
+  private var states: [String] = []
 
   init(connection: NWConnection, continuation: CheckedContinuation<String, any Error>) {
     self.connection = connection
     self.continuation = continuation
   }
 
+  func record(_ state: String) {
+    lock.withLock { states.append(state) }
+  }
+
+  func timeout(after seconds: Int) -> RawRoundTripTimeout {
+    let (seen, count) = lock.withLock { (states.joined(separator: " -> "), buffer.count) }
+    return RawRoundTripTimeout(description: "no end of stream within \(seconds) s; connection states: \(seen.isEmpty ? "none" : seen); \(count) bytes received")
+  }
+
   func readMore() {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [self] data, _, complete, error in
       if let data { lock.withLock { buffer.append(data) } }
-      if complete || error != nil {
+      if let error, lock.withLock({ buffer.isEmpty }) {
+        finish(.failure(error))
+      } else if complete || error != nil {
         finishWithBuffer()
       } else {
         readMore()
