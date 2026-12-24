@@ -683,7 +683,7 @@ pub fn app_url_origin(url: &str) -> Option<String> {
     Some(format!("{view_source}{APP_SCHEME}://{host}"))
 }
 
-pub fn web_origin(url: &str) -> Option<String> {
+pub fn site_origin(url: &str) -> Option<String> {
     let parsed = url::Url::parse(url).ok()?;
     matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
 }

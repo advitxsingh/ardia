@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Row, Transaction, params};
 
 use ardia_omnibox::safety::{LONGEST_URL, clean_file_name, is_clean_id};
-use ardia_omnibox::url::web_origin;
+use ardia_omnibox::url::site_origin;
 
 use crate::error::{StoreError, StoreResult};
 
@@ -103,7 +103,7 @@ pub fn put(tx: &Transaction<'_>, record: &DownloadRecord) -> StoreResult<Downloa
     let source_url = if address_was_cleared {
         String::new()
     } else if record.state == DownloadState::Finished {
-        web_origin(&record.source_url).unwrap_or_default()
+        site_origin(&record.source_url).unwrap_or_default()
     } else {
         record.source_url.clone()
     };
@@ -208,7 +208,7 @@ pub fn shorten_finished_addresses(tx: &Transaction<'_>) -> StoreResult<()> {
     let mut shortened: Vec<(String, String)> = Vec::new();
     while let Some(row) = rows.next()? {
         let address: String = row.get(1)?;
-        let site = web_origin(&address).unwrap_or_default();
+        let site = site_origin(&address).unwrap_or_default();
         if site != address {
             shortened.push((row.get(0)?, site));
         }
