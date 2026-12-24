@@ -176,7 +176,7 @@ pub(super) fn decide_navigation(
         if still_loading(web) {
             stop_load(delegate, web);
         } else if unsafe { action.navigationType() } != WKNavigationType::BackForward {
-            repair_list(delegate, web);
+            repair_list(delegate, web, false);
         }
         return;
     }
@@ -187,9 +187,11 @@ pub(super) fn decide_navigation(
         handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
         return;
     }
+    let mut arrived = false;
     if repair.is_some() {
         delegate.ivars().list_repair.take();
-        delegate.ivars().kept_address.take();
+        let kept = delegate.ivars().kept_address.take();
+        arrived = kept.is_some_and(|kept| kept.arrived);
     }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
@@ -211,10 +213,11 @@ pub(super) fn decide_navigation(
     else {
         handler.call((policy, NonNull::from(preferences)));
         if repair.is_some() {
-            repair_list(delegate, web);
+            repair_list(delegate, web, arrived);
         }
         return;
     };
+    note_history_move(delegate, action);
     let owner = delegate
         .ivars()
         .tab
@@ -425,11 +428,21 @@ fn load_dropped(web: &WKWebView) -> bool {
 }
 
 pub(super) fn kept_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    page_delegate(web)?.ivars().kept_address.borrow().clone()
+    let kept = page_delegate(web)?.ivars().kept_address.borrow().clone();
+    kept.map(|kept| kept.url)
+}
+
+pub(super) fn arrival_kept(web: &WKWebView) -> bool {
+    page_delegate(web).is_some_and(|delegate| {
+        let kept = delegate.ivars().kept_address.borrow();
+        kept.as_ref().is_some_and(|kept| kept.arrived)
+    })
 }
 
 pub fn still_loading(web: &WKWebView) -> bool {
-    kept_address(web).is_none() && !load_dropped(web) && unsafe { web.isLoading() }
+    (kept_address(web).is_none() || arrival_kept(web))
+        && !load_dropped(web)
+        && unsafe { web.isLoading() }
 }
 
 fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {

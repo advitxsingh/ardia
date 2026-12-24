@@ -129,8 +129,15 @@ pub struct Ivars {
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
     own_requests: RefCell<OwnNavigations<String>>,
     list_repair: RefCell<Option<(Retained<WKNavigation>, usize)>>,
-    kept_address: RefCell<Option<Retained<NSURL>>>,
+    kept_address: RefCell<Option<KeptAddress>>,
+    history_move: RefCell<Option<Retained<WKNavigation>>>,
     early_stop: RefCell<EarlyStop<Retained<WKNavigation>>>,
+}
+
+#[derive(Clone)]
+struct KeptAddress {
+    url: Retained<NSURL>,
+    arrived: bool,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -191,6 +198,7 @@ impl Ivars {
             own_requests: RefCell::new(OwnNavigations::default()),
             list_repair: RefCell::new(None),
             kept_address: RefCell::new(None),
+            history_move: RefCell::new(None),
             early_stop: RefCell::new(EarlyStop::default()),
         }
     }
@@ -256,7 +264,9 @@ impl PageDelegate {
                     if progress >= 1.0 && self.track_stop(StoppedLoad::progress_filled) {
                         self.queue_navigation();
                     }
-                    self.emit(WebKitEvent::Progress(progress));
+                    if progress > PROGRESS_BEFORE_START || !arrival_kept(&web) {
+                        self.emit(WebKitEvent::Progress(progress));
+                    }
                 }
             }
             PLAYING_AUDIO => {

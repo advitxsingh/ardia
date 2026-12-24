@@ -156,7 +156,8 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
 }
 
 pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
-    if kept_address(web).is_some() {
+    let arriving = arrival_kept(web);
+    if kept_address(web).is_some() && !arriving {
         return;
     }
     let was_loading = still_loading(web);
@@ -164,8 +165,8 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
     unsafe { web.stopLoading() };
     let loading = still_loading(web);
     if !delegate.track_stop(|load| load.stop_sent(loading)) {
-        if was_loading && !loading {
-            repair_list(delegate, web);
+        if was_loading && !loading && !arriving {
+            repair_list(delegate, web, false);
         }
         return;
     }
@@ -180,23 +181,45 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
 
 const ANSWERS_UNTIL_SETTLED: u8 = 3;
 
-pub(super) fn repair_list(delegate: &PageDelegate, web: &WKWebView) {
+pub(super) fn note_history_move(delegate: &PageDelegate, action: &WKNavigationAction) {
+    if unsafe { action.navigationType() } == WKNavigationType::BackForward {
+        let asked = main_frame_navigation(action)
+            .and_then(|asked| unsafe { Retained::retain(asked.cast_mut()) });
+        delegate.ivars().history_move.replace(asked);
+    }
+}
+
+pub(super) fn take_history_move(
+    delegate: &PageDelegate,
+    navigation: Option<&WKNavigation>,
+) -> bool {
+    let mut asked = delegate.ivars().history_move.borrow_mut();
+    asked
+        .take_if(|asked| navigation.is_some_and(|ended| std::ptr::eq(&**asked, ended)))
+        .is_some()
+}
+
+pub(super) fn repair_list(delegate: &PageDelegate, web: &WKWebView, arrived: bool) {
     let refusable = [sel!(mainFrameNavigation), sel!(_mainFrameNavigation)]
         .into_iter()
         .any(|name| WKNavigationAction::class().responds_to(name));
-    let listed = unsafe { web.backForwardList().currentItem() };
-    let Some((shown, item)) = shown_address(web)
-        .zip(listed)
-        .filter(|(_, item)| refusable && item_url(item) != current_url(web))
-    else {
+    let shown = current_url(web);
+    let target = unsafe { web.backForwardList().currentItem() }
+        .filter(|listed| refusable && item_url(listed) != shown)
+        .and_then(|listed| match arrived {
+            true => beside_kept_page(web, 0).filter(|item| item_url(item) == shown),
+            false => Some(listed),
+        });
+    let Some((url, item)) = shown_address(web).zip(target) else {
         return;
     };
-    delegate.ivars().kept_address.replace(Some(shown));
+    let kept = KeptAddress { url, arrived };
+    delegate.ivars().kept_address.replace(Some(kept));
     let Some(sent) = (unsafe { web.goToBackForwardListItem(&item) }) else {
         delegate.ivars().kept_address.take();
         return;
     };
-    let repair = (sent.clone(), current_item(web));
+    let repair = (sent.clone(), Retained::as_ptr(&item) as usize);
     delegate.ivars().list_repair.replace(Some(repair));
     end_list_repair_after(ANSWERS_UNTIL_SETTLED, delegate.retain(), sent);
 }
@@ -261,7 +284,7 @@ pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().early_stop.borrow_mut().restoring();
 }
 
-const PROGRESS_BEFORE_START: f64 = 0.1;
+pub(super) const PROGRESS_BEFORE_START: f64 = 0.1;
 
 pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
     let start_pending =

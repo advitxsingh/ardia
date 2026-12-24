@@ -1786,6 +1786,12 @@ test("a WebKit history repair is refused before anything else decides, by its ow
     "WebKit hands the repair's navigation to a link that gets in first, so refuse only a move to the entry the repair names, right after a stopped load and before a hold, policy or gate sees it");
   assert.match(body("gate.rs", "repair_named_by"), /\bmain_frame_navigation\s*\(\s*action\s*\)\?\s*==\s*Retained::as_ptr\s*\(/,
     "recognise the repair by the WKNavigation it returned, never by its URL or by being the next Back or Forward");
+  assert.match(body("delegate.rs", "committed"), /if\s+take_history_move\s*\(\s*self\s*,\s*navigation\s*\)\s*\{\s*repair_list\s*\(\s*self\s*,\s*web\s*,\s*true\s*\)\s*;\s*\}\s*self\s*\.\s*on_commit\s*\(/,
+    "a page that arrives by Back or Forward may find the list on another entry, so repair it before on_commit reports the page's address, and only for that navigation");
+  assert.match(body("gate.rs", "take_history_move"), /\btake_if\s*\([^]*\bstd::ptr::eq\s*\(/,
+    "recognise the page that arrived by its WKNavigation");
+  assert.match(body("gate.rs", "repair_list"), /\btrue\s*=>\s*beside_kept_page\s*\(\s*web\s*,\s*0\s*\)\s*\.\s*filter\s*\([^,]*item_url\s*\(\s*item\s*\)\s*==\s*shown\b/,
+    "ask for the arrived page's own entry: WebKit stops the page's load before it asks about a move to any other document");
 });
 
 const pageDecisionBypass = /\bsite_settings::apply\s*\(|\bsite_gate::hold\s*\(|\.\s*give\s*\(\s*WKNavigationActionPolicy::Allow\b|\bhandler\s*\.\s*call\s*\(\s*\(\s*WKNavigationActionPolicy::Allow\b/;

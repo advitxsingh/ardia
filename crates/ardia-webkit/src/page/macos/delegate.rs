@@ -46,6 +46,9 @@ define_class!(
                 with_safety(self, |s| {
                     s.strict_url = s.pending_block_pages.committed_strict_url(navigation);
                 });
+                if take_history_move(self, navigation) {
+                    repair_list(self, web, true);
+                }
                 self.on_commit(web, self.finish_site_data_navigation(navigation));
             }
 
@@ -68,6 +71,7 @@ define_class!(
                 error: &NSError,
             ) {
                 self.track_stop(StoppedLoad::settled);
+                take_history_move(self, navigation);
                 if let Some(navigation) = navigation {
                     with_safety(self, |s| s.pending_block_pages.failed(navigation));
                 }
@@ -91,6 +95,7 @@ define_class!(
             unsafe fn terminated(&self, web: &WKWebView) {
                 self.track_stop(StoppedLoad::settled);
                 self.ivars().kept_address.take();
+                self.ivars().history_move.take();
                 with_safety(self, |s| s.pending_block_pages.clear());
                 self.ivars().early_stop.borrow_mut().process_gone();
                 reveal_initial_page(web);

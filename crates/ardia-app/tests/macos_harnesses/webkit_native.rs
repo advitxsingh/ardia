@@ -74,6 +74,7 @@ mod macos {
 
     static UNREACHED_WAITS: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
+    static HALF_WAITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     struct Server {
         port: u16,
@@ -140,6 +141,16 @@ mod macos {
             return;
         }
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
+            "/stop-unreached-half" => {
+                let filler = "<p>filler</p>".repeat(800);
+                let busy = "<script>const end = Date.now() + 1000; while (Date.now() < end);</script>";
+                (
+                    "200 OK",
+                    "text/html",
+                    "Cache-Control: no-store\r\n",
+                    format!("<title>half</title>{busy}{filler}{filler}<p id=last>last</p>").into_bytes(),
+                )
+            }
             stop if stop.starts_with("/stop-") => (
                 "200 OK",
                 "text/html",
@@ -218,7 +229,20 @@ mod macos {
             content.len()
         );
         let _ = stream.write_all(head.as_bytes());
-        let _ = stream.write_all(&content);
+        let half = if path == "/stop-unreached-half" {
+            content.len() / 2
+        } else {
+            0
+        };
+        let _ = stream.write_all(&content[..half]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while half > 0
+            && HALF_WAITS.load(std::sync::atomic::Ordering::SeqCst)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = stream.write_all(&content[half..]);
     }
 
     fn closed_port_url() -> Option<String> {
@@ -2145,6 +2169,116 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn a_page_still_loading_when_history_is_repaired_keeps_loading(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let path = "/stop-unreached-half";
+        let half = format!("http://localhost:{}{path}", server.port);
+        let hash = "const l = document.createElement('a'); l.href = '#s'; document.body.append(l); l.click(); true";
+        let whole = "post(\"result\", JSON.stringify(!!document.getElementById('last')))";
+        for (name, stopped) in [("arrive-half", false), ("arrive-half-stop", true)] {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let tab = TabId::new(name);
+            UNREACHED_WAITS.store(false, SeqCst);
+            HALF_WAITS.store(false, SeqCst);
+            let mut ready = page::open(spec(&tab, String::new(), &seen)).is_some();
+            if let Some(web) = page::web_of(&tab) {
+                unsafe {
+                    let preferences = web.configuration().preferences();
+                    let _: () = msg_send![&*preferences, _setUsesPageCache: false];
+                }
+            }
+            for url in [&format!("{base}/stop-a"), &half, &format!("{base}/stop-b")] {
+                ready &= settles_after(&tab, || page::load(&tab, url));
+            }
+            UNREACHED_WAITS.store(true, SeqCst);
+            HALF_WAITS.store(true, SeqCst);
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove(path);
+            }
+            page::go_back(&tab);
+            ready &= wait(10, || requested(server, path));
+            pump(Duration::from_millis(50));
+            services::run(&tab, None, hash, None);
+            let moved = "post(\"result\", JSON.stringify(location.hash === '#s'))";
+            ready &= wait(5, || evaluated_on(&tab, moved).as_deref() == Some("true"));
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove(path);
+            }
+            let before = page::document_count(&tab);
+            let told_before = seen.lock().map_or(0, |events| events.len());
+            UNREACHED_WAITS.store(false, SeqCst);
+            ready &= wait(10, || page::document_count(&tab) > before);
+            let documents = page::document_count(&tab);
+            let loading_at_once = services::page_loading(&tab);
+            if stopped {
+                page::stop(&tab);
+                let ended = wait(5, || !services::page_loading(&tab));
+                pump(Duration::from_millis(500));
+                let part = evaluated_on(&tab, whole).as_deref() == Some("false");
+                let list = trail(&tab);
+                run.check(
+                    "Stop on a page that arrived by Back ends its load with the history list on it",
+                    ready
+                        && loading_at_once
+                        && ended
+                        && part
+                        && !services::page_loading(&tab)
+                        && page::document_count(&tab) == documents
+                        && list == "a [unreached-half] b#s",
+                );
+                eprintln!(
+                    "ARRIVE {name}: ready {ready} loading {loading_at_once} ended {ended} part {part} list {list:?}"
+                );
+                HALF_WAITS.store(false, SeqCst);
+            } else {
+                pump(Duration::from_millis(2500));
+                let still = services::page_loading(&tab);
+                let list = trail(&tab);
+                let (mut blinks, mut progress) = (0, Vec::new());
+                if let Ok(events) = seen.lock() {
+                    let since = events[told_before..]
+                        .iter()
+                        .skip_while(|(_, event)| !matches!(event, WebKitEvent::Committed { .. }));
+                    for (_, event) in since {
+                        match event {
+                            WebKitEvent::Navigation(nav) => blinks += usize::from(!nav.loading),
+                            WebKitEvent::Progress(at) => progress.push(*at),
+                            _ => {}
+                        }
+                    }
+                }
+                HALF_WAITS.store(false, SeqCst);
+                let ended = wait(10, || !services::page_loading(&tab));
+                let all = evaluated_on(&tab, whole).as_deref() == Some("true");
+                run.check(
+                    "a page still loading when it arrives by Back keeps reporting that load",
+                    ready
+                        && loading_at_once
+                        && still
+                        && blinks == 0
+                        && progress.is_sorted()
+                        && list == "a [unreached-half] b#s",
+                );
+                run.check(
+                    "a page still loading when it arrives by Back gets the rest of itself, without a reload",
+                    ready
+                        && ended
+                        && all
+                        && page::document_count(&tab) == documents
+                        && !requested(server, path),
+                );
+                eprintln!(
+                    "ARRIVE {name}: ready {ready} loading {loading_at_once} still {still} blinks {blinks} progress {progress:?} list {list:?} ended {ended} whole {all}"
+                );
+            }
+            page::close(&tab);
+        }
+    }
+
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-theme-removals");
@@ -3994,6 +4128,7 @@ true"#,
 
         a_stopped_history_move_leaves_the_list_on_the_shown_page(&mut run, &base, &server);
         a_page_reached_by_a_history_move_is_the_one_the_list_is_on(&mut run, &base, &server);
+        a_page_still_loading_when_history_is_repaired_keeps_loading(&mut run, &base, &server);
         theme_removals_resample_the_page(&mut run, &base);
         an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
