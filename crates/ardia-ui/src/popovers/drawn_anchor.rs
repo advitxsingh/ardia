@@ -17,7 +17,7 @@ pub fn probe(window: &WindowId, anchor: &'static str, followed: bool) -> AnyElem
                 .with_borrow_mut(|drawn| drawn.insert((window.clone(), anchor), bounds))
                 != Some(bounds);
             if moved && followed {
-                drawing.request_animation_frame();
+                crate::window::root_wake::wake_next_frame(drawing);
             }
         },
         |_, _, _, _| {},

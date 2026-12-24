@@ -6039,6 +6039,7 @@ test("the browser window root is spliced around nested views and every nested wr
   }
   assert.match(functionBody(panes, "place_inner") ?? "", /^\{\s*self\.placement\.read\(cx\);/, "the root reads each pane's placement while placing it");
   const nestedWriters = [
+    [`${ui}/popovers/drawn_anchor.rs`, "probe", /if moved && followed \{\s*crate::window::root_wake::wake_next_frame\(drawing\);/],
     [`${ui}/sidebar/hover_card.rs`, "interrupt_deferred", /PENDING_LEAVES\.with\([^;]*\);\s*crate::window::root_wake::touch\(window_key\);/],
     [`${ui}/window/viewports.rs`, "build", /if fresh \{\s*window\.request_animation_frame\(\);\s*crate::window::root_wake::wake_next_frame\(window\);/],
   ];
