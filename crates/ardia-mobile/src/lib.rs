@@ -140,6 +140,12 @@ pub fn display_url(url: String) -> DisplayUrl {
 
 #[uniffi::export]
 #[must_use]
+pub fn shared_app_icon(url: String) -> Option<String> {
+    ardia_browsing_core::shared_hosts::app_icon(&url).map(str::to_owned)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_file_name(name: String) -> String {
     safety::clean_file_name(&name)
 }
@@ -148,6 +154,12 @@ pub fn clean_file_name(name: String) -> String {
 #[must_use]
 pub fn shown_file_name(name: String) -> String {
     safety::shown_file_name(&name)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn markdown_link(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::markdown_link(&title, &url)
 }
 
 #[uniffi::export]

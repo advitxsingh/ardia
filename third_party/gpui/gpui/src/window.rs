@@ -411,6 +411,10 @@ thread_local! {
     static MOUSE_DOWN_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
+fn note_mouse_down() {
+    MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressMark {
@@ -3173,6 +3177,7 @@ impl Window {
     ) -> Result<Self> {
         let WindowOptions {
             window_bounds,
+            restore_position,
             titlebar,
             focus,
             show,
@@ -3227,6 +3232,7 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                restore_position,
                 titlebar,
                 kind,
                 is_movable,
@@ -4717,6 +4723,11 @@ impl Window {
         self.platform_window.window_bounds()
     }
 
+    #[allow(missing_docs)]
+    pub fn confirm_window_bounds(&self) {
+        self.platform_window.confirm_window_bounds();
+    }
+
     pub(crate) fn last_window_bounds(&self) -> WindowBounds {
         self.last_window_bounds
     }
@@ -5594,10 +5605,7 @@ impl Window {
 
     /// Determine the display on which the window is visible.
     pub fn display(&self, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
-        cx.platform
-            .displays()
-            .into_iter()
-            .find(|display| Some(display.id()) == self.display_id)
+        cx.platform.known_display(self.display_id?)
     }
 
     /// Show the platform character palette.
@@ -8464,6 +8472,15 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn with_replayed_scroll<R>(&mut self, prepaint: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_prepaint();
+        let outer = mem::replace(&mut self.fast_layers.replay_scrolls, true);
+        let result = prepaint(self);
+        self.fast_layers.replay_scrolls = outer;
+        result
+    }
+
+    #[allow(missing_docs)]
     pub fn with_scroll_blur<R>(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -10065,6 +10082,10 @@ impl Window {
         bounds
     }
 
+    pub(crate) fn layout_children(&self, layout_id: LayoutId) -> Vec<LayoutId> {
+        self.layout_engine.as_ref().unwrap().children(layout_id)
+    }
+
     /// This method should be called during `prepaint`. You can use
     /// the returned [Hitbox] during `paint` or in an event handler
     /// to determine whether the inserted hitbox was the topmost.
@@ -10474,7 +10495,7 @@ impl Window {
     #[profiling::function]
     fn dispatch_scoped_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         if matches!(event, PlatformInput::MouseDown(_)) {
-            MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+            note_mouse_down();
         }
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
@@ -10890,6 +10911,7 @@ impl Window {
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
+                note_mouse_down();
                 self.track_pointer(up.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);

@@ -31,10 +31,18 @@ nonisolated func mobileCleanUrl(_ url: String) -> String {
   cleanUrl(url: url)
 }
 
+public nonisolated func mobileAppIcon(_ url: String) -> String? {
+  sharedAppIcon(url: url)
+}
+
 nonisolated func mobileRulesPrefix() -> String {
   contentRulesPrefix()
 }
 
 nonisolated func mobileCoreVersion() -> String {
   coreVersion()
+}
+
+nonisolated func mobileMarkdownLink(title: String, url: String) -> String {
+  markdownLink(title: title, url: url)
 }
