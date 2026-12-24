@@ -5079,7 +5079,17 @@ class ScopeTest(unittest.TestCase):
             self.assertTrue(scope["run_linux_portable"])
             self.assertTrue(scope["macos_attached"])
 
-    def test_portable_macos_and_bundle_defer_until_land_while_mac_native_runs_immediately(self):
+    def test_a_ready_shared_ui_change_lints_windows_without_running_windows_tests(self):
+        shared = "crates/ardia-ui/src/lib.rs"
+        self.assertFalse(self.plan(shared)["run_windows_lint"])
+        ready = self.planner.plan(self.packages, [shared], land=True)
+        self.assertTrue(ready["run_macos"] and ready["run_macos_lint"] and ready["run_windows_lint"])
+        self.assertFalse(ready["run_windows_tests"])
+        self.assertIn("ardia-ui", ready["windows_lint_crates_csv"].split(","))
+        self.assertNotIn("ardia-ui", ready["windows_test_crates_csv"].split(","))
+        self.assertFalse(self.planner.plan(self.packages, ["crates/ardia-ui/tests/shots/goldens/macos/new-tab.png"], land=True)["run_windows_lint"])
+
+    def test_portable_macos_and_bundle_defer_on_drafts_while_mac_native_runs_immediately(self):
         for path in (
             "crates/ardia-app/src/pane_macos.rs",
             "crates/ardia-app/swift/Pane.swift",

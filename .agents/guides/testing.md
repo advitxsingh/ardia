@@ -341,9 +341,11 @@ the workspace manifest, lockfile, vendored GPUI or workflow trigger the full sui
 the pattern lint and Clippy run on each GPUI PR. The app bundle runs for packaging inputs. Linux and
 Windows attached checks are skipped when every changed path is macOS-only.
 
-**Green CI on a change to shared code proves Linux only.** A pull request that changes only shared or Linux files
-usually starts no Windows and no Mac job, not even to compile, and still turns green. Adding `land` starts no GPUI run
-either; its wider scope applies only when a run starts or is re-run after the label. Before asking for `land`, show
+**What a ready pull request runs.** Once it is ready for review, a change to shared code in `ardia-ui`, `ardia-engine`,
+`ardia-webkit` or shared GPUI runs the native Mac tests and Mac lint, and one in `ardia-ui` also compiles and lints for
+Windows. The `land` label starts nothing and adds nothing. A draft skips the Mac and Windows tests.
+Other shared code, such as `ardia-state`, and portable tests still run on Linux only, so green CI doesn't prove them on
+Windows or a Mac. Before asking for `land`, show
 the new tests passing by name on Windows and on a Mac (`scripts/agent/run --ci --runner windows`, and a build Mac or
 `--runner macos`), or write "Linux only" in the pull request.
 

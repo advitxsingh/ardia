@@ -45,7 +45,7 @@ const BLACKSMITH_ALLOWED = {
     lint: "blacksmith-4vcpu-ubuntu-2404",
     linux: "blacksmith-8vcpu-ubuntu-2404",
     "linux-test": "blacksmith-4vcpu-ubuntu-2404",
-    macos: "blacksmith-6vcpu-macos-27",
+    macos: "blacksmith-12vcpu-macos-27",
     "macos-lint": "blacksmith-6vcpu-macos-27",
     bundle: "blacksmith-6vcpu-macos-27",
     "windows-lint": "blacksmith-4vcpu-ubuntu-2404",
