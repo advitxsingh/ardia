@@ -359,6 +359,7 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
         .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
+        .filter(|spec| !spec.command.needs_argument())
         .filter(|spec| {
             !incognito
                 || !matches!(
@@ -2196,6 +2197,17 @@ mod tests {
 
     #[test]
     fn the_command_bar_offers_only_what_each_platform_can_run() {
+        let needs_a_target = [
+            Command::SwitchProfile,
+            Command::MoveTabToProfile,
+            Command::MoveTabToWindow,
+            Command::OpenExtension,
+            Command::OpenBookmark,
+            Command::AddBookmarkToFolder,
+            Command::AddFolderToSidebar,
+            Command::RestoreArcFolders,
+            Command::RestoreClosed,
+        ];
         for platform in Platform::ALL {
             let actions = base_actions(platform, false);
             for command in Command::ALL {
@@ -2214,6 +2226,16 @@ mod tests {
                 );
             }
             assert!(actions.iter().any(|a| a.id == "copyLastFreeze"));
+            for incognito in [false, true] {
+                let actions = base_actions(platform, incognito);
+                let bare: Vec<Command> = Command::ALL
+                    .iter()
+                    .copied()
+                    .filter(|c| c.needs_argument() || needs_a_target.contains(c))
+                    .filter(|c| actions.iter().any(|a| a.id == c.id()))
+                    .collect();
+                assert!(bare.is_empty(), "{platform:?} {incognito} {bare:?}");
+            }
         }
     }
 

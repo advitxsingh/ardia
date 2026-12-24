@@ -54,6 +54,22 @@ impl Command {
     pub fn refusal(self) -> Option<&'static str> {
         self.refusal_on(Platform::current())
     }
+
+    pub fn needs_argument(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            RestoreClosed
+                | MoveTabToProfile
+                | MoveTabToWindow
+                | AddBookmarkToFolder
+                | OpenBookmark
+                | AddFolderToSidebar
+                | RestoreArcFolders
+                | SwitchProfile
+                | OpenExtension
+        )
+    }
 }
 
 pub fn refusal_of(id: &str) -> Option<String> {

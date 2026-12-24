@@ -51,7 +51,6 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("searchWithLittleArdia", Decision::NeedsPerson),
     ("reopenClosedTab", Decision::Run),
     ("reopenClosedWindow", Decision::Run),
-    ("restoreClosed", Decision::NeedsArgument),
     ("clearRecentlyClosed", Decision::Run),
     ("focusCommandBar", Decision::Run),
     ("closeTab", Decision::Run),
@@ -107,13 +106,7 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("togglePin", Decision::Run),
     ("togglePinnedRow", Decision::Run),
     ("duplicateTab", Decision::Run),
-    ("moveTabToProfile", Decision::NeedsArgument),
-    ("moveTabToWindow", Decision::NeedsArgument),
     ("bookmarkPage", Decision::Run),
-    ("addBookmarkToFolder", Decision::NeedsArgument),
-    ("openBookmark", Decision::NeedsArgument),
-    ("addFolderToSidebar", Decision::NeedsArgument),
-    ("restoreArcFolders", Decision::NeedsArgument),
     ("toggleMute", Decision::Run),
     ("togglePageEngine", Decision::ChangesEngine),
     ("toggleReader", Decision::Run),
@@ -121,7 +114,6 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("toggleAdaptiveDarkModeForSite", Decision::Run),
     ("downloads", Decision::Run),
     ("mergeAllWindows", Decision::Run),
-    ("switchProfile", Decision::NeedsArgument),
     ("nextProfile", Decision::Run),
     ("previousProfile", Decision::Run),
     ("newProfile", Decision::NeedsPerson),
@@ -154,7 +146,6 @@ const AUTOMATION: &[(&str, Decision)] = &[
     ("releaseNotes", Decision::Run),
     ("showOnboarding", Decision::NeedsPerson),
     ("taskManager", Decision::Run),
-    ("openExtension", Decision::NeedsArgument),
     ("addExtension", Decision::Run),
     ("manageExtensions", Decision::Run),
     ("pinExtensions", Decision::NeedsPerson),
@@ -187,6 +178,9 @@ pub fn catalog_command(id: &str) -> Option<Command> {
 }
 
 pub fn decision(command: Command) -> Decision {
+    if command.needs_argument() {
+        return Decision::NeedsArgument;
+    }
     let id = command.id();
     let listed = AUTOMATION
         .iter()
@@ -800,6 +794,7 @@ mod tests {
         let run = |id: &str| decision(catalog_command(id).expect(id));
         assert_eq!(run("reload"), Decision::Run);
         assert_eq!(run("print"), Decision::NeedsPerson);
+        assert_eq!(run("restoreClosed"), Decision::NeedsArgument);
         assert_eq!(run("togglePageEngine"), Decision::ChangesEngine);
         assert_eq!(
             run("toggleJavaScriptFromAppleEvents"),
