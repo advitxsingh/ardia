@@ -522,10 +522,15 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertIn('chromium chromium-hosted-link-preview.patch linux',
                       (REPO / 'engine/patches/series').read_text().splitlines())
 
-        def added_code(marker):
-            hunk, = (part for part in patch.split('\n@@ ')[1:] if marker in part)
-            return ''.join(line[1:] for line in hunk.splitlines(keepends=True)
+        def optional_code(marker):
+            return ''.join(line[1:] for part in patch.split('\n@@ ')[1:] if marker in part
+                           for line in part.splitlines(keepends=True)
                            if line.startswith('+') and not line.startswith('+++'))
+
+        def added_code(marker):
+            code = optional_code(marker)
+            self.assertTrue(code, marker)
+            return code
 
         configure = next(line for line in patch.splitlines() if 'bubble->SetStayInPage' in line)
         probe = r"""
@@ -537,15 +542,37 @@ struct Rect { int x, y, width, height; };
 struct Point { int left, top; int x() const { return left; } int y() const { return top; } };
 struct Size { int w = 236; int width() const { return w; } int height() const { return 45; } };
 struct Page { int h = 661; Page bounds() const { return *this; } int height() const { return h; } };
+struct Url { bool is_empty() const { return false; } };
+struct StatusView {
+  enum class BubbleState { kHidden, kPreFadeIn, kFadingIn, kShown, kPreFadeOut, kFadingOut };
+  BubbleState state = BubbleState::kShown;
+  BubbleState GetState() const { return state; }
+};
+struct Expander {
+  bool animating = false;
+  int expansion_end_ = 0;
+  bool is_animating() const { return animating; }
+""" + optional_code('int GetCurrentBubbleWidth();') + r"""
+};
 struct Bubble {
   Page page;
   Point top_left{272, 130}, position_{-1, 617};
   Size size_;
   gfx::Rect bounds{};
   bool rtl = false, contains_mouse_ = false;
-  int moves = 0, ordinary_moves = 0;
+  int moves = 0, ordinary_moves = 0, corner_changes = 0;
+  Url url;
+  StatusView view;
+  StatusView* view_ = &view;
+  Expander expander;
+  Expander* expand_view_ = &expander;
+  Point last_mouse_moved_location_{0, 0};
 """ + added_code('bool stay_in_page_') + added_code('void SetStayInPage') + r"""
-  void SetBounds(gfx::Rect rect) { bounds = rect; ++moves; }
+  void SetBounds(gfx::Rect rect) {
+    if (moves && rect.y != bounds.y) ++corner_changes;
+    bounds = rect;
+    ++moves;
+  }
   void RepositionPopup() {
     const int kWindowMargin = 8, kBubblePaintMargin = 9;
     auto* popup_ = this;
@@ -559,8 +586,42 @@ struct Bubble {
     contains_mouse_ = false;
 """ + added_code('if (left_content)') + r"""
   }
-  void ReplaceExpandedLink(Point last_mouse_moved_location_) {
-""" + added_code('if (is_expanded_ && !url.is_empty())') + r"""
+  void SetBubbleWidth(int width) {
+    size_.w = width;
+    RepositionPopup();
+    if (contains_mouse_) AvoidMouse(last_mouse_moved_location_);
+  }
+  void StartExpansion(int width) {
+    expander.expansion_end_ = width;
+    expander.animating = true;
+  }
+  void Animate() {
+    const int start = size_.w, end = expander.expansion_end_;
+    SetBubbleWidth(start + (end - start) / 2);
+    SetBubbleWidth(end);
+    expander.animating = false;
+    SetBubbleWidth(end);
+  }
+  void LeaveLink() { view.state = StatusView::BubbleState::kPreFadeOut; }
+  void Hover(int x, int y) {
+    contains_mouse_ = true;
+    last_mouse_moved_location_ = {x, y};
+    if (view.state == StatusView::BubbleState::kShown) AvoidMouse(last_mouse_moved_location_);
+  }
+  void ShowLink(int width, bool expanded) {
+    if (!expanded) {
+      SetBubbleWidth(width);
+    } else {
+""" + optional_code('if (is_expanded_ && !url.is_empty())') + r"""
+      StartExpansion(width);
+    }
+    view.state = StatusView::BubbleState::kShown;
+""" + optional_code('GetDisplayStringInLTRDirectionality(url_text_)') + r"""
+  }
+  void ReplaceExpandedLink(Point location) {
+    last_mouse_moved_location_ = location;
+    ShowLink(size_.w, true);
+    Animate();
   }
   void CheckMove(int x, int y, int expected_y) {
     contains_mouse_ = true;
@@ -577,6 +638,57 @@ struct Bubble {
     ++ordinary_moves;
   }
 };
+constexpr int top = 129, bottom = 747;
+void check_widths(bool rtl) {
+  const int footer = rtl ? 653 : 772, corner = rtl ? 1053 : 372;
+  const auto open = [=](Bubble& preview, int width) {
+    preview.SetStayInPage(true);
+    preview.rtl = rtl;
+    preview.SetBubbleWidth(width);
+    assert(preview.bounds.y == bottom);
+  };
+  {
+    Bubble preview;
+    open(preview, 680);
+    preview.LeaveLink();
+    preview.Hover(footer, 769);
+    preview.ShowLink(236, true);
+    assert(preview.bounds.y == bottom);
+    preview.Animate();
+    assert(preview.bounds.y == bottom && !preview.corner_changes);
+  }
+  {
+    Bubble preview;
+    open(preview, 236);
+    preview.Hover(corner, 769);
+    preview.StartExpansion(680);
+    preview.SetBubbleWidth(400);
+    preview.LeaveLink();
+    preview.Hover(712, 430);
+    preview.SetBubbleWidth(540);
+    assert(preview.bounds.y == top);
+    preview.view.state = StatusView::BubbleState::kFadingOut;
+    preview.Animate();
+    assert(preview.bounds.y == top && preview.corner_changes == 1);
+  }
+  {
+    Bubble preview;
+    open(preview, 236);
+    preview.Hover(footer, 769);
+    preview.ShowLink(680, true);
+    preview.Animate();
+    assert(preview.bounds.y == top && preview.corner_changes == 1);
+  }
+  {
+    Bubble preview;
+    open(preview, 236);
+    preview.Hover(corner, 769);
+    preview.LeaveLink();
+    preview.Hover(footer, 769);
+    preview.ShowLink(236, false);
+    assert(preview.bounds.y == bottom && preview.corner_changes == 2);
+  }
+}
 void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
   const auto GetIsNormalType = [=] { return normal; };
   const auto GetSupportsTabStrip = [=] { return supports_strip; };
@@ -594,7 +706,6 @@ void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
   preview.position_.left = rtl ? 646 : -1;
   const int x = rtl ? 1069 : 356;
   preview.RepositionPopup();
-  constexpr int top = 129, bottom = 747;
   preview.CheckMove(x, 727, bottom);
   preview.CheckMove(x, 728, top);
   assert(preview.bounds.x == (rtl ? 918 : 271));
@@ -608,10 +719,10 @@ void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
   preview.CheckMove(rtl ? 893 : 531, 769, bottom);
   preview.ReplaceExpandedLink({x, 769});
   assert(preview.bounds.y == top);
-  const int moves_before_exit = preview.moves;
+  const int changes_before_exit = preview.corner_changes;
   preview.Exit();
   preview.ReplaceExpandedLink({x, 400});
-  assert(preview.moves == moves_before_exit && preview.bounds.y == top);
+  assert(preview.corner_changes == changes_before_exit && preview.bounds.y == top);
   preview.size_.w = 480;
   preview.RepositionPopup();
   assert(preview.bounds.y == top && preview.bounds.width == 480);
@@ -626,6 +737,8 @@ void check(bool normal, bool supports_strip, bool hosted, bool rtl = false) {
   assert(!preview.ordinary_moves);
 }
 int main() {
+  check_widths(false);
+  check_widths(true);
   check(true, false, true);
   check(true, false, true, true);
   check(true, true, false);

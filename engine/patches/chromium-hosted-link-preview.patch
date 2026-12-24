@@ -39,7 +39,16 @@
    // Don't orderOut: the window on macOS. Doing so for a child window requires
    // it to be detached/reattached, which may trigger a space switch. Instead,
    // just leave the window fully transparent and unclickable.
-@@ -732,9 +733,10 @@
+@@ -589,6 +590,8 @@
+                       int current_width,
+                       int expansion_end);
+ 
++  int expansion_end() const { return expansion_end_; }
++
+  private:
+   // Animation functions.
+   int GetCurrentBubbleWidth();
+@@ -732,9 +735,10 @@
      // TODO(flackr): Get the non-transformed point so that the status bubble
      // popup window's position is consistent with the base_view_'s window.
      views::View::ConvertPointToScreen(base_view_, &top_left);
@@ -52,18 +61,18 @@
 +                                size_.width(), size_.height()));
    }
  }
-
-@@ -846,6 +848,9 @@
-     // If bubble is already in expanded state, shift to adjust to new text
-     // size (shrinking or expanding). Otherwise delay.
-     if (is_expanded_ && !url.is_empty()) {
-+      if (stay_in_page_ && contains_mouse_) {
-+        AvoidMouse(last_mouse_moved_location_);
-+      }
-       ExpandBubble();
-     } else if (url_formatter::FormatUrl(url).length() > url_text_.length()) {
-       task_runner_->PostDelayedTask(
-@@ -878,7 +883,9 @@
+ 
+@@ -859,6 +863,9 @@
+     // correctly.
+     view_->AnimateForText(
+         base::i18n::GetDisplayStringInLTRDirectionality(url_text_));
++    if (stay_in_page_ && contains_mouse_ && !url.is_empty()) {
++      AvoidMouse(last_mouse_moved_location_);
++    }
+   }
+ }
+ 
+@@ -878,7 +885,9 @@
                                       bool left_content) {
    contains_mouse_ = !left_content;
    if (left_content) {
@@ -74,16 +83,22 @@
      return;
    }
    last_mouse_moved_location_ = location;
-@@ -913,6 +920,19 @@
-   }
+@@ -914,6 +923,26 @@
    relative_location.set_y(relative_location.y() -
                            (top_left.y() + position_.y()));
-+
+ 
 +  if (stay_in_page_) {
++    if (view_->GetState() == StatusView::BubbleState::kPreFadeOut ||
++        view_->GetState() == StatusView::BubbleState::kFadingOut) {
++      return;
++    }
++    const int width = expand_view_->is_animating()
++                          ? expand_view_->expansion_end()
++                          : size_.width();
 +    const int padding = kMousePadding + (show_at_top_ ? 4 : 0);
 +    const bool at_top =
 +        relative_location.y() > -padding &&
-+        relative_location.x() < size_.width() + padding &&
++        relative_location.x() < width + padding &&
 +        location.y() - top_left.y() > base_view_->bounds().height() / 2;
 +    if (at_top != show_at_top_) {
 +      show_at_top_ = at_top;
@@ -91,6 +106,7 @@
 +    }
 +    return;
 +  }
-
++
    // If the mouse is in a position where we think it would move the
    // status bubble, figure out where and how the bubble should be moved.
+   if (relative_location.y() > -kMousePadding &&
