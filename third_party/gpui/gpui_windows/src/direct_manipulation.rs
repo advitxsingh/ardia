@@ -19,6 +19,8 @@ use crate::*;
 /// visual output.
 const DEFAULT_VIEWPORT_SIZE: i32 = 1000;
 
+const UPDATES_TO_MEASURE_VELOCITY: usize = 2;
+
 pub(crate) struct DirectManipulationHandler {
     manager: IDirectManipulationManager,
     pub(crate) update_manager: IDirectManipulationUpdateManager,
@@ -151,7 +153,8 @@ struct DirectManipulationEventHandler {
     last_scale: Cell<f32>,
     last_x_offset: Cell<f32>,
     last_y_offset: Cell<f32>,
-    scroll_phase: Cell<TouchPhase>,
+    scroll_updates: Cell<usize>,
+    lifted: Cell<bool>,
     momentum_phase: Cell<ScrollPhase>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
     fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
@@ -171,7 +174,8 @@ impl DirectManipulationEventHandler {
             last_scale: Cell::new(1.0),
             last_x_offset: Cell::new(0.0),
             last_y_offset: Cell::new(0.0),
-            scroll_phase: Cell::new(TouchPhase::Started),
+            scroll_updates: Cell::new(0),
+            lifted: Cell::new(false),
             momentum_phase: Cell::new(ScrollPhase::Began),
             pending_events,
             fast_frame_request,
@@ -188,6 +192,17 @@ impl DirectManipulationEventHandler {
             }
             GestureKind::Pinch => self.push_pinch(0.0, TouchPhase::Ended),
             GestureKind::None => {}
+        }
+    }
+
+    fn coast_after_lift(&self) {
+        if self.lifted.get()
+            && self.gesture_kind.get() == GestureKind::Scroll
+            && self.scroll_updates.get() >= UPDATES_TO_MEASURE_VELOCITY
+        {
+            self.end_gesture();
+            self.gesture_kind.set(GestureKind::Coast);
+            self.momentum_phase.set(ScrollPhase::Began);
         }
     }
 
@@ -252,11 +267,8 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             self.end_gesture();
         }
 
-        if current == DIRECTMANIPULATION_INERTIA && self.gesture_kind.get() == GestureKind::Scroll {
-            self.end_gesture();
-            self.gesture_kind.set(GestureKind::Coast);
-            self.momentum_phase.set(ScrollPhase::Began);
-        }
+        self.lifted.set(current == DIRECTMANIPULATION_INERTIA);
+        self.coast_after_lift();
 
         if current == DIRECTMANIPULATION_READY {
             self.end_gesture();
@@ -342,14 +354,21 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
             }
         } else if self.gesture_kind.get() == GestureKind::None {
             self.gesture_kind.set(GestureKind::Scroll);
-            self.scroll_phase.set(TouchPhase::Started);
+            self.scroll_updates.set(0);
         }
 
         let delta = point(px(x_offset - last_x), px(y_offset - last_y));
         match self.gesture_kind.get() {
             GestureKind::Scroll => {
-                let touch_phase = self.scroll_phase.replace(TouchPhase::Moved);
+                let updates = self.scroll_updates.get();
+                let touch_phase = if updates == 0 {
+                    TouchPhase::Started
+                } else {
+                    TouchPhase::Moved
+                };
                 self.push_scroll(delta, touch_phase, ScrollPhase::None);
+                self.scroll_updates.set(updates + 1);
+                self.coast_after_lift();
             }
             GestureKind::Coast => {
                 let momentum_phase = self.momentum_phase.replace(ScrollPhase::Changed);
@@ -378,7 +397,7 @@ mod tests {
 
     use gpui::{
         PlatformInput, ScrollDelta,
-        ScrollPhase::{self, Began, Changed},
+        ScrollPhase::{self, Began, Changed, Ended as Settled, None as Touching},
         TouchPhase::{self, Ended, Moved, Started},
     };
     use windows::{
@@ -483,43 +502,129 @@ mod tests {
 
     #[test]
     fn a_scroll_ends_when_the_fingers_lift_and_inertia_is_momentum() {
-        assert_eq!(
-            emitted(&[
-                Status(RUNNING),
-                Pan(10.0),
-                Pan(30.0),
-                Status(INERTIA),
-                Pan(45.0),
-                Pan(50.0),
-                Status(READY),
-            ]),
-            [
-                (Started, ScrollPhase::None, 10.0),
-                (Moved, ScrollPhase::None, 20.0),
-                (Ended, ScrollPhase::None, 0.0),
-                (Moved, Began, 15.0),
-                (Moved, Changed, 5.0),
-                (Moved, ScrollPhase::Ended, 0.0),
-            ]
-        );
-        assert_eq!(
-            emitted(&[
-                Status(RUNNING),
-                Pan(10.0),
-                Status(INERTIA),
-                Pan(15.0),
-                Status(RUNNING),
-                Pan(25.0),
-                Status(READY),
-            ]),
-            [
-                (Started, ScrollPhase::None, 10.0),
-                (Ended, ScrollPhase::None, 0.0),
-                (Moved, Began, 5.0),
-                (Moved, ScrollPhase::Ended, 0.0),
-                (Started, ScrollPhase::None, 10.0),
-                (Ended, ScrollPhase::None, 0.0),
-            ]
-        );
+        for (case, steps, expected) in [
+            (
+                "two updates before the lift",
+                vec![
+                    Status(RUNNING),
+                    Pan(10.0),
+                    Pan(30.0),
+                    Status(INERTIA),
+                    Pan(45.0),
+                    Pan(50.0),
+                    Status(READY),
+                ],
+                vec![
+                    (Started, Touching, 10.0),
+                    (Moved, Touching, 20.0),
+                    (Ended, Touching, 0.0),
+                    (Moved, Began, 15.0),
+                    (Moved, Changed, 5.0),
+                    (Moved, Settled, 0.0),
+                ],
+            ),
+            (
+                "a new touch during inertia",
+                vec![
+                    Status(RUNNING),
+                    Pan(10.0),
+                    Pan(15.0),
+                    Status(INERTIA),
+                    Pan(20.0),
+                    Status(RUNNING),
+                    Pan(30.0),
+                    Status(READY),
+                ],
+                vec![
+                    (Started, Touching, 10.0),
+                    (Moved, Touching, 5.0),
+                    (Ended, Touching, 0.0),
+                    (Moved, Began, 5.0),
+                    (Moved, Settled, 0.0),
+                    (Started, Touching, 10.0),
+                    (Ended, Touching, 0.0),
+                ],
+            ),
+            (
+                "one update before the lift",
+                vec![
+                    Status(RUNNING),
+                    Pan(-40.0),
+                    Status(INERTIA),
+                    Pan(-60.0),
+                    Pan(-70.0),
+                    Status(READY),
+                ],
+                vec![
+                    (Started, Touching, -40.0),
+                    (Moved, Touching, -20.0),
+                    (Ended, Touching, 0.0),
+                    (Moved, Began, -10.0),
+                    (Moved, Settled, 0.0),
+                ],
+            ),
+            (
+                "no update before the lift",
+                vec![
+                    Status(RUNNING),
+                    Status(INERTIA),
+                    Pan(10.0),
+                    Pan(25.0),
+                    Pan(30.0),
+                    Status(READY),
+                ],
+                vec![
+                    (Started, Touching, 10.0),
+                    (Moved, Touching, 15.0),
+                    (Ended, Touching, 0.0),
+                    (Moved, Began, 5.0),
+                    (Moved, Settled, 0.0),
+                ],
+            ),
+            (
+                "one update and no glide, the viewport reset, then a scroll",
+                vec![
+                    Status(RUNNING),
+                    Pan(10.0),
+                    Status(INERTIA),
+                    Status(READY),
+                    Status(RUNNING),
+                    Pan(0.0),
+                    Status(READY),
+                    Status(RUNNING),
+                    Pan(10.0),
+                    Pan(20.0),
+                    Status(READY),
+                ],
+                vec![
+                    (Started, Touching, 10.0),
+                    (Ended, Touching, 0.0),
+                    (Started, Touching, 10.0),
+                    (Moved, Touching, 10.0),
+                    (Ended, Touching, 0.0),
+                ],
+            ),
+            (
+                "one update and no glide, then a new touch",
+                vec![
+                    Status(RUNNING),
+                    Pan(10.0),
+                    Status(INERTIA),
+                    Status(RUNNING),
+                    Pan(20.0),
+                    Pan(30.0),
+                    Status(READY),
+                ],
+                vec![
+                    (Started, Touching, 10.0),
+                    (Ended, Touching, 0.0),
+                    (Started, Touching, 10.0),
+                    (Moved, Touching, 10.0),
+                    (Ended, Touching, 0.0),
+                ],
+            ),
+        ] {
+            assert_eq!(emitted(&steps), expected, "{case}");
+        }
     }
 }
