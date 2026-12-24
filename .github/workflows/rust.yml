@@ -353,7 +353,7 @@ jobs:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: nextest-v1-${{ runner.os }}-${{ runner.arch }}-0.9.114
       - if: steps.nextest-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
         with:
           tool: cargo-nextest@0.9.114
       - if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest-cache.outputs.cache-hit != 'true' }}
@@ -922,7 +922,7 @@ jobs:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: nextest-v1-${{ runner.os }}-${{ runner.arch }}-0.9.114
       - if: steps.nextest-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
         with:
           tool: cargo-nextest@0.9.114
       - if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest-cache.outputs.cache-hit != 'true' }}
