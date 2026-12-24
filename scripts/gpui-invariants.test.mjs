@@ -1795,19 +1795,21 @@ test("WebKit's history list is only put back when the load the page or Ardia ask
     "put the list back once an error page is known, before Ardia reads the list");
   const guard = body("kept_history.rs", "relist_shown_page").match(/\btake_if\(([^]*?)\);\s*if let Some\(kept\) = kept\b/)?.[1] ?? "";
   for (const [needs, why] of [
-    [/\bkept\.next\.as_deref\(\)\.zip\(navigation\)[^]*\bptr::eq\(next, started\)/, "a started Back, or a late start from an earlier one, must leave the list alone"],
-    [/&& kept\.leaving\b/, "a Back within a page or a frame is over without a load of the page"],
-    [/\bcurrent != kept\.shown\b/, "a list still on the shown page needs nothing"],
-    [/\bitem_url\(&current\) != current_url\(web\)/, "WebKit loads the unreached page again itself, as http or to send a form again"],
+    [/\bkept\.next\.as_deref\(\)\.zip\(navigation\);\s*if !asked\.is_some_and\([^{]*\bptr::eq\(asked, started\)\) \{[^}]*\breturn false;/, "a started Back, or a late start from an earlier one, must leave the list alone"],
+    [/\bkept\.unreached = kept\.unreached\.take\(\)\.and_then\(\|_\| current\(web\)\)/, "a second Back moves the list only once it starts, if the first is loading in another process"],
+    [/\bcurrent\(web\)\.as_ref\(\) == Some\(unreached\) &&/, "once the list left the entry the move was heading for, by a Stop or a Back within a page or a frame, it is right as it is"],
+    [/\bitem_url\(unreached\) != current_url\(web\)/, "WebKit loads the unreached page again itself to send a form again"],
     [/&& kept\.entries == entries\(web\)/, "a list the page changed meanwhile must stay"],
     [/\bshowing_error\) != Some\(true\)/, "an error page belongs to the page that failed"],
   ]) assert.match(guard, needs, why);
-  assert.match(body("kept_history.rs", "note_asked_navigation"), /\bmoves = [^;]*== WKNavigationType::BackForward;[^]*\bkept\.next = [^;]*\.filter\(\|_\| !moves\)/,
+  assert.match(body("kept_history.rs", "note_asked_navigation"), /\bmoves = [^;]*== WKNavigationType::BackForward;\s*if moves \{\s*kept\.unreached = current\(web\);\s*\}\s*kept\.next = [^;]*\.filter\(\|_\| !moves\)/,
     "never remember a history move as the load to put the list back for");
-  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*if refuse_stopped_load\([^]*?\breturn;\s*\}\s*note_asked_navigation\(delegate, action\);/,
+  assert.match(body("navigation.rs", "decide_navigation"), /^\{\s*if refuse_stopped_load\([^]*?\breturn;\s*\}\s*note_asked_navigation\(delegate, web, action\);/,
     "remember every load WebKit asks about");
   assert.match(body("gate.rs", "step"), /\bStep::Back \| Step::Forward \| Step::LeaveError\) \{\s*keep_history\([^]*\bgoBack\(\)/,
     "keep the list before WebKit moves it");
+  assert.match(body("kept_history.rs", "keep_history"), /\bkept\.unreached == current\(web\)\s*&& kept\.entries == entries\s*\{\s*return;/,
+    "keep the first copy only while the list is still on the entry the last move was heading for");
   for (const [file, name] of [["mod.rs", "on_commit"], ["delegate.rs", "terminated"], ["lifecycle.rs", "retire"]])
     assert.match(body(file, name), /\bkept_history\.take\(\)/, `${name} must drop the kept list`);
 });

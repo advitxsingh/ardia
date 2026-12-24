@@ -74,8 +74,7 @@ mod macos {
 
     static UNREACHED_WAITS: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
-    static UNREACHED_FAILS: std::sync::atomic::AtomicBool =
-        std::sync::atomic::AtomicBool::new(false);
+    static UNREACHED_ANSWER: Mutex<Option<&str>> = Mutex::new(None);
 
     struct Server {
         port: u16,
@@ -139,7 +138,9 @@ mod macos {
             {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            if UNREACHED_FAILS.load(std::sync::atomic::Ordering::SeqCst) {
+            let answer = *UNREACHED_ANSWER.lock().expect("unreached answer");
+            if let Some(answer) = answer {
+                let _ = stream.write_all(answer.as_bytes());
                 return;
             }
         }
@@ -1192,6 +1193,23 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             pump(Duration::from_millis(50));
         }
 
+        fn is_answered(&self, answer: &'static str) {
+            *UNREACHED_ANSWER.lock().expect("unreached answer") = Some(answer);
+            UNREACHED_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn page_says(&self, what: &str) -> bool {
+            let script = format!("post(\"result\", JSON.stringify(!!({what})))");
+            let said = self.ready
+                && wait(5, || {
+                    evaluated_on(&self.tab, &script).as_deref() == Some("true")
+                });
+            if !said {
+                eprintln!("{}: never became {what}", self.tab.as_str());
+            }
+            said
+        }
+
         fn trail_becomes(&self, expected: &str) -> bool {
             let same = self.ready && wait(5, || trail(&self.tab) == expected);
             if !same {
@@ -1240,6 +1258,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
     impl Drop for UnfinishedMove<'_> {
         fn drop(&mut self) {
+            *UNREACHED_ANSWER.lock().expect("unreached answer") = None;
             UNREACHED_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
             page::close(&self.tab);
         }
@@ -1385,11 +1404,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         drop(refused);
 
         let failed = UnfinishedMove::starts(server, "move-fails", &far, back);
-        UNREACHED_FAILS.store(true, std::sync::atomic::Ordering::SeqCst);
-        let shows_error = settles_after(&failed.tab, || {
-            UNREACHED_WAITS.store(false, std::sync::atomic::Ordering::SeqCst);
-        });
-        UNREACHED_FAILS.store(false, std::sync::atomic::Ordering::SeqCst);
+        let shows_error = settles_after(&failed.tab, || failed.is_answered(""));
         run.check(
             "the error page of a Back that fails stays in that page's place in history",
             shows_error
@@ -1410,39 +1425,85 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
         drop(posted);
 
-        for (name, what, prepare, enter, entered, left) in [
+        let empty = UnfinishedMove::starts(server, "move-empty", &far, back);
+        empty.is_answered("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+        run.check(
+            "a link clicked after a Back that had nothing to show keeps the shown page in history",
+            wait(5, || !services::page_loading(&empty.tab))
+                && empty.lands_on(&link, "/stop-next")
+                && empty.trail_becomes("a unreached b [next]"),
+        );
+        drop(empty);
+
+        const ADD_LINK_INSIDE: &str = "const l = document.createElement('a'); l.id = 'inside'; l.href = '#s'; document.body.append(l); true";
+        const FOLLOW_LINK_INSIDE: &str = "document.getElementById('inside').click(); true";
+        for (name, what, prepare, prepared, enter, inside, entered, outside, left) in [
             (
                 "move-in-page",
                 "Back within a page",
-                "const l = document.createElement('a'); l.id = 'inside'; l.href = '#s'; document.body.append(l); true",
-                "document.getElementById('inside').click(); true",
+                ADD_LINK_INSIDE,
+                "document.getElementById('inside')",
+                FOLLOW_LINK_INSIDE,
+                "location.hash === '#s'",
                 "a b [b#s]",
+                "location.hash === ''",
                 "a [b] b#s",
             ),
             (
                 "move-in-frame",
                 "Back within a frame",
                 "const f = document.createElement('iframe'); f.src = '/stop-framed'; document.body.append(f); true",
-                "document.querySelector('iframe').contentDocument.getElementById('next').click(); true",
+                "frames[0]?.document.readyState === 'complete' && frames[0].document.getElementById('next')",
+                "frames[0].document.getElementById('next').click(); true",
+                "frames[0].document.readyState === 'complete' && frames[0].location.pathname === '/stop-next'",
                 "a b [b]",
+                "frames[0].document.readyState === 'complete' && frames[0].location.pathname === '/stop-framed'",
                 "a [b] b",
             ),
         ] {
-            let inside = UnfinishedMove::visits(server, name, &[here("a"), here("b")]);
-            services::run(&inside.tab, None, prepare, None);
-            pump(Duration::from_millis(300));
-            services::run(&inside.tab, None, enter, None);
-            let entered = inside.trail_becomes(entered);
-            pump(Duration::from_millis(300));
-            page::go_back(&inside.tab);
-            let left = inside.trail_becomes(left);
-            pump(Duration::from_millis(300));
+            let moving = UnfinishedMove::visits(server, name, &[here("a"), here("b")]);
+            services::run(&moving.tab, None, prepare, None);
+            let ready = moving.page_says(prepared);
+            services::run(&moving.tab, None, enter, None);
+            let ready = ready && moving.page_says(inside) && moving.trail_becomes(entered);
+            page::go_back(&moving.tab);
+            let ready = ready && moving.page_says(outside) && moving.trail_becomes(left);
             run.check(
                 &format!("a link clicked after {what} drops the entry ahead"),
-                entered
-                    && left
-                    && inside.lands_on(&link, "/stop-next")
-                    && inside.trail_becomes("a b [next]"),
+                ready && moving.lands_on(&link, "/stop-next") && moving.trail_becomes("a b [next]"),
+            );
+        }
+
+        for (name, what, again) in [
+            ("move-stopped-in-page", "a link clicked", false),
+            (
+                "move-stopped-again",
+                "a link clicked during the next Back",
+                true,
+            ),
+        ] {
+            let visits = [here("unreached-first"), here("b")];
+            let mut moving = UnfinishedMove::visits(server, name, &visits);
+            services::run(&moving.tab, None, ADD_LINK_INSIDE, None);
+            services::run(&moving.tab, None, FOLLOW_LINK_INSIDE, None);
+            moving.ready &= moving.page_says("location.hash === '#s'")
+                && settles_after(&moving.tab, || page::load(&moving.tab, &here("unreached")))
+                && settles_after(&moving.tab, || page::go_back(&moving.tab))
+                && moving.trail_becomes("unreached-first b [b#s] unreached");
+            moving.leave(forward, "/stop-unreached");
+            page::stop(&moving.tab);
+            moving.ready &= wait(5, || !services::page_loading(&moving.tab))
+                && moving.trail_becomes("unreached-first b [b#s] unreached");
+            services::run(&moving.tab, None, "history.back(); true", None);
+            moving.ready &= moving.page_says("location.hash === ''")
+                && moving.trail_becomes("unreached-first [b] b#s unreached");
+            if again {
+                moving.leave(back, "/stop-unreached-first");
+            }
+            run.check(
+                &format!("{what} after a stopped Forward and the page's own Back within itself keeps only the pages behind"),
+                moving.lands_on(&link, "/stop-next")
+                    && moving.trail_becomes("unreached-first b [next]"),
             );
         }
 
