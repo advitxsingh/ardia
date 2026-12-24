@@ -269,7 +269,7 @@ fun DeckFlyingCard(
                 this.shape = shape
                 clip = cornerDp > 0.1f
             }
-            .then(edge?.let { Modifier.border(it.width, scheme.outlineVariant.copy(alpha = progress.coerceIn(0f, 1f)), shape) } ?: Modifier)
+            .then(edge?.let { Modifier.border(it.width, scheme.outlineVariant.copy(alpha = FLAT_EDGE * progress.coerceIn(0f, 1f)), shape) } ?: Modifier)
             .background(tone ?: scheme.surfaceContainerLow),
     ) {
         Column(Modifier.fillMaxSize()) {
