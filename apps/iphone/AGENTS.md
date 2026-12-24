@@ -181,8 +181,9 @@ App identity
   `sync.expo-handled`, so the same file is never carried over twice. If the key or folder is gone, the old device id
   goes on a retire list and Settings asks the user to connect again. Connecting before the file was dealt with gives its
   device ids to the new pairing to retire and marks it handled. If it can't be read then, the next launch that can read it
-  adds the ids to the pairing, and they retire at the next connect. `LegacySyncPairingTests` proves `sync.json`
-  keeps its bytes, inode and mtime through every outcome.
+  adds the ids to the pairing, and they retire at the next connect. If the file is the one the pairing has seen but isn't
+  marked handled, each launch and turning sync off save its ids in the pairing first and then mark it.
+  `LegacySyncPairingTests` proves `sync.json` keeps its bytes, inode and mtime through every outcome.
 - Saved passwords use their own Keychain accounts (`native-state`, `native-key`). The Expo `state` item is read only
   until the native app first writes its own, and nothing writes or deletes the Expo accounts.
 - Reinstalling the Expo build has to bring the user's data back, except the sync pairing (see above). Keep that true.

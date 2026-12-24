@@ -107,12 +107,12 @@ nonisolated public enum LegacySyncPairing {
     try readCapped(directory.appending(path: expoFile)).map(fingerprint) ?? ""
   }
 
-  static func unhandledExpo(directory: URL) throws -> (stamp: String, deviceIds: [String]) {
-    guard let data = try readCapped(directory.appending(path: expoFile)) else { return ("", []) }
+  static func unhandledExpo(directory: URL) throws -> (stamp: String, deviceIds: [String], isHandled: Bool) {
+    guard let data = try readCapped(directory.appending(path: expoFile)) else { return ("", [], true) }
     let stamp = fingerprint(data)
-    guard (try? wasHandled(data, directory: directory)) != true, let meta = try? JSONDecoder().decode(ExpoMeta.self, from: data)
-    else { return (stamp, []) }
-    return (stamp, [meta.deviceId, meta.retiringDeviceId].compactMap(\.self).filter(isDeviceId))
+    guard (try? wasHandled(data, directory: directory)) != true else { return (stamp, [], true) }
+    let meta = try? JSONDecoder().decode(ExpoMeta.self, from: data)
+    return (stamp, [meta?.deviceId, meta?.retiringDeviceId].compactMap(\.self).filter(isDeviceId), false)
   }
 
   public static func expoChanged(since seen: String?, directory: URL) -> Bool {
