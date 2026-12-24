@@ -819,18 +819,13 @@ impl Tx<'_> {
         } else {
             src.url.clone()
         };
-        let at_source = same_page(&src.url, &url);
         let id = self.ids.tab();
         let container = self.owned_container(profile, src.container_id.clone());
         let mut t = Tab::new(id.clone(), window.clone(), profile.clone(), url, self.now);
         t.container_id = container;
         t.zoom = self.s.settings.page_zoom();
-        t.title = if at_source {
-            src.title.clone()
-        } else {
-            String::new()
-        };
-        t.favicon = if at_source { src.favicon.clone() } else { None };
+        t.title = src.title.clone();
+        t.favicon = src.favicon.clone();
         t.pinned_favicon = src.pinned_favicon.clone();
         t.pin = if tile {
             Some(src.pin.clone().unwrap_or(TabPin::TILE))
@@ -876,6 +871,7 @@ impl Tx<'_> {
         let mut used: HashSet<TabId> = HashSet::new();
         let order = tree_order(spec);
         let mut local: Vec<TabId> = Vec::new();
+        let mut placed: Vec<(TabId, Arc<Tab>)> = Vec::new();
         for item in &order {
             let tile = item.group.is_none();
             let src = &item.tab;
@@ -905,6 +901,7 @@ impl Tx<'_> {
                 None => {
                     let id = self.copy_of(src, window, profile, tile);
                     used.insert(id.clone());
+                    placed.push((id.clone(), Arc::clone(src)));
                     id
                 }
                 Some(t) => {
@@ -968,11 +965,15 @@ impl Tx<'_> {
                             }
                         }
                     });
+                    if relocate {
+                        placed.push((t.id.clone(), Arc::clone(src)));
+                    }
                     t.id.clone()
                 }
             };
             local.push(id);
         }
+        self.name_copies_after_their_pages(profile, &placed);
         let mut within: IndexMap<String, Vec<TabId>> = IndexMap::new();
         for (item, id) in order.iter().zip(local.iter()) {
             for key in chain_of(spec, item.group.as_deref()) {
