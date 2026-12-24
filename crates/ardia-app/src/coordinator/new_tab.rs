@@ -10,7 +10,7 @@ pub(super) fn dispatch_from_ui(app: &AppCoordinator, action: Action) {
 }
 
 pub(super) fn dispatch(app: &AppCoordinator, action: Action) {
-    if let Action::ActivateTab { tab } = &action {
+    if let Some(tab) = action.switches_to() {
         crate::launch_journey::note_switch_asked(&app.store.snapshot(), tab);
     }
     let asked_at = ardia_telemetry::ids::now_ms();

@@ -575,18 +575,15 @@ fn split_items(state: &BrowserState, tab: &Tab, f: &Facts) -> Vec<MenuEntry> {
     let open = if f.active {
         Msg::command("openSplitPane")
     } else {
-        Msg::Store(Action::ActivateTab {
-            tab: tab.id.clone(),
-        })
+        crate::content::split_view::split_command(&tab.id)
     };
-    let mut item = MenuItem::new("split", "Open in Split View")
-        .icon(Icon::Split)
-        .shortcut(hint_when(f.active, state, "openSplitPane"))
-        .msg(open);
-    if !f.active {
-        item = item.msg(Msg::command("openSplitPane"));
-    }
-    vec![item.entry()]
+    vec![
+        MenuItem::new("split", "Open in Split View")
+            .icon(Icon::Split)
+            .shortcut(hint_when(f.active, state, "openSplitPane"))
+            .msg(open)
+            .entry(),
+    ]
 }
 
 fn bookmark_folder_items(

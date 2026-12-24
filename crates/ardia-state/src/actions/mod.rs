@@ -794,9 +794,8 @@ impl<'a> Tx<'a> {
             Action::SplitTabs { tabs, orientation } => {
                 self.split_tabs(&tabs, orientation).map(|_| ())
             }
-            Action::OpenSplitPane { window, side, url } => {
-                self.open_split_pane(&window, side, url).map(|_| ())
-            }
+            Action::OpenSplitPane { window, side, url } => self.open_split_pane(&window, side, url),
+            Action::OpenSplitPaneBeside { tab, side } => self.open_split_pane_beside(&tab, side),
             Action::RemoveFromSplit { tab } => self.remove_from_split(tab),
             Action::Unsplit { split } => self.unsplit(split),
             Action::SwapPanes { a, b } => self.swap_panes(a, b),

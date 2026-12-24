@@ -28,10 +28,13 @@ use crate::window::layout::Rect;
 use crate::window::page_overlays::{HudShape, NOTICE_HEIGHT, hud_plate};
 
 mod motion;
+mod opening;
 #[cfg(test)]
 pub(crate) use motion::moving as split_moving;
 pub use motion::{DROP_PREVIEW_FADE, LandingPresence};
 pub(crate) use motion::{animates, note_whole, settle};
+pub use opening::split_maxed_out;
+pub(crate) use opening::{full_split_toast, pane_action, split_command};
 
 pub const MIN_PANE: f64 = 0.12;
 pub const MIN_PANE_POINTS: f32 = 220.0;
@@ -677,13 +680,6 @@ pub fn maxed_out_message() -> String {
         "{MAXED_OUT_TITLE}\nSplit View can show up to {} tabs at once.",
         ardia_state::splits::MAX_SPLIT_PANES
     )
-}
-
-pub fn split_maxed_out(state: &ardia_state::BrowserState, window: &str) -> bool {
-    state
-        .active_tab(window)
-        .and_then(|tab| state.split_of(tab.id.as_str()))
-        .is_some_and(|split| split.pane_count() >= ardia_state::splits::MAX_SPLIT_PANES)
 }
 
 pub fn maxed_out_toast(window: &ardia_state::WindowId) -> Action {

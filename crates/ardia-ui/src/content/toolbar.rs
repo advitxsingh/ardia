@@ -931,16 +931,10 @@ fn address(
                             crate::keybindings::hint(c.state, "openSplitPane"),
                         ),
                         false,
-                        vec![Msg::Stores(vec![
-                            ardia_state::Action::ActivateTab {
-                                tab: tab.id.clone(),
-                            },
-                            ardia_state::Action::OpenSplitPane {
-                                window: window.clone(),
-                                side: ardia_state::splits::SplitSide::Right,
-                                url: None,
-                            },
-                        ])],
+                        vec![Msg::Store(ardia_state::Action::OpenSplitPaneBeside {
+                            tab: tab.id.clone(),
+                            side: ardia_state::splits::SplitSide::Right,
+                        })],
                     ))
                 })
                 .when(shown.site_controls, |this| {

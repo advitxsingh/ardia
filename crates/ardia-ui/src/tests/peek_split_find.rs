@@ -1367,7 +1367,7 @@ fn split_row_close_limits_and_toolbar_flip_work_end_to_end(cx: &mut TestAppConte
     let split = state.split_of(first.as_str()).expect("split");
     let (mut reversed, orientation) = (split.tab_ids(), split.orientation);
     reversed.reverse();
-    let entries = crate::content::toolbar_menus::split_menu(&state, &h.window, &first);
+    let entries = crate::content::toolbar_menus::split_menu(&state, &first);
     let flip = flat_items(&entries)
         .into_iter()
         .find(|i| i.key.as_ref() == "flip")

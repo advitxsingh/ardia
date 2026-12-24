@@ -264,7 +264,7 @@ pub fn pane_toolbar_menu(c: &crate::window::chrome::Chrome, menu: &PaneMenu) -> 
     let Some((tab, to_new_tab)) = menu.resolve(c.state, c.host.as_ref()) else {
         return Vec::new();
     };
-    let split = split_menu(c.state, &c.window.id, id);
+    let split = split_menu(c.state, id);
     let panel = |popover| Msg::ToggleToolbarPopover {
         tab: id.clone(),
         popover,
@@ -377,11 +377,7 @@ pub fn pane_toolbar_menu(c: &crate::window::chrome::Chrome, menu: &PaneMenu) -> 
     ])
 }
 
-pub fn split_menu(
-    state: &BrowserState,
-    window: &ardia_state::WindowId,
-    tab: &TabId,
-) -> Vec<MenuEntry> {
+pub fn split_menu(state: &BrowserState, tab: &TabId) -> Vec<MenuEntry> {
     use ardia_state::actions::Action;
     use ardia_state::model::Orientation;
     use ardia_state::splits::{PaneDirection, SplitSide, SplitView};
@@ -397,11 +393,9 @@ pub fn split_menu(
                 .icon(glyph)
                 .enabled(SplitView::can_insert(Some(split), tab.as_str(), side))
                 .shortcut(hint(state, command))
-                .msg(store(Action::ActivateTab { tab: tab.clone() }))
-                .msg(store(Action::OpenSplitPane {
-                    window: window.clone(),
+                .msg(store(Action::OpenSplitPaneBeside {
+                    tab: tab.clone(),
                     side,
-                    url: None,
                 }))
                 .entry()
         };

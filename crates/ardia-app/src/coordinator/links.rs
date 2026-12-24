@@ -310,7 +310,7 @@ impl AppCoordinator {
     pub(crate) fn activate_link_tab(&self, target: crate::links::LinkTab) -> bool {
         let tab = target.tab.clone();
         if tab != target.page {
-            return self.hands_off_pin(&tab, Some(target));
+            return self.hands_off_pin(&tab, Some(target), None);
         }
         if self.dispatch_action(Action::ActivateTab { tab }).is_err() {
             return false;

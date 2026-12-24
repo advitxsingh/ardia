@@ -1,0 +1,13 @@
+id: split-after-activate
+valid:
+  - 'fn tile(tab: &Tab) -> Vec<Msg> { vec![Msg::Store(Action::OpenSplitPaneBeside { tab: tab.id.clone(), side: SplitSide::Right })] }'
+  - 'fn item(tab: &Tab) -> MenuItem { MenuItem::new("split", "Split").msg(Msg::command("openSplitPane")) }'
+  - 'fn show(tab: &Tab) -> Vec<Msg> { vec![Msg::Store(Action::ActivateTab { tab: tab.id.clone() }), Msg::command("reload")] }'
+  - 'fn menu(tab: &Tab) -> Vec<MenuEntry> { vec![MenuItem::new("show", "Show").msg(Msg::Store(Action::ActivateTab { tab: tab.id.clone() })).entry(), MenuItem::new("split", "Split").msg(Msg::command("openSplitPane")).entry()] }'
+  - '#[cfg(test)] mod tests { fn t() { send(vec![Msg::Store(Action::ActivateTab { tab }), Msg::command("openSplitPane")]); } }'
+invalid:
+  - 'fn tile(tab: &Tab) -> Vec<Msg> { vec![Msg::Store(ardia_state::Action::ActivateTab { tab: tab.id.clone() }), Msg::command("openSplitPane")] }'
+  - 'fn field(tab: &Tab) -> Msg { Msg::Stores(vec![Action::ActivateTab { tab: tab.id.clone() }, ardia_state::Action::OpenSplitPane { window, side, url: None }]) }'
+  - 'fn sent(tab: TabId) { send_all([Msg::Store(Action::ActivateTab { tab }), Msg::command("openSplitPaneBelow")]); }'
+  - 'fn add(tab: &TabId) -> MenuEntry { MenuItem::new("add", "Add").msg(store(Action::ActivateTab { tab: tab.clone() })).msg(store(Action::OpenSplitPane { window, side, url: None })).entry() }'
+  - 'fn split(tab: &Tab) -> MenuItem { let mut item = MenuItem::new("split", "Split").msg(Msg::Store(Action::ActivateTab { tab: tab.id.clone() })); if !active { item = item.msg(Msg::command("openSplitPane")); } item }'

@@ -82,9 +82,10 @@ impl AppCoordinator {
         use ardia_profile::trace::flight::{ActionKind, EventKind, note};
         let kind = match &action {
             Action::NewTab { .. } => ActionKind::Open,
-            Action::ActivateTab { .. } | Action::SelectTabAt { .. } | Action::CycleTab { .. } => {
-                ActionKind::Select
-            }
+            Action::ActivateTab { .. }
+            | Action::OpenSplitPaneBeside { .. }
+            | Action::SelectTabAt { .. }
+            | Action::CycleTab { .. } => ActionKind::Select,
             Action::CloseTabs { .. } => ActionKind::Close,
             Action::Navigate { .. } => ActionKind::Navigate,
             Action::UpdatePage { .. } => ActionKind::Update,
@@ -103,8 +104,12 @@ impl AppCoordinator {
             Action::SetCommandBar { window, state } if state.open => self.close_popup(window),
             _ => {}
         }
-        if let Action::ActivateTab { tab } = &action
-            && self.hands_off_pin(tab, None)
+        let split = match &action {
+            Action::OpenSplitPaneBeside { side, .. } => Some(*side),
+            _ => None,
+        };
+        if let Some(tab) = action.switches_to()
+            && self.hands_off_pin(tab, None, split)
         {
             return Ok(Outcome::default());
         }
@@ -183,14 +188,13 @@ impl AppCoordinator {
         let arranged = self.arrangement_before(&action);
         let blank_tab =
             matches!(&action, Action::NewTab { tab, .. } if tab.url.is_none() && !tab.background);
-        let click = match &action {
-            Action::ActivateTab { tab } => self.store.read(|state| {
+        let click = action.switches_to().and_then(|tab| {
+            self.store.read(|state| {
                 let target = state.tab(tab.as_str())?;
                 let from = state.active_tab(target.window_id.as_str())?;
                 Some((Arc::clone(from), self.clock_now()))
-            }),
-            _ => None,
-        };
+            })
+        });
         let outcome = self.dispatch_to_store(action)?;
         if let Some((from, at)) = click
             && let Some(shown) = self.store.snapshot().active_tab(from.window_id.as_str())
@@ -372,7 +376,9 @@ impl AppCoordinator {
                 profile: Some(profile),
                 ..
             } => Some(profile.clone()),
-            Action::ActivateTab { tab } | Action::Navigate { tab, .. } => self
+            Action::ActivateTab { tab }
+            | Action::OpenSplitPaneBeside { tab, .. }
+            | Action::Navigate { tab, .. } => self
                 .store
                 .snapshot()
                 .tab(tab.as_str())

@@ -1,5 +1,7 @@
 use super::*;
 
+mod beside;
+
 impl Tx<'_> {
     pub(super) fn split_tabs(
         &mut self,
@@ -109,7 +111,7 @@ impl Tx<'_> {
         window: &WindowId,
         side: SplitSide,
         url: Option<String>,
-    ) -> Result<TabId, ActionError> {
+    ) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         let anchor = w
             .active_tab()
@@ -150,7 +152,7 @@ impl Tx<'_> {
         self.splits_mut().insert(view.id.clone(), Arc::new(view));
         self.reorder_window(window);
         self.activate(&tab);
-        Ok(tab)
+        Ok(())
     }
 
     fn fresh_pane_joins_lane(&self, lead: &Tab, existing: Option<&SplitView>) -> bool {

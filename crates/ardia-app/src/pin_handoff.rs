@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use ardia_engine::{BrowserEngine, EngineTabId};
 use ardia_state::pin_handoff::{CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PinHandoffs};
+use ardia_state::splits::SplitSide;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
 use base64::Engine as _;
@@ -45,7 +46,12 @@ async fn capture_still(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Opti
 }
 
 impl AppCoordinator {
-    pub(crate) fn hands_off_pin(&self, tab: &TabId, link: Option<LinkTab>) -> bool {
+    pub(crate) fn hands_off_pin(
+        &self,
+        tab: &TabId,
+        link: Option<LinkTab>,
+        split: Option<SplitSide>,
+    ) -> bool {
         let (request, state) = {
             let mut bridge = self.bridge.lock();
             let (revision, state) = self.store.current();
@@ -89,7 +95,7 @@ impl AppCoordinator {
                 None => None,
             };
             if let Some(me) = me.upgrade() {
-                me.picture_taken(request, state, picture);
+                me.picture_taken(request, state, picture, split);
             }
         });
         true
@@ -100,6 +106,7 @@ impl AppCoordinator {
         request: HandoffRequest,
         begun: Arc<BrowserState>,
         picture: Option<Arc<Image>>,
+        split: Option<SplitSide>,
     ) {
         let now = self.store.snapshot();
         let current = self
@@ -130,16 +137,21 @@ impl AppCoordinator {
                     "ardia-pin-handoff",
                     crate::counted::token(),
                     paint_wait(),
-                    move |me| me.commit_handoff(delayed.0, delayed.1),
+                    move |me| me.commit_handoff(delayed.0, delayed.1, split),
                 ) {
                     return;
                 }
             }
         }
-        self.commit_handoff(request, begun);
+        self.commit_handoff(request, begun, split);
     }
 
-    fn commit_handoff(&self, request: HandoffRequest, begun: Arc<BrowserState>) {
+    fn commit_handoff(
+        &self,
+        request: HandoffRequest,
+        begun: Arc<BrowserState>,
+        split: Option<SplitSide>,
+    ) {
         let now = self.store.snapshot();
         let (target, background, pending) = {
             let mut bridge = self.bridge.lock();
@@ -164,7 +176,10 @@ impl AppCoordinator {
                 .lock()
                 .pin_handoffs
                 .committing(Some(tab.clone()));
-            let done = self.dispatch_action(Action::ActivateTab { tab });
+            let done = self.dispatch_action(match split {
+                Some(side) => Action::OpenSplitPaneBeside { tab, side },
+                None => Action::ActivateTab { tab },
+            });
             self.bridge.lock().pin_handoffs.committing(None);
             match done {
                 Ok(_) => activated = true,
@@ -637,6 +652,94 @@ mod tests {
                     .container_id
                     .is_none()
             );
+        }
+    }
+
+    #[test]
+    fn splitting_a_pin_another_window_holds_waits_for_its_page() {
+        use ardia_state::{BrowserStore, NewTab, ids::IdGen, model::TabPin, windows::WindowKind};
+        for cancelled in [false, true] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let store = Arc::new(BrowserStore::in_memory(
+                BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                    1,
+                ),
+                IdGen::with_launch("pin-split"),
+            ));
+            let [first, second] = [(); 2].map(|()| {
+                store
+                    .dispatch(Action::OpenWindow {
+                        kind: WindowKind::Main,
+                        profile: None,
+                        url: Some("https://notes.test/".into()),
+                        frame: None,
+                    })
+                    .unwrap()
+                    .window
+                    .unwrap()
+            });
+            let open = |window: &WindowId, pin| {
+                store
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url: Some("https://docs.test/".into()),
+                            pin,
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap()
+                    .tab
+                    .unwrap()
+            };
+            let page = open(&first, Some(TabPin::Row));
+            let app = AppCoordinator::new(
+                store.clone(),
+                Arc::new(ardia_engine::MockBrowserEngine::started()),
+                Default::default(),
+            );
+            let tasks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let sink = tasks.clone();
+            app.attach_spawner(move |task| sink.borrow_mut().push(task));
+            let before = store.snapshot();
+            let in_view = before.active_tab(second.as_str()).unwrap().id.clone();
+            let copy = before
+                .tabs
+                .values()
+                .find(|t| t.window_id == second && t.pin.is_some())
+                .unwrap()
+                .id
+                .clone();
+            assert!(Handoffs::needs_handoff(&before, &copy));
+
+            app.dispatch_action(Action::OpenSplitPaneBeside {
+                tab: copy.clone(),
+                side: SplitSide::Right,
+            })
+            .unwrap();
+            assert!(store.snapshot().splits.is_empty());
+            if cancelled {
+                open(&second, None);
+            }
+            for task in std::mem::take(&mut *tasks.borrow_mut()) {
+                futures::executor::block_on(task);
+            }
+
+            let after = store.snapshot();
+            assert!(after.split_of(in_view.as_str()).is_none());
+            assert!(!app.bridge.lock().pin_handoffs.is_moving(&after, &copy));
+            if cancelled {
+                assert!(after.splits.is_empty());
+                assert_eq!(after.tabs[&page].window_id, first);
+                continue;
+            }
+            let split = after.split_of(page.as_str()).unwrap();
+            assert_eq!(split.window_id, second);
+            let panes = split.tab_ids();
+            assert_eq!(panes.len(), 2);
+            assert_eq!(panes[0], page);
+            assert!(after.tabs[&panes[1]].shows_new_tab());
         }
     }
 

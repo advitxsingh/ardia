@@ -133,7 +133,7 @@ fn splitting_sole_pinned_folder_onto_unpinned_converting_and_unsplitting_restore
     browser.settle_rows(cx);
 
     let state = browser.state();
-    let entries = crate::content::toolbar_menus::split_menu(&state, &browser.window, &sole);
+    let entries = crate::content::toolbar_menus::split_menu(&state, &sole);
     let convert = flat_items(&entries)
         .into_iter()
         .find(|i| i.key.as_ref() == "convert")
