@@ -144,7 +144,7 @@ nonisolated public enum LegacySyncPairing {
       return .later
     }
     markHandled(expo, directory: directory)
-    return .lost(retiring: all)
+    return .lost(retiring: deviceIds)
   }
 
   static func fingerprint(_ data: Data) -> String {
