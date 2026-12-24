@@ -2195,12 +2195,11 @@ impl SyncEngine {
             if !delete_data {
                 return Ok(());
             }
-            let key = writer
+            let device = writer
                 .head()
                 .and_then(|head| head.device)
-                .or_else(|| self.doc.lock().device_id.clone())
-                .and_then(|device| writer.outside().key_for(&device));
-            if key.is_some() {
+                .or_else(|| self.doc.lock().device_id.clone());
+            if device.is_some_and(|device| !writer.outside().key_is_missing(&device)) {
                 return Ok(());
             }
             self.stopping.store(false, Ordering::Release);

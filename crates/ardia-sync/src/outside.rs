@@ -67,6 +67,10 @@ impl EngineOutside {
             .map(|entropy| Arc::new(SyncKeys::new(&entropy[..]))))
     }
 
+    pub fn key_is_missing(&self, device: &str) -> bool {
+        matches!(self.key_for(device), Ok(None)) && self.reachable(device)
+    }
+
     fn stored_key(&self, device: &str) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
         let stored = self.key_store.lookup(device);
         if stored.is_err() {

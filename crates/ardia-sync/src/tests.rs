@@ -1339,7 +1339,7 @@ fn deleting_sync_data_requires_the_stored_key_even_while_unlocked() {
         let engine = if reopen {
             open_engine(machine.data.path(), machine.store.clone(), &machine.name)
         } else {
-            machine.engine.clone()
+            machine.engine
         };
         let status = engine.status();
         assert_eq!(status.state == SyncState::Locked, reopen);

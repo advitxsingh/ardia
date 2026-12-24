@@ -7,6 +7,7 @@ public final class DuoSidebarState {
   public static let shared = DuoSidebarState()
 
   public private(set) var isShown = false
+  public private(set) var isOnScreen = false
   public private(set) var openings = 0
 
   public init() {}
@@ -14,7 +15,14 @@ public final class DuoSidebarState {
   public func show(_ shown: Bool) {
     guard isShown != shown else { return }
     isShown = shown
-    if shown { openings += 1 }
+    if shown {
+      isOnScreen = true
+      openings += 1
+    }
+  }
+
+  public func finishHiding() {
+    if !isShown { isOnScreen = false }
   }
 
   public static func leavesDeck(hiding: Bool, surface: Surface, selected: CoreTab?) -> Bool {
