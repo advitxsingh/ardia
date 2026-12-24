@@ -7,6 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { INJECTION_ENTITLEMENTS, prepareApp } from "../lib/app-copy.mjs";
 import { CONTROL_PROTOCOL, SMOKE_PAGE, SMOKE_TITLE, SOCKET_NAME, seedSession, tabLoaded, tryConnectUnix } from "../linux/smoke-gpui.mjs";
+import { waitForFirstFrame } from "../linux/smoke-start.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
 import { testCopyArgs } from "../lib/launchEnv.mjs";
 
@@ -14,8 +15,9 @@ const USAGE = `usage: node scripts/test-lab/macos-check.mjs --app Ardia.app --da
 
 Launches a GPUI Ardia.app as a hidden instance (open -g -n, ARDIA_BACKGROUND=1, ARDIA_TEST_INPUT=1, a scratch
 ARDIA_DATA_DIR) under the requested architecture (x86_64 runs under Rosetta 2) and checks over its control socket:
-hello, status (a started window), new_tab + list_tabs on a loopback page, a native injected click reaching the page,
-the process running as the requested architecture, Ardia never becoming the frontmost app, and a clean quit.
+hello, status (a started window), the main window's first frame, new_tab + list_tabs on a loopback page, a native
+injected click reaching the page, the process running as the requested architecture, Ardia never becoming the
+frontmost app, and a clean quit.
 A distribution-signed build asks the user before an unsigned program (node) may drive it, so the launch runs an ad hoc
 re-signed copy in <data>/lab-app inside the claimed data dir (pass --as-signed to launch the given app itself). With --claim-token the check writes
 the token to <data>/.ardia-lab-claim, so a wrapper can tell the directories this run created from ones it refused. --data must not exist yet: the check
@@ -199,6 +201,7 @@ export async function runCheck(options) {
       const front = frontmostPid();
       if (front && !before.has(front) && appPids(launchedExecutable).includes(front)) focusTheft.push(front);
     }, 250);
+    const launchedAt = Date.now();
     await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30_000 }, (error) => (error ? fail(error) : done())));
     pass(`open -g -n --arch ${options.arch} with ARDIA_BACKGROUND=1 ARDIA_TEST_INPUT=1 ARDIA_DATA_DIR=${options.data}`);
     const socketPath = join(options.data, SOCKET_NAME);
@@ -228,6 +231,14 @@ export async function runCheck(options) {
     const runningArch = processArch(flags, hostArch);
     if (runningArch !== options.arch) throw new Error(`pid ${main} runs as ${runningArch}, expected ${options.arch}`);
     pass(`pid ${main} runs as ${runningArch}${runningArch !== hostArch ? " (Rosetta 2)" : ""}`);
+    const firstFrame = await waitForFirstFrame({
+      request: (method, params) => client.request(++requestId, method, params),
+      launchedAt,
+      alive: () => {
+        if (run("kill", ["-0", String(main)]).status !== 0) throw new Error(`Ardia (pid ${main}) exited before it drew its first frame; log ${log}`);
+      },
+    });
+    results.push(...firstFrame.lines);
     const opened = await client.request(++requestId, "new_tab", { url: server.url });
     if (!opened?.tab) throw new Error("new_tab returned no tab id");
     let loaded = null;

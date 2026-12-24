@@ -234,6 +234,15 @@ test("macos-check reads Rosetta translation, the front pid and lipo slices", () 
   assert.deepEqual(sliceArchs("x86_64 arm64\n"), ["x86_64", "arm64"]);
 });
 
+test("every lab program that opens a tab waits for the first frame before it", () => {
+  const programs = readdirSync(here, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && !entry.name.endsWith(".test.mjs"))
+    .map(({ name, parentPath }) => ({ name, parts: readFileSync(join(parentPath, name), "utf8").split(/["']new_tab\b/) }))
+    .filter(({ parts }) => parts.length > 1);
+  assert.ok(programs.some(({ name }) => name === "macos-check.mjs"));
+  for (const { name, parts } of programs) assert.ok(/waitForFirstFrame\(|first_frame_drawn/.test(parts[0]), `${name} sends new_tab without waiting for the first frame`);
+});
+
 test("run-linux.sh validates its sources, modes and release tags before touching a host", () => {
   assert.equal(run("run-linux.sh", []).status, 2);
   assert.match(run("run-linux.sh", ["--release", "v1.0.0", "--package", "/tmp/x.tar.xz"]).stderr, /one of --release and --package/);
