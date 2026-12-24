@@ -2408,6 +2408,42 @@ class AuditSamplingTest(unittest.TestCase):
         self.assertEqual(engine["cancelled_monthly_usd"], expected_cancelled)
         self.assertEqual([j["job"] for j in payload["jobs"]], ["main-tree (linux-x64)", "main-tree (win-x64)"])
 
+    def test_audit_gh_api_retries_transient_failures_and_tracks_all_paid_workflows(self):
+        import importlib.util
+        import subprocess
+        from unittest import mock
+
+        audit_path = CI.parents[2] / ".agents/skills/optimize-ci/scripts/audit.py"
+        spec = importlib.util.spec_from_file_location("ci_audit_retry_test", audit_path)
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+
+        for expected in (
+            "rust.yml",
+            "kani.yml",
+            "verus.yml",
+            "linux-engine-fixtures.yml",
+            "agent-check.yml",
+            "perf-gate.yml",
+            "engine-pgo.yml",
+            "engine-series-base.yml",
+        ):
+            self.assertIn(expected, audit.PAID_WORKFLOWS)
+
+        calls = {"n": 0}
+
+        def flaky_check_output(cmd, text=True):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise subprocess.CalledProcessError(1, cmd)
+            return '{"ok": true}'
+
+        with mock.patch.object(audit.subprocess, "check_output", side_effect=flaky_check_output), \
+                mock.patch.object(audit.time, "sleep") as sleep_mock:
+            self.assertEqual(audit.gh_api("repos/o/r"), {"ok": True})
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
