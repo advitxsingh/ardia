@@ -6,7 +6,7 @@ use std::sync::{Arc, Weak};
 
 use ardia_engine::macos::{HostedWindowRoutes, SuperCall};
 use ardia_engine::{KeyEvent, Modifiers};
-use ardia_state::shortcuts::ShortcutMap;
+use ardia_state::shortcuts::{Shortcut, ShortcutMap};
 use gpui_platform::macos_hosted_window;
 use objc2::{MainThreadOnly, msg_send, rc::Retained};
 use objc2_app_kit::{
@@ -84,12 +84,18 @@ fn cycle_window(current: &NSWindow, reverse: bool) -> bool {
 
 #[derive(Default)]
 struct SidebarPresses {
-    first: Option<(isize, f64)>,
+    first: Option<((isize, Shortcut), f64)>,
     newest: f64,
 }
 
 impl SidebarPresses {
-    fn completes_pair(&mut self, window: isize, at: f64, is_repeat: bool, interval: f64) -> bool {
+    fn completes_pair(
+        &mut self,
+        press: (isize, Shortcut),
+        at: f64,
+        is_repeat: bool,
+        interval: f64,
+    ) -> bool {
         if is_repeat || at <= self.newest {
             return false;
         }
@@ -97,9 +103,9 @@ impl SidebarPresses {
         let second = self
             .first
             .take()
-            .is_some_and(|(pressed_in, first)| pressed_in == window && at - first <= interval);
+            .is_some_and(|(earlier, first)| earlier == press && at - first <= interval);
         if !second {
-            self.first = Some((window, at));
+            self.first = Some((press, at));
         }
         second
     }
@@ -116,7 +122,7 @@ pub(crate) fn set_sidebar_keys(coordinator: Weak<AppCoordinator>, map: ShortcutM
     SIDEBAR_KEYS.set(Some((coordinator, map)));
 }
 
-fn sidebar_key_owner(event: &NSEvent) -> Option<Arc<AppCoordinator>> {
+fn sidebar_key_owner(event: &NSEvent) -> Option<(Arc<AppCoordinator>, Shortcut)> {
     let pressed = mac_key_event_shortcut(&KeyEvent {
         characters_ignoring_modifiers: event.charactersIgnoringModifiers()?.to_string(),
         modifiers: Modifiers(event.modifierFlags().bits() as u32),
@@ -127,15 +133,20 @@ fn sidebar_key_owner(event: &NSEvent) -> Option<Arc<AppCoordinator>> {
     }
     SIDEBAR_KEYS.with_borrow(|keys| {
         let (coordinator, map) = keys.as_ref()?;
-        (map.command_for(&pressed) == Some(TOGGLE_SIDEBAR)).then(|| coordinator.upgrade())?
+        let owner = (map.command_for(&pressed) == Some(TOGGLE_SIDEBAR))
+            .then(|| coordinator.upgrade())??;
+        Some((owner, pressed))
     })
 }
 
 fn runs_second_sidebar_press(window: &NSWindow, event: &NSEvent) -> bool {
-    sidebar_key_owner(event).and_then(|owner| owner.sidebar_page_focused(window)) == Some(true)
+    let Some((owner, shortcut)) = sidebar_key_owner(event) else {
+        return false;
+    };
+    owner.sidebar_page_focused(window) == Some(true)
         && SIDEBAR_PRESSES.with_borrow_mut(|presses| {
             presses.completes_pair(
-                event.windowNumber(),
+                (event.windowNumber(), shortcut),
                 event.timestamp(),
                 event.isARepeat(),
                 NSEvent::doubleClickInterval(),
@@ -229,7 +240,7 @@ pub fn key_and_main_windows() -> [Option<usize>; 2] {
 #[cfg(test)]
 mod tests {
     use super::{
-        Modifiers, SidebarPresses, is_window_cycle_claimed, is_window_cycle_shortcut,
+        Modifiers, Shortcut, SidebarPresses, is_window_cycle_claimed, is_window_cycle_shortcut,
         set_window_cycle_claimed,
     };
 
@@ -253,19 +264,37 @@ mod tests {
     #[test]
     fn only_a_quick_second_press_in_the_same_window_completes_a_sidebar_pair() {
         let mut presses = SidebarPresses::default();
-        for (window, at, is_repeat, second, why) in [
-            (1, 10.0, false, false, "a first press goes to the page"),
-            (1, 10.0, false, false, "the first press delivered again"),
-            (1, 10.1, true, false, "a key repeat"),
-            (1, 10.5, false, true, "a second press at the interval"),
-            (1, 10.0, false, false, "the first press back late"),
-            (1, 10.6, false, false, "a third press starts over"),
-            (2, 10.7, false, false, "a press in another window"),
-            (2, 11.3, false, false, "a press after the interval"),
-            (2, 11.4, false, true, "a quick press after a slow one"),
+        for (window, keys, at, is_repeat, second, why) in [
+            (
+                1,
+                "⌘S",
+                10.0,
+                false,
+                false,
+                "a first press goes to the page",
+            ),
+            (
+                1,
+                "⌘S",
+                10.0,
+                false,
+                false,
+                "the first press delivered again",
+            ),
+            (1, "⌘S", 10.1, true, false, "a key repeat"),
+            (1, "⌘S", 10.5, false, true, "a second press at the interval"),
+            (1, "⌘S", 10.0, false, false, "the first press back late"),
+            (1, "⌘S", 10.6, false, false, "a third press starts over"),
+            (2, "⌘S", 10.7, false, false, "a press in another window"),
+            (2, "⌘S", 11.3, false, false, "a press after the interval"),
+            (2, "⌘S", 11.4, false, true, "a quick press after a slow one"),
+            (2, "⌘S", 11.5, false, false, "a new first press"),
+            (2, "⇧⌘F", 11.6, false, false, "another sidebar shortcut"),
+            (2, "⇧⌘F", 11.7, false, true, "that shortcut again"),
         ] {
+            let shortcut = Shortcut::parse_glyphs(keys).unwrap();
             assert_eq!(
-                presses.completes_pair(window, at, is_repeat, 0.5),
+                presses.completes_pair((window, shortcut), at, is_repeat, 0.5),
                 second,
                 "{why}"
             );
