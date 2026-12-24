@@ -446,55 +446,6 @@ export function jsRcShells(code, codeAndStrings) {
   return found;
 }
 
-const NAMED_SPAWN = /\b(?:const|let|var)\s+([\w$]+)\s*=\s*spawn\s*\(/g;
-const FAILURE = /\b(?:new\s+\w*Error|reject|fail)\s*\(/g;
-
-function blankCall(code, at) {
-  const close = closingBracket(code, code.indexOf("(", at));
-  return code.slice(0, at) + " ".repeat(close - at) + code.slice(close);
-}
-
-export function jsOutputAtExit(code, codeAndStrings) {
-  let found = 0;
-  for (const { 1: name, index } of code.matchAll(NAMED_SPAWN)) {
-    const block = unmatchedOpen(code, index);
-    const end = block < 0 ? code.length : closingBracket(code, block);
-    const scope = codeAndStrings.slice(index, end);
-    const child = name.replaceAll("$", "\\$");
-    const stream = `${child}\\.std(?:out|err)`;
-    const listens = (to, event) => `(?:(?<![\\w$.])${to}\\.on(?:ce)?\\(|\\bonce\\(\\s*${to}\\s*,)\\s*["'\`]${event}["'\`]`;
-    if (new RegExp(`${listens(`(?:${child}|${stream})`, "close")}|${listens("[\\w$.]+", "end")}`).test(scope)) continue;
-    let rest = code.slice(index, end);
-    const gathers = `(?:${stream}|\\bof\\s*\\[\\s*${stream}[^\\]]*\\]\\s*\\)\\s*\\{?\\s*[\\w$]+)(?:\\.setEncoding\\([^)]*\\))?\\.on\\(\\s*["'\`]data["'\`][^;]*?([\\w$]+)\\s*\\+=`;
-    const outputs = [...scope.matchAll(new RegExp(gathers, "g"))].map((match) => {
-      rest = blankCall(rest, match.index + match[0].indexOf(".on("));
-      return `(?<![\\w$.])${match[1].replaceAll("$", "\\$")}(?![\\w$])`;
-    });
-    const callback = (at) => {
-      const call = rest.slice(at, closingBracket(rest, rest.indexOf("(", at)));
-      return [...call.matchAll(FAILURE)].reduce((text, match) => blankCall(text, match.index), call);
-    };
-    const restOfBlock = (at) => {
-      let open = unmatchedOpen(rest, at);
-      while (open >= 0 && rest[open] !== "{") open = unmatchedOpen(rest, open);
-      return rest.slice(at, open < 0 ? rest.length : closingBracket(rest, open));
-    };
-    const exit = listens(child, "exit");
-    const after = [...scope.matchAll(new RegExp(exit, "g"))].map((match) => callback(match.index));
-    for (const match of scope.matchAll(new RegExp(`(?:\\bawait|(?<![\\w$.])([\\w$]+)\\s*=)\\s*(?:new\\s+Promise\\(\\s*\\(?\\s*[\\w$]+\\s*\\)?\\s*=>\\s*\\{?\\s*)?${exit}`, "g"))) {
-      const settled = closingBracket(rest, rest.indexOf("(", match.index)) + 1;
-      const listened = closingBracket(rest, rest.lastIndexOf("(", match.index + match[0].length)) + 1;
-      if (!/^[\s;})]*$/.test(rest.slice(listened, settled))) continue;
-      if (/^\s*\.then\s*\(/.test(rest.slice(settled))) after.push(callback(settled));
-      if (!match[1]) after.push(restOfBlock(settled));
-      else for (const use of rest.matchAll(new RegExp(`(?<![\\w$.])(?:(await\\s+)${match[1]}(?![\\w$.(])|${match[1]}\\s*\\.then\\s*\\()`, "g"))) after.push(use[1] ? restOfBlock(use.index) : callback(use.index));
-    }
-    const reads = (text, output) => new RegExp(output).test(text.split(new RegExp(`${output}\\s*=(?![=>])|\\bawait\\s+[\\w$.]+\\(\\s*\\(\\)\\s*=>[^;\\n]*${output}`))[0]);
-    if (outputs.some((output) => after.some((text) => reads(text, output)))) found++;
-  }
-  return found;
-}
-
 const NOT_FUNCTION_HEAD = /\b(?:if|for|while|switch|catch|with|return|typeof|await|yield|in|of)\s*$/;
 
 function functionStart(code, at) {
