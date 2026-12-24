@@ -143,7 +143,8 @@ class StandaloneHeaderTests(unittest.TestCase):
                 unit.write_text(f'#include "ardia/desktop/{name}"\n#include "ardia/desktop/{name}"\n')
                 with self.subTest(name=name):
                     result = subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-fsyntax-only',
-                                             '-I', str(SOURCE), str(unit)], capture_output=True, text=True, timeout=120)
+                                             '-I', str(SOURCE), '-I', str(REPO / 'engine/chromium/src'),
+                                             str(unit)], capture_output=True, text=True, timeout=120)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
 
