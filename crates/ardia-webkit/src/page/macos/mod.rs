@@ -29,9 +29,9 @@ use objc2_web_kit::{
 };
 
 use super::first_load::{
-    FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations, PageHold,
-    PageNavigationTarget, SavedHistory, Step, StepTarget, begin_first_load, begin_navigation,
-    begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
+    EarlyStop, FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations,
+    PageHold, PageNavigationTarget, SavedHistory, StartedBy, Step, StepTarget, begin_first_load,
+    begin_navigation, begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
     proceed_still_warning, same_request, waits_for_rules,
 };
 use super::stopped_load::StoppedLoad;
@@ -59,6 +59,7 @@ pub(super) mod presentation {
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::{
         has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
+        stop_waits_for_start_for_test,
     };
 }
 
@@ -123,10 +124,12 @@ pub struct Ivars {
     reported_theme: RefCell<Option<String>>,
     sampled_tint_counted: Cell<bool>,
     error_document: Cell<bool>,
+    asked_address: RefCell<Option<String>>,
     first_load: FirstLoadSlot,
     stopped_load: Cell<StoppedLoad>,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
     own_requests: RefCell<OwnNavigations<String>>,
+    early_stop: RefCell<EarlyStop<Retained<WKNavigation>>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -181,10 +184,12 @@ impl Ivars {
             reported_theme: RefCell::new(None),
             sampled_tint_counted: Cell::new(false),
             error_document: Cell::new(false),
+            asked_address: RefCell::new(None),
             first_load: FirstLoadSlot::default(),
             stopped_load: Cell::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
             own_requests: RefCell::new(OwnNavigations::default()),
+            early_stop: RefCell::new(EarlyStop::default()),
         }
     }
 }
@@ -358,6 +363,7 @@ impl PageDelegate {
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
         self.track_stop(StoppedLoad::settled);
+        self.ivars().asked_address.take();
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);

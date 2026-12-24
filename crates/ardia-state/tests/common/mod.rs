@@ -206,7 +206,13 @@ fn known_fault(
         return None;
     }
     if !after.windows.contains_key(tab.window_id.as_str()) {
-        return Some("#14436");
+        let pins_stay = before.tabs.values().any(|t| {
+            let window = after.windows.get(&t.window_id);
+            window.is_some_and(|w| w.kind == WindowKind::Main)
+                && t.profile_id == tab.profile_id
+                && before.in_pinned_container(t.id.as_str())
+        });
+        return (!pins_stay).then_some("#15663");
     }
     let another_copy_took_its_place = after.tabs.values().any(|t| {
         t.window_id == tab.window_id
@@ -299,7 +305,12 @@ pub fn lost_pages(
                 .tabs
                 .values()
                 .any(|t| t.profile_id == tab.profile_id && t.url == tab.url);
+        let listed_with_it = window_closed
+            && closed.tabs.iter().any(|c| {
+                c.closed_at == now && c.tab.profile_id == tab.profile_id && c.tab.url == tab.url
+            });
         still_open
+            || listed_with_it
             || kept.get(&family(tab)).is_some_and(|copies| {
                 copies
                     .iter()

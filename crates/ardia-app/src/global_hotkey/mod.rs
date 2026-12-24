@@ -648,7 +648,7 @@ mod tests {
         while counted == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
             app.pump();
-            counted = behind();
+            counted += behind();
         }
         assert_eq!(counted, 1);
     }

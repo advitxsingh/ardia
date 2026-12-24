@@ -13,10 +13,7 @@ fn note_block_page(
     }
 }
 
-fn block_page_loading(delegate: &PageDelegate, action: &WKNavigationAction, url: &str) -> bool {
-    if known_safety(delegate, |s| s.pending_block_pages.is_empty()).unwrap_or(true) {
-        return false;
-    }
+fn main_frame_navigation(action: &WKNavigationAction) -> Option<*const WKNavigation> {
     let navigation: Option<*const WKNavigation> =
         if action.respondsToSelector(sel!(mainFrameNavigation)) {
             Some(unsafe { msg_send![action, mainFrameNavigation] })
@@ -25,7 +22,14 @@ fn block_page_loading(delegate: &PageDelegate, action: &WKNavigationAction, url:
         } else {
             None
         };
-    let navigation = navigation.filter(|navigation| !navigation.is_null());
+    navigation.filter(|navigation| !navigation.is_null())
+}
+
+fn block_page_loading(delegate: &PageDelegate, action: &WKNavigationAction, url: &str) -> bool {
+    if known_safety(delegate, |s| s.pending_block_pages.is_empty()).unwrap_or(true) {
+        return false;
+    }
+    let navigation = main_frame_navigation(action);
     with_safety(delegate, |s| s.pending_block_pages.allows(navigation, url))
 }
 

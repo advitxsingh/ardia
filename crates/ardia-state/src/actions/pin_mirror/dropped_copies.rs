@@ -16,6 +16,10 @@ fn holds_address(tab: &Tab) -> bool {
     is_page(&tab.url)
 }
 
+fn is_entry_of(entry: &crate::closed::ClosedTab, tab: &Tab) -> bool {
+    entry.tab_id.as_ref() == Some(&tab.id) && entry.tab.url == tab.url
+}
+
 fn was_opened(tab: &Tab) -> bool {
     tab.page.wake.is_some() || tab.last_active_at > tab.created_at
 }
@@ -126,6 +130,27 @@ impl Tx<'_> {
                 lost.push(tab);
             }
         }
+        self.record_pages(&lost, true);
+    }
+
+    pub(in crate::actions) fn record_left_pages(&mut self, mut left: Vec<Arc<Tab>>) {
+        if left.is_empty() {
+            return;
+        }
+        left.sort_by_key(|t| std::cmp::Reverse((was_opened(t), t.last_active_at)));
+        let open = self.s.tabs.values();
+        let mut known: HashSet<(&ProfileId, &str)> =
+            open.map(|t| (&t.profile_id, t.url.as_str())).collect();
+        let lost: Vec<Arc<Tab>> = left
+            .iter()
+            .filter(|t| known.insert((&t.profile_id, t.url.as_str())))
+            .filter(|t| !self.s.closed.tabs.iter().any(|c| is_entry_of(c, t)))
+            .cloned()
+            .collect();
+        self.record_pages(&lost, false);
+    }
+
+    fn record_pages(&mut self, lost: &[Arc<Tab>], joins_batch: bool) {
         if lost.is_empty() {
             return;
         }
@@ -135,10 +160,11 @@ impl Tx<'_> {
         let first = earlier.map_or(0, |at| at + 1);
         let batch = recorded
             .get(first)
+            .filter(|_| joins_batch)
             .and_then(|c| c.close_batch.clone())
             .or_else(|| (lost.len() > 1).then(|| self.ids.next("batch")));
         let mut entries = Vec::new();
-        for tab in &lost {
+        for tab in lost {
             let at = self.end_of_pins(&tab.window_id, &tab.profile_id);
             let mut entry = self.closed_entry_at(tab, batch.as_deref(), false, at, Some(at));
             entry.tab.pin = None;
