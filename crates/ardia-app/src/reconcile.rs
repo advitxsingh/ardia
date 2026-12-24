@@ -4904,6 +4904,113 @@ mod little_frame_tests {
     }
 
     #[test]
+    fn recently_cleaned_keeps_a_deleted_page_only_while_open_tabs_really_sync() {
+        use ardia_ui::sync_api::SyncState;
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, _engine) = coordinator_with_mock();
+        let home = app.store().snapshot().profile_order[0].clone();
+        let on = ardia_ui::host_data::SyncStatus {
+            loaded: true,
+            enabled: true,
+            data_types: [("tabs".to_owned(), true)].into(),
+            profiles: vec![ardia_ui::host_data::SyncedProfile {
+                profile_id: home.clone(),
+                enabled: true,
+            }],
+            ..Default::default()
+        };
+        let but = |edit: fn(&mut ardia_ui::host_data::SyncStatus)| {
+            let mut status = on.clone();
+            edit(&mut status);
+            status
+        };
+        let cases = [
+            ("on", but(|_| {}), true),
+            (
+                "offline",
+                but(|s| s.engine.state = SyncState::Offline),
+                true,
+            ),
+            (
+                "stalled",
+                but(|s| s.engine.state = SyncState::Stalled),
+                true,
+            ),
+            ("locked", but(|s| s.engine.state = SyncState::Locked), true),
+            ("error", but(|s| s.errors = vec!["no folder".into()]), true),
+            (
+                "not read yet",
+                ardia_ui::host_data::SyncStatus::default(),
+                true,
+            ),
+            (
+                "joining",
+                but(|s| (s.joining, s.profiles) = (true, vec![])),
+                true,
+            ),
+            (
+                "unreadable",
+                but(|s| (s.enabled, s.errors) = (false, vec!["unreadable".into()])),
+                true,
+            ),
+            ("sync turned off", but(|s| s.enabled = false), false),
+            (
+                "profile taken out",
+                but(|s| s.profiles[0].enabled = false),
+                false,
+            ),
+            ("never linked", but(|s| s.profiles.clear()), false),
+            (
+                "open tabs off",
+                but(|s| *s.data_types.get_mut("tabs").unwrap() = false),
+                false,
+            ),
+        ];
+        let url = "https://gone.example/";
+        let now = ardia_state::store::now_ms();
+        for (name, status, stays) in cases {
+            app.set_sync_status(status);
+            for way in 0..3 {
+                app.store().edit(|state| {
+                    let mut next = state.clone();
+                    let profiles = std::sync::Arc::make_mut(&mut next.profiles);
+                    std::sync::Arc::make_mut(profiles.get_mut(&home)?).sync_tabs = true;
+                    let entry = serde_json::from_value(serde_json::json!({
+                        "id": "c1", "tabId": "t1", "closedAt": now,
+                        "tab": { "url": url, "profileId": home.as_str() }
+                    }));
+                    let closed = std::sync::Arc::make_mut(&mut next.closed);
+                    closed.cleaned_tabs = vec![entry.unwrap()];
+                    Some((next, ()))
+                });
+                let profile = home.clone();
+                if way == 2 {
+                    let request = ardia_ui::ClearBrowsingData {
+                        history: true,
+                        site_data: false,
+                        since: None,
+                        started_at: now,
+                    };
+                    let _answer = app.clear_browsing_data_for(profile, request);
+                    pump_settled(&app);
+                } else {
+                    let urls = vec![url.to_owned()];
+                    let action = match way {
+                        0 => Action::RemoveHistoryPages { profile, urls },
+                        _ => Action::RemoveHistory {
+                            profile,
+                            url: url.to_owned(),
+                        },
+                    };
+                    app.dispatch_action(action).unwrap();
+                }
+                let left = app.store().snapshot().closed.cleaned_tabs.len();
+                assert_eq!(left, usize::from(stays), "{name}, way {way}");
+            }
+        }
+    }
+
+    #[test]
     fn clearing_profile_data_asks_the_engine_once_for_the_profile_itself() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (app, engine) = coordinator_with_mock();

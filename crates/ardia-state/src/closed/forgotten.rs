@@ -1,5 +1,5 @@
-use super::{ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, ParkedTab};
-use crate::history::{History, HistoryEntry, page_key, same_entry};
+use super::{ClosedGroup, ClosedTab, ClosedWindow};
+use crate::history::{History, page_key, same_entry};
 use crate::ids::ProfileId;
 use crate::model::Millis;
 use crate::state::BrowserState;
@@ -35,19 +35,8 @@ impl ClosedGroup {
         for nested in &mut group.nested {
             nested.tab_indexes = moved(&nested.tab_indexes, &kept);
         }
+        group.nested.retain(|nested| !nested.tab_indexes.is_empty());
         Some(group)
-    }
-}
-
-impl ParkedTab {
-    fn back_home(&self, home: &str, seen: Option<&HistoryEntry>) -> ParkedTab {
-        let mut parked = self.clone();
-        parked.snapshot.url = home.to_owned();
-        parked.snapshot.opening_link = Default::default();
-        parked.snapshot.title = seen.map(|page| page.title.clone()).unwrap_or_default();
-        parked.snapshot.favicon = seen.and_then(|page| page.favicon.clone());
-        parked.restore_from = None;
-        parked
     }
 }
 
@@ -66,6 +55,7 @@ pub fn forget_removed_pages(
     state: &mut BrowserState,
     profile: &ProfileId,
     removed: Removed<'_>,
+    open_tabs_sync: &dyn Fn(&ProfileId) -> bool,
 ) -> bool {
     let engine = state.engine_profile(profile);
     let history: Option<&History> = state.history.get(&engine).map(|h| &**h);
@@ -109,13 +99,7 @@ pub fn forget_removed_pages(
         state
             .profiles
             .get(&c.tab.profile_id)
-            .is_some_and(|p| p.sync_tabs)
-    };
-    let kept_groups = |groups: &[ClosedGroup]| -> Vec<ClosedGroup> {
-        groups
-            .iter()
-            .filter_map(|g| g.keeping(|tab| !gone(tab, g.closed_at)))
-            .collect()
+            .is_some_and(|p| p.sync_tabs && open_tabs_sync(&c.tab.profile_id))
     };
     let pins_wait = |w: &ClosedWindow| {
         w.last_window
@@ -142,67 +126,42 @@ pub fn forget_removed_pages(
                 })
             })
     };
-    let was = &state.closed;
-    let closed = ClosedLists {
-        tabs: was
-            .tabs
-            .iter()
-            .filter(|c| !gone(&c.tab, c.closed_at))
-            .cloned()
-            .collect(),
-        windows: was.windows.iter().filter_map(kept_window).collect(),
-        groups: kept_groups(&was.groups),
-        deleted_groups: kept_groups(&was.deleted_groups),
-        cleaned_tabs: was
-            .cleaned_tabs
-            .iter()
-            .filter(|c| syncs(c) || !gone(&c.tab, c.closed_at))
-            .cloned()
-            .collect(),
-        private_cleaned: was.private_cleaned.clone(),
-    };
+    let mut closed = (*state.closed).clone();
     let mut cleared = (*state.cleared).clone();
+    let mut parked = state.persisted.parked_pins.clone();
+    closed.tabs.retain(|c| !gone(&c.tab, c.closed_at));
+    closed
+        .cleaned_tabs
+        .retain(|c| syncs(c) || !gone(&c.tab, c.closed_at));
+    closed.windows = closed.windows.iter().filter_map(kept_window).collect();
+    for groups in [&mut closed.groups, &mut closed.deleted_groups] {
+        let kept = |g: &ClosedGroup| g.keeping(|tab| !gone(tab, g.closed_at));
+        *groups = groups.iter().filter_map(kept).collect();
+    }
     cleared.retain(|_, undo| !undo.entries.iter().any(|c| gone(&c.tab, c.closed_at)));
-    let homed: Vec<(ProfileId, usize, ParkedTab)> = state
-        .persisted
-        .parked_pins
-        .iter()
-        .flat_map(|(owner, park)| {
-            park.tabs
-                .iter()
-                .enumerate()
-                .map(move |(i, t)| (owner, i, t))
-        })
-        .filter_map(|(owner, i, pin)| {
-            let home = pin.snapshot.pinned_url.as_deref()?;
-            if same_entry(home, &pin.snapshot.url) || !gone(&pin.snapshot, Millis::MAX) {
-                return None;
-            }
-            let seen = history.and_then(|h| h.get(home));
-            let homed = pin.back_home(home, seen);
-            let homed = match gone(&homed.snapshot, Millis::MAX) {
-                true => pin.back_home(home, None),
-                false => homed,
-            };
-            Some((owner.clone(), i, homed))
-        })
-        .collect();
-    let undo_changed = cleared.len() != state.cleared.len();
-    let lists_changed = closed != *state.closed;
-    let pins_changed = !homed.is_empty();
-    if lists_changed {
-        state.closed = Arc::new(closed);
-    }
-    if undo_changed {
-        state.cleared = Arc::new(cleared);
-    }
-    if pins_changed {
-        let parked = &mut Arc::make_mut(&mut state.persisted).parked_pins;
-        for (owner, i, pin) in homed {
-            if let Some(park) = parked.get_mut(&owner) {
-                park.tabs[i] = pin;
-            }
+    for pin in parked.values_mut().flat_map(|park| &mut park.tabs) {
+        let Some(home) = pin.snapshot.pinned_url.clone() else {
+            continue;
+        };
+        if same_entry(&home, &pin.snapshot.url) || !gone(&pin.snapshot, Millis::MAX) {
+            continue;
         }
+        pin.snapshot.url = home;
+        let home_gone = gone(&pin.snapshot, Millis::MAX);
+        let tab = &mut pin.snapshot;
+        let seen = history.and_then(|h| h.get(&tab.url)).filter(|_| !home_gone);
+        tab.title = seen.map(|page| page.title.clone()).unwrap_or_default();
+        tab.favicon = seen.and_then(|page| page.favicon.clone());
+        tab.opening_link = Default::default();
+        pin.restore_from = None;
     }
-    lists_changed || undo_changed || pins_changed
+    let changed = closed != *state.closed
+        || cleared.len() != state.cleared.len()
+        || parked != state.persisted.parked_pins;
+    if changed {
+        state.closed = Arc::new(closed);
+        state.cleared = Arc::new(cleared);
+        Arc::make_mut(&mut state.persisted).parked_pins = parked;
+    }
+    changed
 }

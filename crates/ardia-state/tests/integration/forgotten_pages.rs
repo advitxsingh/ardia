@@ -118,7 +118,11 @@ fn a_removed_page_leaves_every_closed_list_and_its_neighbours_stay_in_place() {
             Some(&["t-kept".to_owned()][..])
         );
         assert_eq!(closed.groups[0].nested[0].tab_indexes, [0]);
-        assert!(closed.deleted_groups[0].nested[0].tab_indexes.is_empty());
+        assert!(closed.deleted_groups[0].nested.is_empty());
+        let mut again = World::from_state(w.state.clone());
+        let id = closed.deleted_groups[0].id.clone();
+        again.act(Action::RestoreClosed { id, window: None });
+        assert_eq!(again.state.groups.len(), 1);
         assert_eq!(reloaded(&w.state, w.now).closed.snapshots().count(), 5);
         assert!(!w.state.session_json().contains("gone.example"));
         check_invariants(&w.state);
@@ -190,7 +194,12 @@ fn a_range_goes_by_the_last_visit_and_else_by_when_the_tab_was_last_shown() {
                 before: None,
             };
             let profile = ProfileId::new("default");
-            assert!(forget_removed_pages(&mut w.state, &profile, removed));
+            assert!(forget_removed_pages(
+                &mut w.state,
+                &profile,
+                removed,
+                &|_| true
+            ));
             assert!(w.state.history_of(&profile).unwrap().len() == 3);
         } else {
             w.act(clear(Some(now - HOUR), now));
@@ -281,7 +290,9 @@ fn a_removed_page_leaves_undo_even_when_the_closed_lists_no_longer_hold_it() {
     assert!(w.state.closed.tabs.is_empty() && !w.state.cleared.is_empty());
     let profile = ProfileId::new("default");
     let pages = Removed::Pages(std::slice::from_ref(&gone));
-    assert!(forget_removed_pages(&mut w.state, &profile, pages));
+    assert!(forget_removed_pages(&mut w.state, &profile, pages, &|_| {
+        true
+    }));
     assert!(w.state.cleared.is_empty());
 }
 
@@ -310,7 +321,12 @@ fn a_page_the_engine_removed_first_is_judged_by_its_visits_from_before() {
         before: Some(&before),
     };
     let profile = ProfileId::new("default");
-    assert!(forget_removed_pages(&mut w.state, &profile, removed));
+    assert!(forget_removed_pages(
+        &mut w.state,
+        &profile,
+        removed,
+        &|_| true
+    ));
     assert_eq!(listed(&w), ["YESTERDAY"]);
 }
 

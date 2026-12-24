@@ -211,7 +211,7 @@ impl Tx<'_> {
     }
 
     pub(super) fn forget_closed(&mut self, profile: &ProfileId, removed: Removed<'_>) {
-        if crate::closed::forget_removed_pages(self.s, profile, removed) {
+        if crate::closed::forget_removed_pages(self.s, profile, removed, &|_| true) {
             self.out.changes.note(Topics::CLOSED, false);
         }
     }

@@ -76,25 +76,41 @@ impl AppCoordinator {
         reply
     }
 
+    pub(crate) fn forget_closed_pages(&self, profile: &ProfileId, removed: Removed<'_>) {
+        let syncs = crate::sync_engine::ui_bridge::open_tabs_sync(self);
+        self.store().edit(|state| {
+            let mut next = state.clone();
+            forget_removed_pages(&mut next, profile, removed, &syncs).then_some((next, ()))
+        });
+    }
+
+    pub(crate) fn forget_closed_pages_deleted_by(&self, action: &Action) {
+        match action {
+            Action::RemoveHistory { profile, url } => {
+                self.forget_closed_pages(profile, Removed::Pages(std::slice::from_ref(url)));
+            }
+            Action::RemoveHistoryPages { profile, urls } => {
+                self.forget_closed_pages(profile, Removed::Pages(urls));
+            }
+            _ => {}
+        }
+    }
+
     fn forget_cleared_closed_pages(
         &self,
         profile: &ProfileId,
         request: &ClearBrowsingData,
         before: Option<&History>,
     ) {
-        if !request.history {
-            return;
+        if request.history {
+            let removed = Removed::Visited {
+                since: request.since,
+                until: request.started_at,
+                before,
+            };
+            self.forget_closed_pages(profile, removed);
+            self.store().flush_soon();
         }
-        let removed = Removed::Visited {
-            since: request.since,
-            until: request.started_at,
-            before,
-        };
-        self.store().edit(|state| {
-            let mut next = state.clone();
-            forget_removed_pages(&mut next, profile, removed).then_some((next, ()))
-        });
-        self.store().flush_soon();
     }
 
     pub fn clear_browsing_data_for(

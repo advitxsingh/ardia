@@ -518,6 +518,19 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
     std::mem::forget(subscription);
 }
 
+pub(crate) fn open_tabs_sync(coordinator: &AppCoordinator) -> impl Fn(&ProfileId) -> bool {
+    let status = status(coordinator);
+    let unread = running(coordinator).is_none() && !status.errors.is_empty();
+    let unsure = !status.loaded
+        || status.joining
+        || !status.enabled && (unread || status.engine.error.is_some());
+    let tabs = status.enabled && status.data_types.get("tabs") == Some(&true);
+    move |profile| {
+        let linked = |link: &SyncedProfile| link.enabled && link.profile_id == *profile;
+        unsure || tabs && status.profiles.iter().any(linked)
+    }
+}
+
 pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
     let mut base = coordinator.bridge.lock().sync_status.clone();
     if let Some(shared) = shared_folders(coordinator) {

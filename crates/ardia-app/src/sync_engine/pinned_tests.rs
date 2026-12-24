@@ -997,7 +997,7 @@ fn a_cleaned_up_tab_stays_closed_here_and_open_elsewhere_after_clearing_the_hist
         if deleted_elsewhere {
             a.edit(|s| {
                 let pages = ["https://one.example/".to_owned()];
-                forget_removed_pages(s, &profile(), Removed::Pages(&pages));
+                forget_removed_pages(s, &profile(), Removed::Pages(&pages), &|_| true);
             });
         } else {
             a.dispatch(Action::ClearHistory {

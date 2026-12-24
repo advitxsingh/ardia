@@ -258,7 +258,10 @@ impl Adapter for HistoryAdapter {
         }
         self.cx
             .host
-            .update_state(|state| (applied_state(state, &self.profile, &plan), ()))
+            .update_state(|state| {
+                let tabs = self.cx.types_synced("tabs");
+                (applied_state(state, &self.profile, &plan, tabs), ())
+            })
             .is_some()
     }
 }
@@ -341,11 +344,14 @@ pub fn applied_state(
     state: &BrowserState,
     profile: &ProfileId,
     plan: &ApplyPlan,
+    open_tabs_sync: bool,
 ) -> Option<BrowserState> {
     let merged = merged_state(state, profile, &plan.updates);
     let changed = merged.is_some();
     let mut next = merged.unwrap_or_else(|| state.clone());
-    let forgot = forget_removed_pages(&mut next, profile, Removed::Pages(&plan.remove));
+    let forgot = forget_removed_pages(&mut next, profile, Removed::Pages(&plan.remove), &|_| {
+        open_tabs_sync
+    });
     (changed || forgot).then_some(next)
 }
 
@@ -476,10 +482,10 @@ mod tests {
         let known = History::from_entries(history.clone());
         let plan = plan_apply(&known, &IndexMap::new(), &changed, now).unwrap();
         for entries in [history.to_vec(), Vec::new()] {
-            let next = applied_state(&with(entries), &profile, &plan).unwrap();
+            let next = applied_state(&with(entries), &profile, &plan, true).unwrap();
             assert_eq!(next.closed.tabs.len(), 1);
             assert_eq!(next.closed.tabs[0].tab.url, aged);
-            assert!(applied_state(&next, &profile, &plan).is_none());
+            assert!(applied_state(&next, &profile, &plan, true).is_none());
         }
     }
 
