@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: scripts/lint-patterns.sh [--test] [--update-ratchet] [paths...]
-# Runs the ast-grep rules in tools/lint-rules over crates/ and the desktop engine hosts, plus the gpui_rules ones over third_party/gpui, and exits 1 on any error.
+# Runs the ast-grep rules in tools/lint-rules over crates/ and our engine code, plus the gpui_rules ones over third_party/gpui, and exits 1 on any error.
 # Warnings are printed and counted but do not fail. Findings listed in tools/lint-rules/pending.txt ("<rule> <path> <reason>")
 # are reported as pending, for code another change is replacing. Statics and consts listed in tools/lint-rules/allow.txt
 # ("<rule> <path>::<NAME> <reason>") are accepted; NAME is the static or const a finding sits on, else its enclosing fn.
@@ -45,7 +45,7 @@ fi
 scan_out="$(mktemp "${TMPDIR:-/tmp}/lint-patterns-scan.XXXXXX")"
 trap 'rm -f "$scan_out"' EXIT
 if [ "$scope" = full ]; then
-  paths+=(engine/ardiacore-desktop/src engine/ardiacore-linux/src scripts/windows/engine/src)
+  paths+=(engine/chromium/src engine/ardiacore/src engine/ardiacore-desktop/src engine/ardiacore-linux/src scripts/windows/engine/src)
 fi
 scan_status=0
 ast-grep scan --json=stream "${paths[@]}" >"$scan_out" 2>/dev/null || scan_status=$?

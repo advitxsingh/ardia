@@ -1,9 +1,9 @@
-Whether a Mac is managed comes from running /usr/bin/profiles and waiting for it, and the first caller did that on the
-UI thread: HttpsFirstModeService::AfterStartup, seconds after launch (#16070). The extension updater's first check is
-queued at the same moment and asks too. They now ask PlatformManagementService, as ActivityReporterConfigurator does:
-it keeps the last launch's answer in Local State and refreshes it on the thread pool at every launch. On a Mac only an
-MDM enrollment or a domain join is TRUSTED there, which is what base::IsManagedOrEnterpriseDevice answers. Remove when
-Chromium stops running the tool on the UI thread.
+Whether a Mac is managed comes from running /usr/bin/profiles and waiting for it. A thread-pool refresh starts that at
+every launch, and HttpsFirstModeService::AfterStartup then waited for the same run on the UI thread, or started it
+itself (#16070). The extension updater's first check is queued at the same moment and asks too. They now ask
+PlatformManagementService, as ActivityReporterConfigurator does: it keeps the last launch's answer in Local State, which
+that refresh updates. On a Mac only an MDM enrollment or a domain join is TRUSTED there, which is what
+base::IsManagedOrEnterpriseDevice answers. Remove when Chromium stops running the tool on the UI thread.
 
 --- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 +++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc

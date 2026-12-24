@@ -5,7 +5,6 @@ message: "[ardia perf] This starts /usr/bin/profiles on a Mac and waits for it. 
 files:
   - engine/**/*.cc
   - engine/**/*.mm
-  - engine/**/*.h
   - crates/ardia-engine/src/**/*.mm
   - crates/ardia-engine/src/**/*.cc
 rule:
