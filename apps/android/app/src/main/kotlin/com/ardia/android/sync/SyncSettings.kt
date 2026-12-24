@@ -153,8 +153,7 @@ fun SyncSettingsPage(sync: AndroidSync) {
     } else if (state.pairing == null) {
         var stage by remember { mutableStateOf(if (state.phraseAdded) SyncSetupStage.Connect else SyncSetupStage.Relay) }
         fun showRelay() {
-            sync.forgetPhrase()
-            stage = SyncSetupStage.Relay
+            if (sync.leaveFolderSetup()) stage = SyncSetupStage.Relay
         }
         BackHandler(enabled = stage != SyncSetupStage.Relay && !state.connecting) {
             when (stage) {
@@ -338,10 +337,13 @@ private fun SyncConnectSteps(
                                 style = MaterialType.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = SettingsBadgeTints.green.container,
                             )
-                            TextButton(enabled = !state.connecting, onClick = {
-                                sync.forgetPhrase()
-                                onEnterPhrase()
-                            }) { Text("Change") }
+                            TextButton(
+                                enabled = !state.connecting,
+                                onClick = {
+                                    sync.forgetPhrase()
+                                    onEnterPhrase()
+                                },
+                            ) { Text("Change") }
                         }
                     } else {
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {

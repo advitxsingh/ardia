@@ -673,8 +673,11 @@ test("the post-quit driver never sends quit once its deadline passes or it is ca
   t.after(() => server.close());
   server.listen(join(dir, "ArdiaControl.sock"));
   await once(server, "listening");
-  assert.equal(await quitOnceReady(dir, { until: Date.now() + 700 }), false);
+  const now = () => (seen.includes("status") ? 1 : 0);
+  const watchdog = AbortSignal.timeout(60_000);
+  assert.equal(await quitOnceReady(dir, { now, until: 1, signal: watchdog }), false);
   assert.ok(seen.includes("status"));
+  assert.equal(watchdog.aborted, false, "the deadline stopped the driver, not the watchdog");
   const cancel = new AbortController();
   const driving = quitOnceReady(dir, { signal: cancel.signal, until: Date.now() + 60_000 });
   cancel.abort();

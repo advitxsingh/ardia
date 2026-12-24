@@ -938,7 +938,8 @@ public final class SyncCoordinator {
       guard !Task.isCancelled else { return false }
       await setAsideDamagedSession()
       guard !Task.isCancelled else { return false }
-      let stopped = SyncStopping.load(directory: paths.sync)?.deviceIds ?? []
+      let stopping = SyncStopping.read(directory: paths.sync)
+      let stopped = stopping.list?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let retiring = (try? LegacySyncPairing.retiring(directory: paths.sync)) ?? []
       let ghosts = SyncStopping.unique(replaced + retiring, excluding: deviceId)
@@ -949,7 +950,7 @@ public final class SyncCoordinator {
       try pairingStore.save(pairing)
       pairingUnread = false
       for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
-      SyncStopping.clear(directory: paths.sync)
+      stopping.clear()
       LegacySyncPairing.clearRetiring(directory: paths.sync)
       self.pairing = pairing
       installed = true

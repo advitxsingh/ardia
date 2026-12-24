@@ -244,6 +244,12 @@ class AndroidSync(
         stateFlow.update { it.copy(phraseAdded = false, problem = null) }
     }
 
+    fun leaveFolderSetup(): Boolean {
+        if (stateFlow.value.connecting) return false
+        forgetPhrase()
+        return true
+    }
+
     fun joinRelay(input: String) {
         val code = SyncLocation.Relay.code(input) ?: return
         val state = stateFlow.value
