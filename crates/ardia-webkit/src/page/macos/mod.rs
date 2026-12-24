@@ -123,6 +123,7 @@ pub struct Ivars {
     reported_theme: RefCell<Option<String>>,
     sampled_tint_counted: Cell<bool>,
     error_document: Cell<bool>,
+    committed_item: Cell<usize>,
     first_load: FirstLoadSlot,
     stopped_load: Cell<StoppedLoad>,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
@@ -181,6 +182,7 @@ impl Ivars {
             reported_theme: RefCell::new(None),
             sampled_tint_counted: Cell::new(false),
             error_document: Cell::new(false),
+            committed_item: Cell::new(0),
             first_load: FirstLoadSlot::default(),
             stopped_load: Cell::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
@@ -380,6 +382,9 @@ impl PageDelegate {
         self.ivars().reported_theme.replace(None);
         self.ivars().sampled_tint_counted.set(false);
         self.ivars().error_document.set(showing_error);
+        self.ivars()
+            .committed_item
+            .set(if showing_error { 0 } else { current_item(web) });
         let next = self.ivars().committed_document.get().saturating_add(1);
         self.ivars().committed_document.set(next);
         *self.ivars().committed_origin.borrow_mut() = crate::site_settings::origin_of(&url);

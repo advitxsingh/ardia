@@ -2871,7 +2871,7 @@ pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
         current
             .then(|| page.delegate.web())
             .flatten()
-            .and_then(|web| live_history(&web))
+            .and_then(|web| live_history(&page.delegate, &web))
     })
     .flatten();
     let Some((url, state)) = live.or_else(|| saved_history(&folder, source)) else {
@@ -2985,12 +2985,13 @@ fn apply_history(web: &WKWebView, state: &[u8]) -> bool {
     restored
 }
 
-fn live_history(web: &WKWebView) -> Option<(String, Vec<u8>)> {
+fn live_history(delegate: &PageDelegate, web: &WKWebView) -> Option<(String, Vec<u8>)> {
     let item = (unsafe { web.backForwardList().currentItem() })?;
-    let url = unsafe { item.URL() }
-        .absoluteString()
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+    let holds_document = delegate.ivars().committed_item.get() == Retained::as_ptr(&item) as usize;
+    let url = document_address(web)
+        .filter(|_| holds_document)
+        .and_then(|url| url.absoluteString())
+        .map_or_else(|| item_url(&item), |url| url.to_string());
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(interactionState)] };
     if !responds {
         return None;
@@ -3287,7 +3288,7 @@ fn history_snapshot(delegate: &PageDelegate) -> Option<HistorySave> {
     if generation != history_generation(&folder) {
         return None;
     }
-    let (url, bytes) = live_history(&web)?;
+    let (url, bytes) = live_history(delegate, &web)?;
     let file = folder.join(text::hex_upper(tab.as_str()));
     let body = serde_json::json!({
         "version": 1,

@@ -390,11 +390,15 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
-fn tracked_load(web: &WKWebView) -> StoppedLoad {
+fn read_page<R: Default>(web: &WKWebView, read: impl FnOnce(&Ivars) -> R) -> R {
     unsafe { web.navigationDelegate() }
         .and_then(|delegate| delegate.downcast::<PageDelegate>().ok())
-        .map(|delegate| delegate.ivars().stopped_load.get())
+        .map(|delegate| read(delegate.ivars()))
         .unwrap_or_default()
+}
+
+fn tracked_load(web: &WKWebView) -> StoppedLoad {
+    read_page(web, |page| page.stopped_load.get())
 }
 
 pub fn still_loading(web: &WKWebView) -> bool {
@@ -405,20 +409,25 @@ fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     unsafe { web.backForwardList().currentItem().map(|item| item.URL()) }
 }
 
-fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    let load = tracked_load(web);
-    if load.shows_committed() && responds(web, sel!(_committedURL)) {
-        return unsafe { msg_send![web, _committedURL] };
-    }
-    if load.dropped() {
+pub(super) fn document_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if !responds(web, sel!(_committedURL)) {
         return None;
     }
-    listed_address(web)
+    let address: Option<Retained<NSURL>> = unsafe { msg_send![web, _committedURL] };
+    address.filter(|url| url.absoluteString().is_some_and(|text| !text.is_empty()))
+}
+
+fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    let listed = listed_address(web)?;
+    if read_page(web, |page| page.error_document.get()) {
+        return Some(listed);
+    }
+    document_address(web).or_else(|| (!tracked_load(web).dropped()).then_some(listed))
 }
 
 pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
     if tracked_load(web).shows_committed() {
-        return committed_address(web).or_else(|| listed_address(web));
+        return document_address(web).or_else(|| listed_address(web));
     }
     unsafe { web.URL() }
 }

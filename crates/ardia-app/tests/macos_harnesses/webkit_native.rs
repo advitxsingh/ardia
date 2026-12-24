@@ -916,6 +916,86 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
     }
 
+    fn reopens_with_the_pages_before(
+        tab: &TabId,
+        shown: &str,
+        address: &str,
+        seen: &Seen,
+        slow: bool,
+    ) -> bool {
+        let opened = page::open(spec(tab, shown.to_owned(), seen)).is_some()
+            && wait(10, || page::document_count(tab) > 0);
+        if slow {
+            pump(Duration::from_millis(300));
+            page::stop(tab);
+        }
+        let at_rest =
+            || !services::page_loading(tab) && services::page_url(tab).as_deref() == Some(address);
+        let ended = wait(5, at_rest);
+        pump(Duration::from_millis(300));
+        let kept = at_rest();
+        let before = page::pages_before(tab);
+        let earlier = before.first().is_some_and(|url| url.ends_with("/strict"));
+        eprintln!(
+            "{tab} reopened at {shown}: opened {opened}, ended {ended}, kept {kept}, earlier page {earlier}, pages before {before:?}, loading {}, shown {:?}",
+            services::page_loading(tab),
+            services::page_url(tab),
+        );
+        opened && ended && kept && earlier
+    }
+
+    fn a_redirected_back_keeps_its_history(
+        run: &mut Run,
+        source: &TabId,
+        from: &str,
+        address: &str,
+        slow: bool,
+        server: &Server,
+    ) {
+        let copy = TabId::new(format!("{source}-copy"));
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let mut shown = services::page_url(source).unwrap_or_default();
+        page::copy_history(&copy, source, "native-test");
+        run.check(
+            &format!("a copy of a tab {from} keeps the pages before it"),
+            reopens_with_the_pages_before(&copy, &shown, address, &seen, slow),
+        );
+        shown = services::page_url(&copy).unwrap_or_default();
+        page::close(&copy);
+        page::flush_history();
+        run.check(
+            &format!("reopening a tab {from} keeps the pages before it"),
+            reopens_with_the_pages_before(&copy, &shown, address, &seen, slow),
+        );
+        drop(server.pending.lock().expect("slow isolated page").take());
+        page::load(&copy, &format!("http://127.0.0.1:{}/pending", server.port));
+        let held = wait(10, || {
+            server.pending.lock().is_ok_and(|request| request.is_some())
+        });
+        seen.lock().expect("events before Stop").clear();
+        page::stop(&copy);
+        let settled = wait(5, || {
+            any(
+                &seen,
+                |e| matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.url == address && n.committed_url == address),
+            )
+        });
+        drop(server.pending.lock().expect("pending request").take());
+        eprintln!("{copy} stopped a later load: held {held}, settled {settled}");
+        run.check(
+            &format!("a load stopped in a tab {from} leaves it settled at its address"),
+            held && settled,
+        );
+        shown = services::page_url(&copy).unwrap_or_default();
+        page::close(&copy);
+        page::flush_history();
+        run.check(
+            &format!("reopening a tab {from} after a stopped load keeps the pages before it"),
+            reopens_with_the_pages_before(&copy, &shown, address, &seen, slow),
+        );
+        page::close(&copy);
+    }
+
     fn back_to_an_isolated_page_ends_at_its_address(run: &mut Run, base: &str, server: &Server) {
         use std::sync::atomic::Ordering::SeqCst;
         for (item, landing, restored) in [
@@ -934,8 +1014,10 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             };
             let tab = TabId::new(format!("native{}-{restored}", item.replace('/', "-")));
             let mut seen: Seen = Arc::new(Mutex::new(Vec::new()));
-            let mut ready = page::open(spec(&tab, format!("{base}{item}"), &seen)).is_some()
-                && wait(10, titled(&seen, "open"));
+            let mut ready = page::open(spec(&tab, format!("{base}/strict"), &seen)).is_some()
+                && wait(10, titled(&seen, "strict"));
+            page::load(&tab, &format!("{base}{item}"));
+            ready &= wait(10, titled(&seen, "open"));
             if let Some(web) = page::web_of(&tab) {
                 let key = NSString::from_str("usesPageCache");
                 unsafe {
@@ -974,6 +1056,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let kept = !services::page_loading(&tab) && at(&address);
             let requests = ISOLATED_LOADS.load(SeqCst);
             let (shown, loading) = (services::page_url(&tab), services::page_loading(&tab));
+            if item != landing {
+                a_redirected_back_keeps_its_history(
+                    run,
+                    &tab,
+                    &format!("Back redirected from {item} in {kind} tab"),
+                    &address,
+                    slow,
+                    server,
+                );
+            }
             services::run(
                 &tab,
                 None,
