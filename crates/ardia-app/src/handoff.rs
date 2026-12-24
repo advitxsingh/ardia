@@ -845,6 +845,7 @@ mod tests {
                 page_details_only: false,
                 progress_only: false,
                 download_change: ardia_state::actions::DownloadChange::Rows,
+                acting_window: None,
             }),
             state: before_the_tab,
             stamp: None,

@@ -443,7 +443,7 @@ fn moving_a_shared_pinned_tab_into_a_regular_group_lists_it_there_in_every_windo
 
 #[test]
 fn moving_a_shared_pinned_tab_into_a_regular_group_keeps_its_split_in_another_window() {
-    for mate in ["two", "app"] {
+    for (mate, rows) in [("two", 1), ("app", 2)] {
         let (mut w, f) = folder(2, true);
         let [front, other] = [&f.all[0], &f.all[1]];
         let app = w.open_tab(other, &site("app"));
@@ -465,11 +465,149 @@ fn moving_a_shared_pinned_tab_into_a_regular_group_keeps_its_split_in_another_wi
         let tabs = vec![row_of(&w, front, &site("one"))];
         w.act(Action::AddToGroup { group, tabs });
         assert_eq!(splits_in(&w, other), split, "{mate}");
+        let mut listed = w.order(other);
+        listed.retain(|id| w.state.tabs[id].url == site("one"));
+        assert_eq!(listed.len(), rows, "{mate}");
         let moved = row_of(&w, front, &site("one"));
         let group = w.state.group_of(moved.as_str()).map(|g| g.pin_key());
         assert_eq!(group, Some(regular_key.as_str()), "{mate}");
         assert_eq!(pages(&w, &f.pair()), before, "{mate}");
         assert_eq!(w.state.closed, closed, "{mate}");
+        check_invariants(&w.state);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OtherCopy {
+    Ordinary,
+    OfLiveItem,
+    InSplit,
+    OnOwnPage,
+}
+
+fn behind_another_window(from: usize) -> (World, Folder, GroupId) {
+    let (mut w, f) = folder(3, true);
+    let front = &f.all[from];
+    for name in ["one", "two"] {
+        let tab = row_of(&w, front, &site(name));
+        w.act(Action::ActivateTab { tab });
+    }
+    for win in &f.all {
+        w.open_tab(win, &site("start"));
+    }
+    let group = regular_group(&mut w, front);
+    focus(&mut w, &f.all[(from + 1) % 3]);
+    (w, f, group)
+}
+
+#[test]
+fn moving_shared_pinned_tabs_from_behind_another_window_never_pins_them_again() {
+    let copies = [
+        OtherCopy::Ordinary,
+        OtherCopy::OfLiveItem,
+        OtherCopy::InSplit,
+        OtherCopy::OnOwnPage,
+    ];
+    for (from, copy) in (0..3).flat_map(|from| copies.map(|copy| (from, copy))) {
+        let at = format!("from {from}: {copy:?}");
+        let (mut w, f, group) = behind_another_window(from);
+        let regular_key = key_of(&w, &group);
+        let [front, other] = [0, 1].map(|n| &f.all[(from + n) % 3]);
+        let theirs = row_of(&w, other, &site("one"));
+        let mut recorded = Vec::new();
+        match copy {
+            OtherCopy::Ordinary => {}
+            OtherCopy::OfLiveItem => {
+                let live_item = Some(LiveItem {
+                    folder_id: "folder".into(),
+                    item_id: "item".into(),
+                    completed: false,
+                });
+                w.act(Action::SetTabLiveItem {
+                    tab: row_of(&w, front, &site("one")),
+                    live_item,
+                    home: None,
+                });
+            }
+            OtherCopy::InSplit => {
+                let app = w.open_tab(other, &site("app"));
+                w.set_pin(&app, Some(TabPin::TILE));
+                w.act(Action::ActivateTab { tab: theirs });
+                let panes = ["app", "one"].map(|name| row_of(&w, other, &site(name)));
+                split_tabs(&mut w, panes.to_vec(), Orientation::Horizontal);
+            }
+            OtherCopy::OnOwnPage => {
+                rest_at(&mut w, &theirs, &site("theirs"), true);
+                w.state.refresh_frozen_count();
+                recorded.push(site("theirs"));
+            }
+        }
+        let splits = splits_in(&w, other);
+        let before = pages(&w, &f.pair());
+        let tabs = ["one", "two"].map(|name| row_of(&w, front, &site(name)));
+        w.act(Action::AddToGroup {
+            group,
+            tabs: tabs.to_vec(),
+        });
+        for (win, name) in f
+            .all
+            .iter()
+            .flat_map(|win| ["one", "two"].map(|n| (win, n)))
+        {
+            let (rows, joined) = match (copy, name) {
+                (OtherCopy::OfLiveItem, "one") if win != front => (0, 0),
+                (OtherCopy::InSplit, "one") if win == other => (2, 1),
+                _ => (1, 1),
+            };
+            let mut listed = w.order(win);
+            listed.retain(|id| w.state.tabs[id].url == site(name));
+            assert_eq!(listed.len(), rows, "{at}: {name} in {win}");
+            assert!(
+                listed
+                    .iter()
+                    .all(|id| !w.state.in_pinned_container(id.as_str()))
+            );
+            listed.retain(|id| {
+                let group = w.state.group_of(id.as_str());
+                group.is_some_and(|g| g.pin_key() == regular_key)
+            });
+            assert_eq!(listed.len(), joined, "{at}: {name} in {win}");
+        }
+        assert!(pinned_copies(&w, &f.key).is_empty(), "{at}");
+        assert_eq!(splits_in(&w, other), splits, "{at}");
+        kept_pages(&w, &f.pair(), &before);
+        let closed = w.state.closed.tabs.iter().map(|c| c.tab.url.clone());
+        assert_eq!(closed.collect::<Vec<_>>(), recorded, "{at}");
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn moving_a_loose_and_a_shared_pinned_tab_together_groups_both_in_every_window() {
+    for from in 0..3 {
+        let (mut w, f, group) = behind_another_window(from);
+        let front = &f.all[from];
+        let regular_key = key_of(&w, &group);
+        let x = bg_tab(&mut w, front, &site("x"));
+        let kept = [&f.one, &f.two, &x];
+        let before = pages(&w, &kept);
+        let closed = w.state.closed.clone();
+        let tabs = vec![x.clone(), row_of(&w, front, &site("one"))];
+        w.act(Action::AddToGroup { group, tabs });
+        for (win, name) in f.all.iter().flat_map(|win| ["x", "one"].map(|n| (win, n))) {
+            let mut listed = w.order(win);
+            listed.retain(|id| w.state.tabs[id].url == site(name));
+            assert_eq!(listed.len(), 1, "from {from}: {name} in {win}");
+            let group = w.state.group_of(listed[0].as_str()).map(|g| g.pin_key());
+            assert_eq!(
+                group,
+                Some(regular_key.as_str()),
+                "from {from}: {name} in {win}"
+            );
+        }
+        assert_eq!(pinned_copies(&w, &f.key).len(), f.all.len());
+        assert_eq!(pages(&w, &kept), before);
+        assert_eq!(w.state.closed, closed);
         check_invariants(&w.state);
     }
 }

@@ -95,6 +95,9 @@ impl Tx<'_> {
                 copies.push(id.clone());
             }
         }
+        if !elsewhere.is_empty() {
+            self.out.changes.acting_window = Some(g.window_id.clone());
+        }
         for (window, copies) in elsewhere {
             let there = self.counterpart(g, &window);
             if let Some(there) = there.and_then(|id| self.s.groups.get(&id).cloned()) {

@@ -281,6 +281,7 @@ impl Tx<'_> {
         created.icon = group.icon.clone();
         created.color = group.color;
         created.collapsed = group.collapsed;
+        created.auto_ungroup = group.auto_ungroup;
         created.pinned = false;
         created.parent_id = outer_id;
         let mut groups = (*self.s.groups).clone();

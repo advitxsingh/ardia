@@ -139,9 +139,10 @@ fn list_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
     })
 }
 
-fn regular_order(s: &BrowserState) -> Vec<WindowId> {
+fn regular_order(s: &BrowserState, acting: Option<&WindowId>) -> Vec<WindowId> {
     let mut order: Vec<WindowId> = Vec::new();
-    for id in s.focus_order.iter().chain(s.window_order.iter()) {
+    let focused = s.focus_order.iter().chain(s.window_order.iter());
+    for id in acting.into_iter().chain(focused) {
         if !order.contains(id) && is_regular(s.windows.get(id)) {
             order.push(id.clone());
         }
@@ -149,9 +150,9 @@ fn regular_order(s: &BrowserState) -> Vec<WindowId> {
     order
 }
 
-fn by_profile(s: &BrowserState) -> IndexMap<ProfileId, Vec<WindowId>> {
+fn by_profile(s: &BrowserState, acting: Option<&WindowId>) -> IndexMap<ProfileId, Vec<WindowId>> {
     let mut out: IndexMap<ProfileId, Vec<WindowId>> = IndexMap::new();
-    for id in regular_order(s) {
+    for id in regular_order(s, acting) {
         let w = &s.windows[&id];
         let mut seen: HashSet<&ProfileId> = HashSet::new();
         for t in w.tab_ids.iter().filter_map(|t| s.tabs.get(t)) {
@@ -733,7 +734,7 @@ impl Tx<'_> {
         if !turned_on && !list_may_differ(self.s, prev) {
             return;
         }
-        let groups_by_profile = by_profile(self.s);
+        let groups_by_profile = by_profile(self.s, self.out.changes.acting_window.as_ref());
         let deduplicated = self.dedupe_lists(prev, &groups_by_profile);
         for (profile, ids) in &groups_by_profile {
             if ids.len() < 2 {
@@ -825,7 +826,7 @@ impl Tx<'_> {
                 self.conform_list(id, profile, &spec, leaving, source_window.as_ref());
             }
         }
-        let latest = by_profile(self.s);
+        let latest = by_profile(self.s, self.out.changes.acting_window.as_ref());
         self.link_list_copies(&latest);
     }
 

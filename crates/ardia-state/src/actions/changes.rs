@@ -69,6 +69,7 @@ pub struct ChangeSet {
     pub page_details_only: bool,
     pub progress_only: bool,
     pub download_change: DownloadChange,
+    pub acting_window: Option<WindowId>,
 }
 
 impl Default for ChangeSet {
@@ -88,6 +89,7 @@ impl Default for ChangeSet {
             page_details_only: false,
             progress_only: false,
             download_change: DownloadChange::Rows,
+            acting_window: None,
         }
     }
 }
