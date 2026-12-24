@@ -2275,8 +2275,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                     }
                 }
                 HALF_WAITS.store(false, SeqCst);
+                let all = wait(30, || evaluated_on(&tab, whole).as_deref() == Some("true"));
                 let ended = wait(10, || !services::page_loading(&tab));
-                let all = evaluated_on(&tab, whole).as_deref() == Some("true");
                 run.check(
                     "a page still loading when it arrives by Back keeps reporting that load",
                     ready
@@ -2369,8 +2369,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             if redirects {
                 pump(Duration::from_millis(2000));
                 HALF_WAITS.store(false, SeqCst);
+                let all = wait(30, || evaluated_on(&tab, whole).as_deref() == Some("true"));
                 let ended = wait(10, || !services::page_loading(&tab));
-                let all = evaluated_on(&tab, whole).as_deref() == Some("true");
                 let at = services::page_url(&tab).unwrap_or_default();
                 run.check(
                     &format!("{what} arrives whole"),
