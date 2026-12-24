@@ -3725,6 +3725,25 @@ test("every view that keeps a Look refreshes it when the system switches between
   assert.deepEqual(stale, [], "observe_window_appearance must reach look.refresh, or the open window keeps its old colours");
 });
 
+function promptViews(source) {
+  const code = blankLiterals(production(source));
+  return matches(code, /\bEventEmitter<(?:gpui::)?PromptResponse>\s+for\s+(\w+)/g).map((name) => {
+    const body = block(code, new RegExp(`\\bstruct ${name}\\b([^;{]*(?:\\{[^}]*\\}|;))`), `struct ${name}`);
+    return { name, keepsColours: /\b(?:Palette|Look|InputStyle)\b/.test(body) };
+  });
+}
+
+test("a prompt reads its window's palette each time it draws and never stores one (#15552)", () => {
+  const prompt = (field) => `struct Ask { title: SharedString, ${field} }\nimpl EventEmitter<PromptResponse> for Ask {}`;
+  assert.deepEqual(promptViews(prompt("focus: FocusHandle")), [{ name: "Ask", keepsColours: false }]);
+  for (const field of ["p: Palette", "look: Option<crate::look::Look>", "style: InputStyle"]) {
+    assert.deepEqual(promptViews(prompt(field)), [{ name: "Ask", keepsColours: true }], field);
+  }
+  const views = [ui, app].flatMap(rust).flatMap((path) => promptViews(read(path)));
+  assert.ok(views.length >= 2, `found only ${views.map(({ name }) => name)}`);
+  assert.deepEqual(views.filter(({ keepsColours }) => keepsColours), [], "call window_palette in render, or an open prompt keeps its old colours");
+});
+
 test("the Rust ratchet catches new and growing files and structs at their exact boundaries", () => {
   const path = "crates/demo/src/lib.rs";
   const clean = { productionLines: {}, structBools: {} };

@@ -1,12 +1,19 @@
-use ardia_state::{Action, TabId};
-use gpui::{TestAppContext, point, px};
+use std::cell::RefCell;
+use std::rc::Rc;
 
-use super::support::{Browser, remove_default_containers, window_of};
+use ardia_state::settings::SettingsPatch;
+use ardia_state::{Action, TabId};
+use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
+use gpui::{TestAppContext, WindowAppearance, point, px};
+
+use super::support::{Browser, OpenWindow, remove_default_containers, window_of};
+use crate::alert::TextPromptView;
 use crate::host::NativeMenuItem;
 use crate::mock::HostCall;
 use crate::msg::{MenuTarget, Msg};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, key_equivalent, native_menu};
 use crate::popovers::menu_items::tab_or_selection;
+use crate::primitives::text_input::InputStyle;
 use crate::sidebar::overflow_menu::overflow_menu;
 
 fn find<'a>(items: &'a [NativeMenuItem], title: &str) -> &'a NativeMenuItem {
@@ -834,4 +841,55 @@ fn a_text_prompt_asked_while_the_browser_window_updates_opens_once_the_update_en
     cx.run_until_parked();
     let shown = browser.update(cx, |_, window, _| window.has_active_prompt());
     assert!(shown, "the prompt opens in the browser window");
+}
+
+#[gpui::test]
+fn an_open_text_prompt_follows_a_theme_file_edit_and_an_appearance_change(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.patch(cx, SettingsPatch::new().set("appearance", "auto"));
+    let opened = Rc::new(RefCell::new(None));
+    let seen = opened.clone();
+    let _created = cx.update(|cx| {
+        cx.observe_new(move |view: &mut TextPromptView, _, _| {
+            *seen.borrow_mut() = Some(view.field().clone());
+        })
+    });
+    let prompt = crate::host::TextPrompt {
+        title: "Rename Folder".into(),
+        value: "Work".into(),
+        confirm: "Update".into(),
+        ..Default::default()
+    };
+    let _reply = browser.update(cx, |_, window, cx| {
+        crate::alert::prompt_text(window, cx, &prompt)
+    });
+    cx.run_until_parked();
+    let field = opened.take().expect("the prompt opens");
+    let styles = |cx: &TestAppContext| {
+        browser.handle.read_view(cx, |view, app| {
+            (*field.read(app).style(), InputStyle::palette(&view.look.p))
+        })
+    };
+    let (stock, wanted) = styles(cx);
+    assert_eq!(stock, wanted, "the prompt opens in the window's colours");
+
+    let text = serde_json::json!({
+        "light": {"textPrimary": "#7A1F4B", "placeholder": "#7A1F4B99"},
+        "dark": {"textPrimary": "#B8F2C9", "placeholder": "#B8F2C999"},
+    });
+    let parsed = parse_theme_file("custom.json", &text.to_string());
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let _theme = base_theme_here(parsed.roles);
+    browser.host.set_official_plugins(None, None);
+    cx.run_until_parked();
+    let (light, wanted) = styles(cx);
+    assert_ne!(wanted, stock, "the theme file changes the window's colours");
+    assert_eq!(light, wanted, "the open prompt takes the theme file");
+
+    browser
+        .visual(cx)
+        .simulate_appearance_change(WindowAppearance::Dark);
+    let (dark, wanted) = styles(cx);
+    assert_ne!(wanted, light, "the window turns dark");
+    assert_eq!(dark, wanted, "the open prompt turns dark with it");
 }
