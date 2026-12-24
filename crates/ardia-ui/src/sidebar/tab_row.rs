@@ -1052,7 +1052,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         .group(ROW_GROUP)
         .relative()
         .flex_none()
-        .h(px(sidebar::row_height()))
+        .map(crate::sidebar::row_hit::row_height)
         .when(active, |row| {
             row.child(crate::onboarding::tour::probe(
                 c.window.id.clone(),
@@ -2042,13 +2042,13 @@ impl gpui::Element for HeldAtFloor {
 }
 
 pub fn sliding_new_tab_row(c: &Chrome) -> AnyElement {
-    let window = c.window.id.as_str();
+    let (window, space) = crate::sidebar::slots::page_keys(c);
     HeldAtFloor {
-        page: format!("{window}:{}", c.window.profile_id),
+        page: format!("{window}:{space}"),
         child: list_motion::sliding(
             window,
-            &TabId::from(NEW_TAB_ROW_KEY),
-            c.window.profile_id.as_str(),
+            &TabId::from(format!("{NEW_TAB_ROW_KEY}:{space}").as_str()),
+            space.as_str(),
             !crate::sidebar::pager::paging(window),
             new_tab_row(c, true),
         )

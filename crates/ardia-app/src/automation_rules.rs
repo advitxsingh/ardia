@@ -1160,6 +1160,141 @@ pub(crate) mod tests {
         drop(started);
     }
 
+    fn fits(value: &serde_json::Value, spec: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        if let Some(any) = spec["anyOf"].as_array() {
+            return any.iter().any(|spec| fits(value, spec));
+        }
+        let kind = |name: &str| match name {
+            "boolean" => value.is_boolean(),
+            "string" => value.is_string(),
+            "number" => value.is_number(),
+            "integer" => value.is_u64() || value.is_i64(),
+            "array" => value.is_array(),
+            "object" => value.is_object(),
+            "null" => value.is_null(),
+            _ => false,
+        };
+        let typed = match &spec["type"] {
+            Value::String(name) => kind(name),
+            Value::Array(names) => names.iter().filter_map(Value::as_str).any(kind),
+            _ => false,
+        };
+        typed
+            && spec["enum"]
+                .as_array()
+                .is_none_or(|all| all.contains(value))
+            && value.as_f64().is_none_or(|number| {
+                spec["minimum"].as_f64().is_none_or(|low| number >= low)
+                    && spec["maximum"].as_f64().is_none_or(|high| number <= high)
+                    && spec["exclusiveMinimum"]
+                        .as_f64()
+                        .is_none_or(|low| number > low)
+            })
+    }
+
+    fn default_of(spec: &serde_json::Value) -> Option<serde_json::Value> {
+        if let Some(value) = spec.get("default") {
+            return Some(value.clone());
+        }
+        let children = spec["properties"].as_object()?;
+        Some(serde_json::Value::Object(
+            children
+                .iter()
+                .filter_map(|(key, child)| Some((key.clone(), default_of(child)?)))
+                .collect(),
+        ))
+    }
+
+    #[gpui::test]
+    fn a_launch_writes_the_schemas_the_ardia_command_reads(cx: &mut gpui::TestAppContext) {
+        use ardia_theme::theme_file::{ROLE_NAMES, parse_theme_file, themed_roles};
+        let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
+        let dir = tempfile::tempdir().expect("dir");
+        let app = launch_app(dir.path(), true, &[], &[]);
+        let config = dir.path().join("config");
+        let data = dir.path().join("config-schema");
+        std::fs::create_dir_all(&data).expect("data schemas");
+        std::fs::write(data.join("config.schema.json"), r#"{"properties":{}}"#).expect("stale");
+        let theme = crate::config_theme::wired(&app, config.clone());
+        let launch = || {
+            crate::config_theme::read_at_launch(&theme, &std::sync::Arc::downgrade(&app));
+        };
+        launch();
+
+        let read = |folder: &std::path::Path, name: &str| -> serde_json::Value {
+            let text = std::fs::read_to_string(folder.join(name))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            serde_json::from_str(&text).expect("schema JSON")
+        };
+        for folder in [&config, &data] {
+            let themed = read(folder, "theme.schema.json");
+            let settings = &read(folder, "config.schema.json")["properties"]["settings"];
+            for key in crate::plugins::defaults::CONFIG_SETTING_KEYS {
+                let spec = &settings["properties"][*key];
+                assert!(fits(&spec["default"], spec), "{key}: {spec}");
+            }
+            let commands =
+                &settings["properties"]["shortcuts"]["propertyNames"]["anyOf"][0]["enum"];
+            let actions = &settings["properties"]["launchActions"]["items"]["enum"];
+            for list in [commands, actions] {
+                let listed = |id: &str| list.as_array().is_some_and(|ids| ids.contains(&id.into()));
+                assert!(listed("newTab") && !listed("newTabb"), "{list}");
+            }
+
+            let mut file = serde_json::Map::new();
+            for mode in ["dark", "light"] {
+                let roles = themed["properties"][mode]["properties"]
+                    .as_object()
+                    .expect("roles");
+                assert_eq!(roles.len(), ROLE_NAMES.len());
+            }
+            for (key, spec) in themed["properties"].as_object().expect("blocks") {
+                if let Some(value) = default_of(spec) {
+                    file.insert(key.clone(), value);
+                }
+            }
+            let new_theme = serde_json::Value::Object(file).to_string();
+            let parsed = parse_theme_file("new.json", &new_theme);
+            assert_eq!(parsed.problems, Vec::<String>::new());
+            assert_eq!(parsed.look, None, "a new theme looks like Ardia's own");
+            let roles = parsed.roles.expect("roles");
+            for dark in [true, false] {
+                assert_eq!(
+                    themed_roles(dark, &roles).ntp_bar_solid,
+                    ardia_theme::tokens::roles(dark).ntp_bar_solid
+                );
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let kept = std::fs::metadata(config.join("config.schema.json")).expect("schema");
+            let elsewhere = dir.path().join("elsewhere.json");
+            std::fs::write(&elsewhere, "{}").expect("target");
+            let linked = config.join("theme.schema.json");
+            std::fs::remove_file(&linked).expect("schema");
+            std::os::unix::fs::symlink(&elsewhere, &linked).expect("link");
+            launch();
+            assert_eq!(
+                std::fs::metadata(config.join("config.schema.json"))
+                    .expect("schema")
+                    .ino(),
+                kept.ino(),
+                "an unchanged schema isn't rewritten"
+            );
+            assert!(
+                std::fs::symlink_metadata(&linked)
+                    .expect("schema")
+                    .is_file()
+            );
+            assert_eq!(std::fs::read_to_string(&elsewhere).expect("target"), "{}");
+        }
+    }
+
     #[gpui::test]
     fn launch_actions_wait_for_config_json_read_at_launch(cx: &mut gpui::TestAppContext) {
         let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
