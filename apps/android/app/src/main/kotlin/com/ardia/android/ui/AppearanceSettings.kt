@@ -105,13 +105,9 @@ internal object AppearanceWords {
     const val glass = "Glass"
     const val clarity = "Clarity"
     const val barMatch = "Match Bar to Page"
-    const val barMatchFooter = "When off, the bar stays light or dark with the app."
     const val barTint = "Bar Tint"
-    const val barTintFooter = "Uses the current Space’s color for the bar or the new tab button. The start page already uses that color."
     const val tintMenu = "Tint New Tab Menu"
     const val lightOrDark = "Light or dark"
-    const val schemeFooterSync = "Match My Mac follows your Mac. System follows this device."
-    const val schemeFooter = "System follows this device."
     const val followingMac = "Following your Mac's theme."
     const val stopMatching = "Stop matching to edit"
 }
@@ -470,10 +466,8 @@ internal fun glassClarityText(clarity: Float): String {
 
 @Composable
 internal fun BarGroups(browser: Browser, choice: ThemeChoice) {
-    SettingsGroup(footer = AppearanceWords.barMatchFooter) {
+    SettingsGroup {
         item { SettingsToggleRow(AppearanceWords.barMatch, choice.barMatchesPage) { browser.store.setFlag(SettingKey.BAR_MATCHES_PAGE, it) } }
-    }
-    SettingsGroup(footer = AppearanceWords.barTintFooter) {
         item { SettingsPickerRow(AppearanceWords.barTint, barTints, choice.barTint) { browser.store.setText(SettingKey.BAR_TINT, it) } }
         item { SettingsToggleRow(AppearanceWords.tintMenu, choice.tintsNewTabMenu) { browser.store.setFlag(SettingKey.TINT_NEW_TAB_MENU, it) } }
     }
@@ -483,7 +477,7 @@ internal fun BarGroups(browser: Browser, choice: ThemeChoice) {
 internal fun SchemeGroup(browser: Browser, choice: ThemeChoice, offersSync: Boolean) {
     val scheme = offeredScheme(choice.scheme, offersSync)
     val shown = if (offersSync) schemeNames else schemeNames.filter { it.first != "matchMac" }
-    SettingsGroup(footer = if (offersSync) AppearanceWords.schemeFooterSync else AppearanceWords.schemeFooter) {
+    SettingsGroup {
         item {
             SettingsPickerRow(
                 AppearanceWords.lightOrDark,
