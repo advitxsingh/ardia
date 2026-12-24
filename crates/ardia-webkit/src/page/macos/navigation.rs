@@ -222,7 +222,7 @@ pub(super) fn decide_navigation(
         if repair.is_some() && (interrupted.is_some() || !still_loading(web)) {
             repair_list(delegate, web, interrupted.or_else(|| shown_address(web)));
         }
-        if kept_address(web).is_none() {
+        if repair.is_some() && kept_address(web).is_none() {
             send_kept_load(delegate);
         }
         return;
