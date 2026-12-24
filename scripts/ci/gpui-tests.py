@@ -135,8 +135,8 @@ WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ENGINE_PROBES = "ardia-engine/integration/macos::"
 MACOS_ENGINE_PROBE_WEIGHTS = (
-    ("macos::kept_panels::", 1300),
-    ("macos::pip_auto_reopen::", 900),
+    ("macos::kept_panels::", 1400),
+    ("macos::pip_auto_reopen::", 600),
     ("macos::pip_document_window::", 500),
 )
 MACOS_ISOLATED_TESTS = (
@@ -151,7 +151,7 @@ MACOS_ISOLATED_TESTS = (
     "gpui_macos/gpui_macos/window::layout_writes::",
 )
 MACOS_APPLE_SINGLETON_WEIGHTS = {
-    "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome": 1400,
+    "metal_renderer::tests::a_hidden_window_keeps_exactly_its_current_chrome": 1000,
 }
 LIBTEST_CHUNK_TESTS = 4
 LIBTEST_MACOS_CHUNK_TESTS = 24
@@ -192,30 +192,37 @@ WINDOWS_SINGLETON_WEIGHTS = {
 }
 LIBTEST_SINGLETON_WEIGHTS = (
     ("stateright_adapters::model::pinned_peers", 2000),
-    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 1550),
     (CONTROL_WRITE_ORDERINGS, 1420),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1410),
     ("race_lab::cold_init::class3_sync_cold_init", 1320),
-    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 1150),
-    ("tests::top_apps_boundary::a_row_swept_across_balanced_", 1050),
+    ("tests::a11y_coverage::old_labels_in_onboarding_checkboxes", 1280),
     ("tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms", 1000),
-    ("tests::top_apps_boundary::a_row_swept_across_", 1000),
     ("store::writer_tests::stateright_store::stateright_store", 960),
     ("tests::peek_glass::command_t_on_a_new_tab_page_", 930),
+    ("tests::viewless_page_focus_walk::a_page_switched_to_gets_the_keyboard_once_nothing_covers_it", 910),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_keys_in_the_sidebar", 880),
     ("groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks", 870),
+    ("tests::top_apps_boundary::a_row_swept_across_balanced_", 860),
+    ("tests::keyboard_owner::no_three_moves_of_the_keyboard_leave_ardia_waiting_for_a_key_the_page_hears", 800),
+    ("tests::top_apps_boundary::a_row_swept_across_", 730),
     ("tests::peek_glass::chip_glass_and_its_shadow_cut_out_", 680),
     ("tests::ntp_placement::command_t_in_minimalism_after_an_engine_backed_new_tab_", 650),
+    ("tests::command_bar_soak::new_tab_opens_the_bar_after_every_three_things_that_can_happen", 630),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_top_strip", 630),
     ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 600),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_settles_from_below", 580),
     ("tests::top_apps_scale::top_apps_keep_their_columns_on_1x_and_3x_displays", 540),
+    ("tests::a11y_coverage::old_labels_in_onboarding_choices", 530),
     ("gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation", 520),
     ("adopt::tests::backup_manifest_scan_and_partial_limits_are_enforced", 500),
     ("store::a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost", 500),
+    ("tests::a11y_coverage::old_labels_in_live_folders", 490),
     ("tests::peek_glass::pinned_tiles_on_the_hover_sidebar_", 480),
     ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_", 480),
     ("tests::top_app_popout::background_tile_in_top_strip", 460),
     ("tests::top_apps_scale::top_apps_keep_their_columns_at_every_fractional_scale", 450),
     ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_reveal_in_the_sidebar", 440),
+    ("tests::command_bar_soak::new_tab_still_opens_the_bar_after_hours_of_use", 430),
     ("tests::profile_swipe_backdrop::raster_top_strip_light_colour", 410),
     ("stateright_sync", 410),
     ("tests::peek_split_find::peek_commands_close_promote_zoom_mute_and_find_", 410),
@@ -474,20 +481,54 @@ LEGACY_ARTIFACT = re.compile(
 TEST_TARGETS = ("test-lib-", "test-bin-", "test-integration-test-")
 
 
+def default_features_enabled(metadata):
+    features = metadata.get("features") or {}
+    if "default" not in features:
+        return set()
+    enabled = {"default"}
+    pending = list(features["default"])
+    while pending:
+        name = pending.pop()
+        if name in enabled:
+            continue
+        enabled.add(name)
+        pending.extend(features.get(name, ()))
+    return enabled
+
+
 def workspace_executable_targets():
     declared = {}
     for package, metadata in workspace_packages().items():
+        defaults = default_features_enabled(metadata)
         stems = set()
         for target in metadata["targets"]:
             name = target["name"]
             if "test" in target["kind"]:
                 stems.add("test-integration-test-" + name)
             elif "bin" in target["kind"]:
-                stems.update(("bin-" + name, "test-bin-" + name))
-            else:
+                required = target.get("required-features") or ()
+                if set(required).issubset(defaults):
+                    stems.add("bin-" + name)
+                    if target.get("test") is not False:
+                        stems.add("test-bin-" + name)
+            elif target.get("test") is not False:
                 stems.add("test-lib-" + name)
         declared[package] = stems
     return declared
+
+
+def gated_workspace_bins(declared):
+    if not declared:
+        return set()
+    live_bins = {stem[4:] for stems in declared.values() for stem in stems if stem.startswith("bin-")}
+    gated = set()
+    for package, metadata in workspace_packages().items():
+        if package not in declared:
+            continue
+        for target in metadata["targets"]:
+            if "bin" in target["kind"] and target["name"] not in live_bins:
+                gated.add(target["name"])
+    return gated
 
 
 def cargo_units(directory, active, *, test_cache=False):
@@ -576,7 +617,76 @@ def hashed_cargo_output(unit, name, suffix):
     return folder / f"{name.replace('-', '_')}-{digest}{suffix}"
 
 
+def cargo_dep_info_paths(path, package_root, target_root_dir):
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 10:
+        return None
+    version = int.from_bytes(data[0:4], "little")
+    if version != 1 or data[4] != 0xFF or data[5] != 1:
+        return None
+    count = int.from_bytes(data[6:10], "little")
+    offset = 10
+    paths = []
+    for _ in range(count):
+        if offset + 5 > len(data):
+            return None
+        kind = data[offset]
+        length = int.from_bytes(data[offset + 1:offset + 5], "little")
+        offset += 5
+        if offset + length + 1 > len(data):
+            return None
+        try:
+            text = data[offset:offset + length].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        offset += length
+        checksum = data[offset]
+        offset += 1
+        if checksum != 0:
+            return None
+        if kind == 0:
+            if package_root is None:
+                continue
+            paths.append(package_root / text)
+        elif kind == 1:
+            paths.append(target_root_dir / text)
+        elif kind == 2:
+            paths.append(Path(text))
+        else:
+            return None
+    return paths
+
+
+def unit_compiled_inputs_stale(unit, key, package_roots, cutoff_ns):
+    directory, package, target, _, _ = key
+    folder = unit if unit.parent.name == ".fingerprint" else unit / "fingerprint"
+    dep_info = folder / f"dep-{target}"
+    stamp = folder / "invoked.timestamp"
+    if not (dep_info.is_file() and stamp.is_file()):
+        return False
+    try:
+        threshold = max(cutoff_ns, stamp.stat().st_mtime_ns)
+    except OSError:
+        return False
+    paths = cargo_dep_info_paths(dep_info, package_roots.get(package), directory.parent)
+    if not paths:
+        return False
+    for path in paths:
+        if not path.is_symlink():
+            try:
+                if path.stat().st_mtime_ns > threshold:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def outdated_test_binaries(units, providers, current, active, declared):
+    if not declared:
+        return
     linked = {}
     for unit in current:
         (_, package, target, _, _), fingerprint, _ = units[unit]
@@ -585,6 +695,7 @@ def outdated_test_binaries(units, providers, current, active, declared):
             if library in active and library.is_file():
                 linked[fingerprint] = library.stat().st_mtime_ns
     referenced = {dep for _, _, deps in units.values() for dep in deps}
+    candidates = []
     for unit, (key, fingerprint, dependencies) in units.items():
         _, package, target, _, _ = key
         if unit in current or fingerprint in referenced or package not in declared or not target.startswith(TEST_TARGETS):
@@ -592,9 +703,40 @@ def outdated_test_binaries(units, providers, current, active, declared):
         name = next(target[len(prefix):] for prefix in TEST_TARGETS if target.startswith(prefix))
         binary = hashed_cargo_output(unit, name, ".exe" if sys.platform == "win32" else "")
         if binary.is_file() and not binary.is_symlink():
-            modified = binary.stat().st_mtime_ns
-            if any(linked.get(dep, 0) > modified for dep in dependencies):
-                yield unit
+            candidates.append((unit, key, dependencies, binary.stat().st_mtime_ns))
+    if not candidates:
+        return
+    package_roots = None
+    stale_dep_cache = {}
+
+    def dep_unit_stale(dep_unit, cutoff_ns):
+        cached = stale_dep_cache.get((dep_unit, cutoff_ns))
+        if cached is not None:
+            return cached
+        dep_key = units[dep_unit][0]
+        if dep_key[1] not in declared:
+            stale_dep_cache[(dep_unit, cutoff_ns)] = False
+            return False
+        nonlocal package_roots
+        if package_roots is None:
+            package_roots = {
+                pkg: Path(meta["manifest_path"]).parent for pkg, meta in workspace_packages().items()
+            }
+        result = unit_compiled_inputs_stale(dep_unit, dep_key, package_roots, cutoff_ns)
+        stale_dep_cache[(dep_unit, cutoff_ns)] = result
+        return result
+
+    for unit, key, dependencies, modified in candidates:
+        transitive = cargo_dependency_closure(units, providers, [unit]) - {unit}
+        if any(linked.get(dep, 0) > modified for dep in dependencies) or any(
+            linked.get(units[dep_unit][1], 0) > modified for dep_unit in transitive
+        ):
+            yield unit
+            continue
+        if dep_unit_stale(unit, modified) or any(
+            dep_unit not in current and dep_unit_stale(dep_unit, modified) for dep_unit in transitive
+        ):
+            yield unit
 
 
 def propagate_stale_dependencies(units, providers, current, reasons, variants):
@@ -620,8 +762,9 @@ def propagate_stale_dependencies(units, providers, current, reasons, variants):
                 pending.append(unit)
 
 
-def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, complete_graph=False, test_cache=False):
-    declared = workspace_executable_targets() if test_cache else {}
+def stale_cargo_units(directories, active, focused_packages=(), *, cutoff=None, complete_graph=False, test_cache=False, declared=None):
+    if declared is None:
+        declared = workspace_executable_targets() if test_cache else {}
     units = {}
     variants = {}
     current = set()
@@ -676,9 +819,11 @@ def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cuto
         return
     debug = target_root() / "debug"
     try:
+        target_dirs = directories or [debug]
+        declared = workspace_executable_targets() if test_cache else {}
         stale = stale_cargo_units(
-            directories or [debug], active, focused_packages, cutoff=cutoff, complete_graph=complete_graph,
-            test_cache=test_cache,
+            target_dirs, active, focused_packages, cutoff=cutoff, complete_graph=complete_graph,
+            test_cache=test_cache, declared=declared,
         )
         removed = Counter()
 
@@ -691,14 +836,33 @@ def prune_stale_artifacts(active, directories=None, *, focused_packages=(), cuto
             shutil.rmtree(path)
 
         legacy = {}
+        deleted_bins = set()
         for unit, reason in stale.items():
             if unit.parent.name == ".fingerprint":
                 directory = unit.parent.parent
+                if reason == "deleted targets":
+                    for marker in unit.glob("bin-*.json"):
+                        deleted_bins.add((directory, marker.stem[4:]))
                 legacy.setdefault(directory / "deps", {})[unit.name.rsplit("-", 1)[1]] = reason
                 build = directory / "build" / unit.name
                 if build.is_dir() and build.resolve() == build:
                     remove_tree(build, reason)
+            else:
+                if reason == "deleted targets" and unit.parent.parent.name == "build":
+                    directory = unit.parent.parent.parent
+                    for marker in (unit / "fingerprint").glob("bin-*.json"):
+                        deleted_bins.add((directory, marker.stem[4:]))
             remove_tree(unit, reason)
+        if test_cache and not complete_graph and cutoff is None:
+            for name in gated_workspace_bins(declared):
+                for directory in target_dirs:
+                    deleted_bins.add((directory, name))
+        for directory, name in deleted_bins:
+            for candidate in (directory / name, directory / f"{name}.exe"):
+                if candidate not in active and candidate.is_file() and not candidate.is_symlink():
+                    if test_cache:
+                        removed["deleted targets"] += candidate.stat().st_size
+                    candidate.unlink()
         for deps, hashes in legacy.items():
             if not deps.is_dir() or deps.resolve() != deps:
                 continue
