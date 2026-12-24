@@ -2,14 +2,14 @@ use ardia_engine::EngineError;
 use ardia_state::TabId;
 use ardia_state::pin_share::live_page_of;
 
-use super::engine_codes::{may_hold_unsaved_work, page_went_unchecked};
+use super::engine_codes::{may_hold_typed_text, page_went_unchecked};
 use super::is_awake_engine_tab;
 use crate::coordinator::AppCoordinator;
 
-const LONGEST_HIDDEN_SECONDS: f64 = 7.0 * 24.0 * 60.0 * 60.0;
+const LONGER_THAN_ANY_TAB_IS_HIDDEN_SECONDS: f64 = 10.0 * 365.0 * 24.0 * 60.0 * 60.0;
 
 impl AppCoordinator {
-    pub(crate) fn without_unsaved_work(&self, mut tabs: Vec<TabId>) -> Vec<TabId> {
+    pub(crate) fn without_typed_text(&self, mut tabs: Vec<TabId>) -> Vec<TabId> {
         let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
             return tabs;
         };
@@ -26,8 +26,9 @@ impl AppCoordinator {
                 }
                 *id
             };
-            let safe = match engine.sleep_if_hidden(engine_tab, LONGEST_HIDDEN_SECONDS) {
-                Ok(kept_by) if may_hold_unsaved_work(&kept_by) => Ok(false),
+            let answer = engine.sleep_if_hidden(engine_tab, LONGER_THAN_ANY_TAB_IS_HIDDEN_SECONDS);
+            let safe = match answer {
+                Ok(kept_by) if may_hold_typed_text(&kept_by) => Ok(false),
                 Ok(kept_by) if page_went_unchecked(&kept_by) => {
                     engine.tab_info(engine_tab).map(|info| info.discarded)
                 }

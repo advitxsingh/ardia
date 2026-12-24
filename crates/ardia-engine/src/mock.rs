@@ -153,6 +153,7 @@ struct MockState {
     icon_fetches: Vec<(EngineProfileId, String)>,
     cli_holds: Vec<CliHold>,
     soft_keeps: BTreeMap<EngineTabId, Vec<i32>>,
+    hidden_seconds: BTreeMap<EngineTabId, f64>,
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
@@ -549,6 +550,10 @@ impl MockBrowserEngine {
 
     pub fn set_soft_keeps(&self, tab: EngineTabId, codes: Vec<i32>) {
         self.state.lock().soft_keeps.insert(tab, codes);
+    }
+
+    pub fn set_hidden_seconds(&self, tab: EngineTabId, seconds: f64) {
+        self.state.lock().hidden_seconds.insert(tab, seconds);
     }
 
     pub fn set_sleeps_unused_natively(&self, natively: bool) {
@@ -2301,7 +2306,11 @@ impl BrowserEngine for MockBrowserEngine {
         let shown = entry.shown;
         let capture = entry.capture;
         let discarded = entry.info.discarded;
-        let soft = state.soft_keeps.get(&tab).cloned().unwrap_or_default();
+        let mut soft = state.soft_keeps.get(&tab).cloned().unwrap_or_default();
+        let hidden = state.hidden_seconds.get(&tab);
+        if hidden.is_some_and(|hidden| *hidden >= seconds) {
+            soft.retain(|code| *code != 7);
+        }
         Ok(if discarded {
             Vec::new()
         } else if shown {

@@ -183,7 +183,7 @@ pub(crate) fn start_on(
     let weak = app.weak();
     start_timer(app.store(), clock, move |shared| {
         if let Some(coordinator) = weak.upgrade() {
-            coordinator.post(move |app| shared.sweep(&|tabs| app.without_unsaved_work(tabs)));
+            coordinator.post(move |app| shared.sweep(&|tabs| app.without_typed_text(tabs)));
         }
     })
 }
@@ -405,24 +405,32 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_with_typed_text_or_a_leave_warning_outlives_every_clean_up() {
+    fn a_tab_with_typed_text_outlives_every_clean_up() {
         use ardia_ui::sidebar::clean_up_upsell::{UNDO_PREFIX, can_undo, clean_up_now};
 
         let _scope = crate::control_scope::ControlScope::isolated();
-        let world = crate::tab_lifecycle::tests::World::new(6);
+        let world = crate::tab_lifecycle::tests::World::new(10);
         let store = world.app.store();
         let window = store.snapshot().tabs[&world.front].window_id.clone();
-        for (tab, codes) in world.hidden.iter().zip([
-            vec![7, 26],
-            vec![7, 101],
-            vec![104],
-            vec![-1],
-            vec![7, 104],
-            vec![7, 13],
+        for (tab, (codes, hidden_hours)) in world.hidden.iter().zip([
+            (vec![7, 26], 2),
+            (vec![7, 26, 101], 2),
+            (vec![7, 26, 101], 8 * 24),
+            (vec![101], 2),
+            (vec![104], 2),
+            (vec![-1], 2),
+            (vec![7, 101], 2),
+            (vec![7, 101], 8 * 24),
+            (vec![7, 104], 2),
+            (vec![7, 13], 2),
         ]) {
-            world.engine.set_soft_keeps(world.engine_tab(tab), codes);
+            let engine_tab = world.engine_tab(tab);
+            world.engine.set_soft_keeps(engine_tab, codes);
+            world
+                .engine
+                .set_hidden_seconds(engine_tab, f64::from(hidden_hours) * 3600.0);
         }
-        let (kept, old) = world.hidden.split_at(4);
+        let (kept, old) = world.hidden.split_at(6);
         let listed = |tab: &TabId| store.snapshot().tabs.contains_key(tab);
         let clean_up_after = |minutes: f64| {
             store

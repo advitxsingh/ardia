@@ -430,7 +430,7 @@ test("automatic clean-up waits for the coordinator to apply pending engine repor
   const start = block(cleanup, /pub fn start\([^{]+\{([\s\S]*?)\n\}/, "start");
   assert.match(start, /start_on\(app,/);
   const startOn = block(cleanup, /fn start_on\([^{]+\{([\s\S]*?)\n\}/, "start_on");
-  assert.match(startOn, /coordinator\.post\(move \|app\| shared\.sweep\(&\|tabs\| app\.without_unsaved_work\(tabs\)\)\)/);
+  assert.match(startOn, /coordinator\.post\(move \|app\| shared\.sweep\(&\|tabs\| app\.without_typed_text\(tabs\)\)\)/);
   const run = block(cleanup, /fn run\([^{]+\{([\s\S]*?)\n    \}/, "timer loop");
   assert.doesNotMatch(run, /\.sweep\(/, "the timer thread only dispatches the sweep");
   const pump = block(production(read(`${app}/coordinator/pump.rs`)), /pub fn pump\(&self\) -> PumpReport \{([\s\S]*?)\n    \}/, "pump");
@@ -483,17 +483,17 @@ test("every close Ardia dispatches says who picked the tab, and an automatic one
     "a close nobody picked goes through BrowserStore::close_unless_in_use or close_group_unless_in_use; add a site here only when a person, page, extension or other device asked for that tab to close");
 });
 
-test("every clean-up asks the engine which pages hold unsaved work before it closes a tab (#15863)", () => {
+test("every clean-up asks the engine which pages hold typed text before it closes a tab (#15863)", () => {
   const cleanUps = {};
   for (const path of [...rust(app), ...rust(ui), ...rust(sync)]) {
     const built = production(read(path)).match(/\bAction::CleanUpTabs\s*\{(?!\s*\.\.)/g);
     if (built) cleanUps[path] = built.length;
   }
   assert.deepEqual(cleanUps, { [`${app}/auto_clean_up.rs`]: 1, [`${ui}/sidebar/clean_up_upsell.rs`]: 1 },
-    "clean up through clean_up_upsell::clean_up_now, which leaves tabs with typed text or a leave warning open");
+    "clean up through clean_up_upsell::clean_up_now, which leaves Chromium tabs with typed text open, and on Windows pages the engine can't answer for; leave warnings are #16032 and WebKit tabs #15957");
   const body = (path, name) => rustFns(production(read(path))).find((fn) => fn.name === name)?.body ?? "";
   assert.match(body(`${ui}/sidebar/clean_up_upsell.rs`, "clean_up_now"), /host\.tabs_safe_to_clean_up\([\s\S]*Action::CleanUpTabs/);
-  assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_unsaved_work\(tabs\)/);
+  assert.match(body(`${app}/coordinator/ui_host.rs`, "tabs_safe_to_clean_up"), /self\.without_typed_text\(tabs\)/);
   assert.match(body(`${app}/auto_clean_up.rs`, "sweep"), /safe_to_close\([\s\S]*self\.clean_up_window\(/);
 });
 
