@@ -1557,10 +1557,14 @@ fn an_unreadable_firefox_session_store_fails_tabs_instead_of_skipping_them() {
     }
     let has = crate::import::firefox_has(profile.path(), "tabs");
     let loaded = crate::import_readers::firefox::load_session(profile.path());
+    let zen = crate::import_readers::zen::load(profile.path(), "zen")
+        .err()
+        .and_then(|problem| zen_session_failure(profile.path(), problem));
     unlock(&backups);
     assert!(has);
     let problem = loaded.err().unwrap();
     assert!(problem.contains("sessionstore-backups"), "{problem}");
+    assert_eq!(zen, Some(Err(problem)));
 }
 
 #[test]
@@ -1590,23 +1594,26 @@ fn a_zen_session_replaced_mid_read_is_no_session_but_a_corrupt_one_fails() {
     );
     let gone = profile.path().join("gone");
     assert_eq!(zen_session_failure(&gone, problem()), Some(Err(problem())));
+    let no_session = || crate::import_readers::zen::NO_SESSION.to_owned();
     assert_eq!(
-        zen_session_failure(
-            profile.path(),
-            crate::import_readers::zen::NO_SESSION.to_owned()
-        ),
-        None
+        zen_session_failure(&gone, no_session()),
+        Some(Err(no_session()))
     );
+    assert_eq!(zen_session_failure(profile.path(), no_session()), None);
 }
 
-#[test]
-fn a_corrupt_zen_session_fails_tabs_when_firefox_has_none() {
+fn zen_stages(
+    zen_session: Option<&[u8]>,
+    firefox_session: Option<&[u8]>,
+    kinds: &[&str],
+) -> Vec<ardia_ui::host_data::ImportStage> {
     let profile = tempfile::tempdir().unwrap();
-    std::fs::write(
-        profile.path().join("zen-sessions.jsonlz4"),
-        b"not a session",
-    )
-    .unwrap();
+    if let Some(session) = zen_session {
+        std::fs::write(profile.path().join("zen-sessions.jsonlz4"), session).unwrap();
+    }
+    if let Some(session) = firefox_session {
+        std::fs::write(profile.path().join("sessionstore.jsonlz4"), session).unwrap();
+    }
     let plan = ImportPlan {
         source_id: "zen".into(),
         source_name: "Zen".into(),
@@ -1616,14 +1623,74 @@ fn a_corrupt_zen_session_fails_tabs_when_firefox_has_none() {
             path: profile.path().display().to_string(),
             ..ImportBrowserProfile::default()
         }],
-        kinds: vec!["tabs".into(), "spaces".into(), "pinnedTabs".into()],
+        kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
         ..Default::default()
     };
     let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
-    assert!(read[0].tabs.as_ref().is_some_and(Result::is_err));
-    std::fs::remove_file(profile.path().join("zen-sessions.jsonlz4")).unwrap();
-    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
-    assert!(read[0].tabs.is_none());
+    let app = coordinator(|_| {});
+    apply(&app, plan, read);
+    app.import_progress().unwrap().stages
+}
+
+#[test]
+fn an_unreadable_zen_session_fails_its_kinds_while_a_missing_one_has_nothing_to_import() {
+    let profiles = fixture("home/Library/Application Support/zen/Profiles");
+    let saved = profiles.join("zen12345.Default (release)");
+    let recovery = "sessionstore-backups/recovery.jsonlz4";
+    let zen = std::fs::read(saved.join("zen-sessions.jsonlz4")).unwrap();
+    let firefox = std::fs::read(saved.join(recovery)).unwrap();
+    let no_essentials = std::fs::read(profiles.join("old00000.Legacy").join(recovery)).unwrap();
+    let corrupt = b"not a session".as_slice();
+    let unreadable = StageState::Failed("Not a mozlz4 file".to_owned());
+    for kinds in [
+        ["favorites"].as_slice(),
+        &["spaces", "pinnedTabs"],
+        &["favorites", "tabs", "spaces", "pinnedTabs"],
+    ] {
+        let from_firefox = |stage: &ardia_ui::host_data::ImportStage| {
+            usize::from(kinds.contains(&"tabs") && stage.key != "favorites")
+        };
+        for stage in zen_stages(None, None, kinds) {
+            assert_eq!((&stage.state, stage.done), (&StageState::Done, 0));
+        }
+        for stage in zen_stages(None, Some(&firefox), kinds) {
+            let expected = (&StageState::Done, from_firefox(&stage));
+            assert_eq!((&stage.state, stage.done), expected, "{}", stage.key);
+        }
+        for firefox_session in [None, Some(corrupt)] {
+            for stage in zen_stages(Some(corrupt), firefox_session, kinds) {
+                let found = (&stage.state, stage.done);
+                assert_eq!(found, (&unreadable, 0), "{}", stage.key);
+            }
+        }
+        for stage in zen_stages(Some(corrupt), Some(&firefox), kinds) {
+            let expected = (&unreadable, from_firefox(&stage));
+            assert_eq!((&stage.state, stage.done), expected, "{}", stage.key);
+        }
+        for (zen_session, firefox_session) in [
+            (zen.as_slice(), None),
+            (zen.as_slice(), Some(firefox.as_slice())),
+            (corrupt, Some(zen.as_slice())),
+        ] {
+            for stage in zen_stages(Some(zen_session), firefox_session, kinds) {
+                assert_eq!(stage.state, StageState::Done, "{}", stage.key);
+                assert!(stage.done > 0, "{} came over", stage.key);
+            }
+        }
+        for (zen_session, firefox_session, favorites) in [
+            (corrupt, no_essentials.as_slice(), &unreadable),
+            (no_essentials.as_slice(), corrupt, &StageState::Done),
+        ] {
+            for stage in zen_stages(Some(zen_session), Some(firefox_session), kinds) {
+                if stage.key == "favorites" {
+                    assert_eq!((&stage.state, stage.done), (favorites, 0));
+                } else {
+                    assert_eq!(stage.state, StageState::Done, "{}", stage.key);
+                    assert!(stage.done > 0, "{} came over", stage.key);
+                }
+            }
+        }
+    }
 }
 
 #[test]

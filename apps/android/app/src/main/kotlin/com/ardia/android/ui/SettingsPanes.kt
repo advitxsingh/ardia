@@ -80,15 +80,11 @@ private val skipChoices = listOf("10", "15", "30").map { it to "$it seconds" }
 
 private object PictureInPictureWords {
     const val keepsPlaying = "Keep playing in the background"
-    const val keepsPlayingFooter = "Videos and music keep playing when you switch tabs or leave Ardia."
     const val miniPlayer = "Mini player"
-    const val miniPlayerFooter = "Shows what’s playing on other tabs. Tap it to go back."
     const val everySpace = "Show in every space"
-    const val everySpaceFooter = "Not only in the space that’s playing."
     const val automatic = "Automatic Picture in Picture"
-    const val automaticFooter = "A video playing full screen floats when you leave Ardia."
+    const val automaticDetail = "Full-screen videos float when you leave Ardia"
     const val skipLength = "Skip length"
-    const val skipLengthFooter = "How far the skip buttons move."
 }
 
 private object PinchWords {
@@ -202,11 +198,11 @@ internal fun TabsPane(browser: Browser) {
             if (next) NativeTelemetry.countPublic(Counted.DeckGridShown, browser.incognito.value)
         }
     }
-    SettingsGroup(header = "Tab view", footer = "How your open tabs are laid out. Swipe up on the bottom bar to see them.") {
+    SettingsGroup(header = "Tab view") {
         item { SettingsCheckRow("Stack", !grid) { showGrid(false) } }
         item { SettingsCheckRow("Grid", grid) { showGrid(true) } }
     }
-    SettingsGroup(header = "Clean up", footer = "Moves tabs you haven't used in this long to the Archive.") {
+    SettingsGroup(header = "Clean up") {
         item {
             SettingsPickerRow(
                 "Archive inactive tabs",
@@ -229,6 +225,8 @@ internal fun TabsPane(browser: Browser) {
     }
 }
 
+internal fun exportedTabs(urls: List<String>): String = urls.joinToString("\n") { cleanLink(it) }
+
 private fun exportOpenTabs(context: Context, browser: Browser) {
     val urls = browser.visibleTabs(privately = false).sortedBy { it.position }.map { it.url }.filter { it.startsWith("https://") || it.startsWith("http://") }
     if (urls.isEmpty()) {
@@ -238,7 +236,7 @@ private fun exportOpenTabs(context: Context, browser: Browser) {
     val send = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(Intent.EXTRA_SUBJECT, "Open Tabs from Ardia")
-        .putExtra(Intent.EXTRA_TEXT, urls.joinToString("\n"))
+        .putExtra(Intent.EXTRA_TEXT, exportedTabs(urls))
     runCatching { context.startActivity(Intent.createChooser(send, "Open Tabs from Ardia")) }
 }
 
@@ -250,7 +248,7 @@ internal fun PictureInPicturePane(browser: Browser) {
     val automatic = settingFlag(browser, SettingKey.AUTO_PICTURE_IN_PICTURE, true)
     val skip = settingText(browser, SettingKey.MEDIA_SKIP_SECONDS, "15")
     val split = browser.snapshot.collectAsState().value.spaces.isSplit()
-    SettingsGroup(footer = PictureInPictureWords.keepsPlayingFooter) {
+    SettingsGroup {
         item {
             SettingsToggleRow(
                 PictureInPictureWords.keepsPlaying,
@@ -258,8 +256,6 @@ internal fun PictureInPicturePane(browser: Browser) {
                 leading = { SettingsIconBadge(ArdiaSymbols.speakerWave2Fill, SettingsBadgeTints.pink) },
             ) { browser.store.setFlag(SettingKey.KEEPS_PLAYING, it) }
         }
-    }
-    SettingsGroup(footer = PictureInPictureWords.miniPlayerFooter) {
         item {
             SettingsToggleRow(
                 PictureInPictureWords.miniPlayer,
@@ -267,9 +263,7 @@ internal fun PictureInPicturePane(browser: Browser) {
                 leading = { SettingsIconBadge(ArdiaSymbols.playFill, SettingsBadgeTints.pink) },
             ) { browser.store.setFlag(SettingKey.MINI_PLAYER, it) }
         }
-    }
-    if (split && miniPlayer) {
-        SettingsGroup(footer = PictureInPictureWords.everySpaceFooter) {
+        if (split && miniPlayer) {
             item {
                 SettingsToggleRow(
                     PictureInPictureWords.everySpace,
@@ -278,17 +272,14 @@ internal fun PictureInPicturePane(browser: Browser) {
                 ) { browser.store.setFlag(SettingKey.MINI_PLAYER_EVERY_SPACE, it) }
             }
         }
-    }
-    SettingsGroup(footer = PictureInPictureWords.automaticFooter) {
         item {
             SettingsToggleRow(
                 PictureInPictureWords.automatic,
                 automatic,
+                detail = PictureInPictureWords.automaticDetail,
                 leading = { SettingsIconBadge(ArdiaSymbols.pipEnter, SettingsBadgeTints.pink) },
             ) { browser.store.setFlag(SettingKey.AUTO_PICTURE_IN_PICTURE, it) }
         }
-    }
-    SettingsGroup(footer = PictureInPictureWords.skipLengthFooter) {
         item {
             SettingsPickerRow(
                 PictureInPictureWords.skipLength,
@@ -304,6 +295,7 @@ internal fun PictureInPicturePane(browser: Browser) {
 internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
     val engineId = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
     val suggestions = settingFlag(browser, SettingKey.SEARCH_SUGGESTIONS, true)
+    val opensOnLaunch = settingFlag(browser, SettingKey.AUTO_OPEN_KEYBOARD, false)
     val engineName = remember(engineId) { browser.store.omnibox.currentEngine().name }
     val siteCount = remember { runCatching { browser.store.omnibox.siteSearches().size }.getOrDefault(0) }
     SettingsGroup(header = "Search engine") {
@@ -328,6 +320,16 @@ internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
                 leading = { SettingsIconBadge(ArdiaSymbols.sparkles, SettingsBadgeTints.sky) },
             ) {
                 browser.store.setFlag(SettingKey.SEARCH_SUGGESTIONS, it)
+            }
+        }
+        item {
+            SettingsToggleRow(
+                "Auto Open Search",
+                opensOnLaunch,
+                detail = "Start typing in a new tab as soon as Ardia opens",
+                leading = { SettingsIconBadge(ArdiaSymbols.keyboardFill, SettingsBadgeTints.sky) },
+            ) {
+                browser.store.setFlag(SettingKey.AUTO_OPEN_KEYBOARD, it)
             }
         }
     }
@@ -532,7 +534,7 @@ internal fun AppearancePane(browser: Browser, sync: AndroidSync?, open: (Setting
     val clarity = (values[SettingKey.GLASS_CLARITY] as? SettingValue.Number)?.v1 ?: 0.5
     val glass = glassClarityOffer(choice.material, interfaceStyle, reduceTransparency = false)
     val syncEnabled = syncStateOf(sync)?.isEnabled == true
-    AppearancePreviewCard(choice, interfaceStyle, clarity)
+    AppearancePreviewCard(choice)
     ColorGroup(browser, choice, syncEnabled, open)
     SchemeGroup(browser, choice, offersSync = syncEnabled)
     InterfaceStyleGroup(browser, choice, interfaceStyle)

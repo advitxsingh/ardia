@@ -22,6 +22,7 @@ use std::{
 
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) unconfirmed_bounds: Option<WindowBounds>,
     pub(crate) deep_color: bool,
     pub(crate) kind: crate::WindowKind,
     pub(crate) handle: AnyWindowHandle,
@@ -41,6 +42,7 @@ pub(crate) struct TestWindowState {
     attached_native_views: Rc<Cell<usize>>,
     focused_native_view: Option<NativeViewId>,
     leaves_keys_to_pointer: bool,
+    keys_elsewhere: bool,
     revealed_native_views: Vec<NativeViewId>,
     reveals_native_views: bool,
     woken_native_views: Vec<(NativeViewId, NativeViewId)>,
@@ -148,6 +150,7 @@ impl TestWindow {
         let deep_color = false;
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
+            unconfirmed_bounds: None,
             deep_color,
             kind: params.kind.clone(),
             display,
@@ -188,6 +191,7 @@ impl TestWindow {
             attached_native_views: Rc::new(Cell::new(0)),
             focused_native_view: None,
             leaves_keys_to_pointer: false,
+            keys_elsewhere: false,
             revealed_native_views: Vec::new(),
             reveals_native_views: false,
             woken_native_views: Vec::new(),
@@ -450,6 +454,10 @@ impl TestWindow {
         self.0.lock().attached_native_views.get()
     }
 
+    pub(crate) fn set_keys_elsewhere(&self, elsewhere: bool) {
+        self.0.lock().keys_elsewhere = elsewhere;
+    }
+
     #[allow(missing_docs)]
     pub fn leaves_keys_to_pointer(&self) -> bool {
         self.0.lock().leaves_keys_to_pointer
@@ -690,7 +698,14 @@ impl PlatformWindow for TestWindow {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        WindowBounds::Windowed(self.bounds())
+        let state = self.0.lock();
+        state
+            .unconfirmed_bounds
+            .unwrap_or(WindowBounds::Windowed(state.bounds))
+    }
+
+    fn confirm_window_bounds(&self) {
+        self.0.lock().unconfirmed_bounds = None;
     }
 
     fn is_maximized(&self) -> bool {
@@ -1019,6 +1034,10 @@ impl PlatformWindow for TestWindow {
 
     fn leave_keys_to_pointer(&self, leaves: bool) {
         self.0.lock().leaves_keys_to_pointer = leaves;
+    }
+
+    fn keys_are_elsewhere(&self) -> bool {
+        self.0.lock().keys_elsewhere
     }
 
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {

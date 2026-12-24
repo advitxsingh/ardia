@@ -111,6 +111,12 @@ class Browser(
     private val peekState = MutableStateFlow<Peek?>(null)
     val peek: StateFlow<Peek?> = peekState.asStateFlow()
 
+    internal var startShowsOwnScreen = false
+
+    val hasSomethingOpen: Boolean
+        get() = searchState.value != null || settingsState.value || libraryState.value != null || archiveState.value ||
+            pageMenuState.value || linkMenuState.value != null || findState.value || peekState.value != null || startShowsOwnScreen
+
     private val noticeFlow = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val notices = noticeFlow.asSharedFlow()
 
@@ -408,6 +414,8 @@ class Browser(
         openSearch(origin)
     }
 
+    fun newTabLike(tab: Tab) = if (tab.isPrivate) newIncognitoTab() else newRegularTab()
+
     fun newIncognitoTab() {
         if (setIncognito(true)) newTab()
     }
@@ -574,9 +582,7 @@ class Browser(
     }
 
     fun restoreArchived(id: String) {
-        store.apply(TabAction.RestoreArchived(id))
-        showTab(id)
-        archiveState.value = false
+        scope.launch { ArchiveRestore(store, archiveState, ::showTab).restore(id) }
     }
 
     fun deleteArchived(ids: List<String>) {

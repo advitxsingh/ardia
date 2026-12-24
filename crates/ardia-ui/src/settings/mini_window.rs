@@ -1,8 +1,8 @@
 mod new_tab_command_bar;
 pub use new_tab_command_bar::new_tab_command_bar;
 
-use crate::primitives::theme_bridge::hsla;
-use crate::primitives::tokens::radius;
+use crate::primitives::theme_bridge::{hsla, neutral_ink};
+use crate::primitives::tokens::{opacity, radius};
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, relative};
 
 use crate::look::Palette;
@@ -104,8 +104,9 @@ const LINE: f32 = 4.;
 const LIT_BORDER: f32 = 1.5;
 const LIT_ALPHA: f32 = 0x33 as f32 / 255.;
 const FAINT_ALPHA: f32 = 0x59 as f32 / 255.;
+const MIN_BAR_CONTRAST: f32 = 1.15;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     pub window: Hsla,
     pub bar: Hsla,
@@ -119,13 +120,13 @@ pub struct Look {
 impl Look {
     pub fn settings(p: &Palette) -> Look {
         Look {
-            window: p.canvas().blend(p.control),
-            bar: p.row_selected,
-            page: p.control,
+            window: super::theme_section::preview_window_fill(p.dark),
+            bar: hsla(ardia_theme::tokens::roles(p.dark).row_selected),
+            page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
-            closed: Some(p.icon_disabled),
+            closed: Some(hsla(ardia_theme::tokens::roles(p.dark).icon_disabled)),
         }
     }
 
@@ -565,25 +566,23 @@ pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
     .render()
 }
 
+pub fn mode_look(theme: &ardia_theme::Theme) -> Look {
+    let window = theme.window_tint[0].opaque();
+    let selected = theme.sidebar_ink().roles.row_selected;
+    let visible = selected.over(window).contrast_ratio(window) >= MIN_BAR_CONTRAST;
+    let marker = neutral_ink(!window.is_light()).opacity(opacity::MARKER);
+    Look {
+        window: hsla(window),
+        bar: if visible { hsla(selected) } else { marker },
+        page: super::theme_section::preview_page_fill(theme.dark()),
+        ..Default::default()
+    }
+}
+
 pub fn mode(theme: &ardia_theme::Theme, corners: (f32, f32)) -> AnyElement {
-    let page = super::theme_section::preview_page_fill(theme.dark());
-    let window = hsla(theme.window_tint[0]);
-    let line = hsla(theme.sidebar_ink().roles.row_selected);
-    MiniWindow::new(
-        Layout::Side,
-        Look {
-            window,
-            bar: line,
-            page,
-            field: None,
-            accent: None,
-            edge: None,
-            closed: None,
-        },
-        MEDIUM,
-    )
-    .corners(corners.0, corners.1)
-    .render()
+    MiniWindow::new(Layout::Side, mode_look(theme), MEDIUM)
+        .corners(corners.0, corners.1)
+        .render()
 }
 
 pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
@@ -624,7 +623,7 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
                 } else {
                     crate::primitives::glass::GlassState::Rest
                 };
-                tile_div.child(crate::primitives::glass::control_glass_on_surface(
+                tile_div.child(crate::primitives::glass::visible_control_glass_on_surface(
                     look,
                     TILE_RADIUS,
                     state,
