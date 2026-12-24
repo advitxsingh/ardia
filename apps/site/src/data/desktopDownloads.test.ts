@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { builds, desktopSelection, selectedBuild } from "./desktopDownloads.ts";
-import { DMG, INTEL_DMG, LINUX_TARBALL, NIGHTLY, NIGHTLY_INTEL, WINDOWS_SETUP } from "./release.ts";
+import { DMG, INTEL_DMG, LINUX_ARM_TARBALL, LINUX_TARBALL, NIGHTLY, NIGHTLY_INTEL, WINDOWS_SETUP } from "./release.ts";
 
 test("the hero defaults to the visitor's OS and only offers published architectures", () => {
   for (const [os, cpu, file, nightly] of [
@@ -11,6 +11,8 @@ test("the hero defaults to the visitor's OS and only offers published architectu
     ["windows", "x86", WINDOWS_SETUP.x64, undefined],
     ["windows", "arm", WINDOWS_SETUP.arm64, undefined],
     ["linux", undefined, LINUX_TARBALL, undefined],
+    ["linux", "x86", LINUX_TARBALL, undefined],
+    ["linux", "arm", LINUX_ARM_TARBALL, undefined],
     ["other", undefined, DMG, NIGHTLY],
   ] as const) {
     const chosen = selectedBuild(desktopSelection(os, cpu));
@@ -18,7 +20,8 @@ test("the hero defaults to the visitor's OS and only offers published architectu
     assert.equal(chosen.nightly, nightly);
     assert.ok(chosen.href.includes(chosen.version));
   }
-  assert.deepEqual(builds.linux.map(build => build.arch), ["x64"]);
+  assert.deepEqual(builds.linux.map(build => build.arch), ["x64", "arm64"]);
+  assert.equal(desktopSelection("mac", "arm").indices.linux, 0);
   assert.equal(desktopSelection("windows", "x86").indices.mac, 0);
   assert.equal(desktopSelection("mac", "arm").indices.windows, 0);
 });

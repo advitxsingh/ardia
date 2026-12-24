@@ -62,13 +62,14 @@ function newerThan(version, current) {
 function updatePcDownloads(version, assets) {
   const uploaded = (name) => assets.some((asset) => asset.name === name && asset.state === "uploaded");
   if (newerThan(version, release.linux) && uploaded(linuxTarball(version))) release.linux = version;
+  if (newerThan(version, release.linuxArm64) && uploaded(linuxTarball(version, "arm64"))) release.linuxArm64 = version;
   const bothInstallers = ["x64", "arm64"].every((arch) => uploaded(windowsInstaller(version, arch)));
   if (newerThan(version, release.windows) && bothInstallers) release.windows = version;
 }
 
 function saveDownloads() {
   writeFileSync(releasePath, `${JSON.stringify(release)}\n`);
-  console.log(`site: Mac ${release.version}, Linux ${release.linux}, Windows ${release.windows}, Android ${release.android}`);
+  console.log(`site: Mac ${release.version}, Linux ${release.linux} (ARM64 ${release.linuxArm64}), Windows ${release.windows}, Android ${release.android}`);
 }
 
 if (version === "--published") {
@@ -78,7 +79,7 @@ if (version === "--published") {
     .filter(channelOf)
     .sort((a, b) => compareVersions(b, a));
   for (const candidate of candidates) {
-    if (!newerThan(candidate, release.windows) && !newerThan(candidate, release.linux)) break;
+    if (![release.windows, release.linux, release.linuxArm64].some((current) => newerThan(candidate, current))) break;
     updatePcDownloads(candidate, publishedAssets(candidate, true));
   }
   release.android = publishedAndroid();

@@ -1,6 +1,6 @@
 import { pagePath } from "./site.ts";
 import {
-  DMG, INTEL_DMG, INTEL_VERSION, LINUX_TARBALL, LINUX_VERSION, NIGHTLY, NIGHTLY_INTEL,
+  DMG, INTEL_DMG, INTEL_VERSION, LINUX_ARM_TARBALL, LINUX_ARM_VERSION, LINUX_TARBALL, LINUX_VERSION, NIGHTLY, NIGHTLY_INTEL,
   VERSION, WINDOWS_SETUP, WINDOWS_VERSION,
 } from "./release.ts";
 
@@ -24,7 +24,10 @@ export const builds: Record<DesktopOS, Build[]> = {
     { label: "x64", arch: "x64", href: WINDOWS_SETUP.x64, version: WINDOWS_VERSION },
     { label: "Arm64", arch: "arm64", href: WINDOWS_SETUP.arm64, version: WINDOWS_VERSION },
   ],
-  linux: [{ label: "x64", arch: "x64", href: LINUX_TARBALL, version: LINUX_VERSION }],
+  linux: [
+    { label: "x64", arch: "x64", href: LINUX_TARBALL, version: LINUX_VERSION },
+    { label: "Arm64", arch: "arm64", href: LINUX_ARM_TARBALL, version: LINUX_ARM_VERSION },
+  ],
 };
 
 export function desktopSelection(os?: string, arch?: string): { platform: DesktopOS; indices: Record<DesktopOS, number> } {
@@ -32,7 +35,7 @@ export function desktopSelection(os?: string, arch?: string): { platform: Deskto
   const indices = {
     mac: os !== "mac" || arch === "arm" ? 0 : arch === "x86" && builds.mac.length > 1 ? 1 : -1,
     windows: Number(os === "windows" && arch === "arm"),
-    linux: 0,
+    linux: Number(os === "linux" && arch === "arm"),
   };
   return { platform, indices };
 }

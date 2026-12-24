@@ -14,6 +14,9 @@ import {
   DMG_SIZE,
   INTEL_DMG,
   INTEL_VERSION,
+  LINUX_ARM_NIGHTLY,
+  LINUX_ARM_TARBALL,
+  LINUX_ARM_VERSION,
   LINUX_NIGHTLY,
   LINUX_TARBALL,
   LINUX_VERSION,
@@ -34,7 +37,7 @@ import { aboutArdiaPage, breadcrumbs, howToJsonLd } from "../data/jsonLd";
 const home = homeUrl(Astro.site);
 const url = new URL("downloads/", home).href;
 const title = "Download Ardia · Mac, Windows, Linux, iPhone and Android";
-const description = `Download the latest Ardia builds for macOS (${VERSION}), Windows (x64 & Arm64), Linux (${LINUX_VERSION}), iPhone (TestFlight) and Android (${ANDROID_VERSION}). Free and open source under GPL-3.0.`;
+const description = `Download the latest Ardia builds for macOS (${VERSION}), Windows (x64 & Arm64), Linux (${LINUX_VERSION}, x86-64 & Arm64), iPhone (TestFlight) and Android (${ANDROID_VERSION}). Free and open source under GPL-3.0.`;
 const jsonLd = [
   aboutArdiaPage({ home, url, title, description }),
   howToJsonLd({
@@ -51,8 +54,8 @@ const jsonLd = [
         text: `Download ${windowsInstaller(WINDOWS_VERSION, "x64")} or ${windowsInstaller(WINDOWS_VERSION, "arm64")} and run the self-updating per-user installer.`,
       },
       {
-        name: "Linux (x86-64)",
-        text: `Download ${linuxTarball(LINUX_VERSION)}, unpack it, and run sudo ardia/install.sh.`,
+        name: "Linux (x86-64 and Arm64)",
+        text: `Download ${linuxTarball(LINUX_VERSION)} or ${linuxTarball(LINUX_ARM_VERSION, "arm64")}, unpack it, and run sudo ardia/install.sh.`,
       },
       {
         name: "iPhone, iPad & Android",
@@ -236,7 +239,7 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
                   <span class="badge version-badge">{LINUX_NIGHTLY ? "Nightly" : `v${LINUX_VERSION}`}</span>
                 </div>
               </div>
-              <p class="platform-sub">x86-64 · Wayland or X11 · {LINUX_VERSION}</p>
+              <p class="platform-sub">x86-64 and Arm64 · Wayland or X11 · {LINUX_VERSION}</p>
               <div class="platform-actions">
                 <a
                   class="btn build-btn"
@@ -251,10 +254,27 @@ const whatsNew = (await getEntry("releaseNotes", VERSION)) ? `${base}/release-no
                   <svg width="16" height="18" viewBox="0 0 16 18" fill="none" aria-hidden="true">
                     <path d="M8 1v11.5M2.5 7.5 8 13l5.5-5.5M1.5 17h13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
                   </svg>
-                  <span>Download tarball</span>
+                  <span>Linux x64</span>
+                  <span class="btn-meta">.tar.xz</span>
+                </a>
+                <a
+                  class="btn build-btn"
+                  href={LINUX_ARM_TARBALL}
+                  data-track="download_clicked"
+                  data-track-version={LINUX_ARM_VERSION}
+                  data-track-channel={LINUX_ARM_NIGHTLY ? "nightly" : undefined}
+                  data-track-platform="linux"
+                  data-track-arch="arm64"
+                  data-track-location="downloads"
+                >
+                  <svg width="16" height="18" viewBox="0 0 16 18" fill="none" aria-hidden="true">
+                    <path d="M8 1v11.5M2.5 7.5 8 13l5.5-5.5M1.5 17h13" stroke="currentColor" stroke-width="2" stroke-linecap="square" />
+                  </svg>
+                  <span>Linux Arm64</span>
                   <span class="btn-meta">.tar.xz</span>
                 </a>
               </div>
+              <p class="platform-note">On Arm64, we haven’t tested protected video, such as Netflix. We also haven’t tried Ardia on a Raspberry Pi or with Asahi Linux.</p>
               <p class="platform-alt">
                 <span class="package-label">Or install with your package manager</span>
                 <a class="link" href={`${base}/docs/linux#debian-and-ubuntu`}>Debian / Ubuntu</a>
