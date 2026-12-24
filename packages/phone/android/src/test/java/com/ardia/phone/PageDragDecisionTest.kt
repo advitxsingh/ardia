@@ -158,15 +158,13 @@ class PageDragDecisionTest {
 
     @Test
     fun thePageReportsTheScrollerUnderTheFingerAndAnOlderTouchsReportIsIgnored() {
-        assertEquals(TouchScrollers.Report(true, false, 7L), TouchScrollers.parse("touchScroller:100-", 7L))
-        assertEquals(TouchScrollers.Report(false, false, 7L, canScrollUp = true), TouchScrollers.parse("touchScroller:001-", 7L))
-        assertEquals(TouchScrollers.Report(false, false, 7L, keepsPull = true), TouchScrollers.parse("touchScroller:0001", 7L))
-        for (malformed in listOf("100", "1x0-", "-00-", "000x", "0000", "000-1")) assertNull(malformed, TouchScrollers.parse("touchScroller:$malformed", 7L))
+        assertEquals(TouchScrollers.Report(true, false, 7L, touch = "1.ab"), TouchScrollers.parse("touchScroller:100-:1.ab", 7L))
+        assertEquals(TouchScrollers.Report(false, false, 7L, canScrollUp = true, touch = "1.ab"), TouchScrollers.parse("touchScroller:001-:1.ab", 7L))
+        assertEquals(TouchScrollers.Report(false, false, 7L, keepsPull = true, touch = "1.ab"), TouchScrollers.parse("touchScroller:0001:1.ab", 7L))
+        for (malformed in listOf("100:1", "1x0-:1", "-00-:1", "000x:1", "0000:1", "000-1:1", "000-", "000-:", "000-:a/b", "000-:1:2", "000-:${"a".repeat(33)}")) assertNull(malformed, TouchScrollers.parse("touchScroller:$malformed", 7L))
         assertNull(TouchScrollers.parse("nightShade", 7L))
         val key = Any()
-        assertEquals(false, TouchScrollers.everReported(key))
-        TouchScrollers.report(key, "touchScroller:110-", 100L)
-        assertEquals(true, TouchScrollers.everReported(key))
+        TouchScrollers.report(key, "touchScroller:110-:1", 100L)
         assertEquals(true, TouchScrollers.since(key, 90L)?.canScrollLeft)
         assertNull(TouchScrollers.since(key, 120L))
         assertNull(TouchScrollers.since(Any(), 0L))
@@ -175,18 +173,28 @@ class PageDragDecisionTest {
     @Test
     fun aLateAnswerAboutThePullBelongsToTheTouchItWasAskedAbout() {
         val key = Any()
-        assertFalse(TouchScrollers.report(key, "touchKeepsPull:0", 90L))
-        assertFalse(TouchScrollers.everReported(key))
-        assertTrue(TouchScrollers.report(key, "touchScroller:100-", 100L))
+        assertFalse(TouchScrollers.report(key, "touchKeepsPull:0:1.a", 90L))
+        assertTrue(TouchScrollers.report(key, "touchScroller:100-:1.a", 100L))
         assertNull(TouchScrollers.since(key, 95L)?.keepsPull)
-        assertTrue(TouchScrollers.report(key, "touchKeepsPull:0", 210L))
-        assertEquals(TouchScrollers.Report(true, false, 100L, keepsPull = false), TouchScrollers.since(key, 95L))
+        assertTrue(TouchScrollers.report(key, "touchKeepsPull:0:1.a", 210L))
+        assertEquals(TouchScrollers.Report(true, false, 100L, keepsPull = false, touch = "1.a"), TouchScrollers.since(key, 95L))
         assertNull(TouchScrollers.since(key, 200L))
-        assertFalse(TouchScrollers.report(key, "touchKeepsPull:-", 220L))
-        assertTrue(TouchScrollers.report(key, "touchScroller:000-", 230L))
+        for (malformed in listOf("-:1.a", "1", "1:", "1:1.a:1")) assertFalse(malformed, TouchScrollers.report(key, "touchKeepsPull:$malformed", 220L))
+        assertTrue(TouchScrollers.report(key, "touchScroller:000-:1.b", 230L))
+        assertFalse(TouchScrollers.report(key, "touchKeepsPull:1:1.a", 235L))
         assertNull(TouchScrollers.since(key, 225L)?.keepsPull)
-        assertTrue(TouchScrollers.report(key, "touchKeepsPull:1", 240L))
+        assertTrue(TouchScrollers.report(key, "touchKeepsPull:1:1.b", 240L))
         assertEquals(true, TouchScrollers.since(key, 225L)?.keepsPull)
+    }
+
+    @Test
+    fun aPageWithTheTouchScriptIsWaitedForBeforeItsFirstReport() {
+        val page = Any()
+        assertFalse(TouchScrollers.isInstalledOn(page))
+        assertFalse(TouchScrollers.isInstalledOn(null))
+        TouchScrollers.installedOn(page)
+        assertTrue(TouchScrollers.isInstalledOn(page))
+        assertEquals(PageDragDecision.Settle.Wait, PageDragDecision.settlePull(false, TouchScrollers.since(page, 0L), TouchScrollers.isInstalledOn(page), 0L))
     }
 
     @Test

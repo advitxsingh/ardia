@@ -285,7 +285,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     private fun settlePendingPull(current: Page, event: MotionEvent): Boolean {
         val report = scrollerReport(current)
         val waited = event.eventTime - pendingAt
-        when (PageDragDecision.settlePull(contentClaimed, report, TouchScrollers.everReported(current.view.value), waited)) {
+        when (PageDragDecision.settlePull(contentClaimed, report, TouchScrollers.isInstalledOn(current.view.value), waited)) {
             PageDragDecision.Settle.Wait -> return false
             PageDragDecision.Settle.Yield -> {
                 pending = null

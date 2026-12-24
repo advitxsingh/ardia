@@ -9,7 +9,7 @@ const script = source
   .split('"""')[0]
   .replace(/\$([A-Z_]+)/g, (_, name) => source.match(new RegExp(`const val ${name} = "([^"]+)"`))[1]);
 
-const plain = { touchAction: "auto", overscrollBehaviorY: "auto", overflowX: "visible", overflowY: "visible", display: "block", width: "300px", direction: "ltr" };
+const plain = { touchAction: "auto", overscrollBehaviorY: "auto", overflow: "visible", overflowX: "visible", overflowY: "visible", display: "block", width: "300px", direction: "ltr" };
 
 class Target {
   listeners = [];
@@ -54,14 +54,15 @@ function page(...styles) {
   };
   const down = (options) => dispatch("touchstart", options);
   const move = (options) => dispatch("touchmove", options);
-  return { sent, window, touched, down, move, settle, waiting: () => touched.listeners.filter(({ type }) => type === "touchmove").length };
+  const said = () => sent.splice(0).map((message) => message.replace(/^(\w+:[^:]+):.*$/, "$1"));
+  return { sent, said, window, touched, down, move, settle, waiting: () => touched.listeners.filter(({ type }) => type === "touchmove").length };
 }
 
 const answers = (p) => {
   p.down();
   p.move();
   p.settle();
-  return p.sent.splice(0);
+  return p.said();
 };
 const kept = ["touchScroller:0001"];
 const letGo = ["touchScroller:000-", "touchKeepsPull:0"];
@@ -80,6 +81,14 @@ test("touch-action keeps the pull only when it rules out a downward drag on an e
   assert.deepEqual(answers(shape), letGo, "a shape inside an svg");
   assert.deepEqual(answers(page({}, {}, { touchAction: "none" }, { overflowY: "auto" }, {})), letGo, "a scroller pans again");
   assert.deepEqual(answers(page({}, {}, { touchAction: "none", overflowY: "auto" }, {})), kept, "a scroller's own touch-action counts");
+});
+
+test("body's overflow is the page's own unless html sets one, so touch-action on html still counts", () => {
+  const html = { touchAction: "none" };
+  for (const overflow of [{ overflow: "hidden auto", overflowX: "hidden", overflowY: "auto" }, { overflow: "auto scroll", overflowX: "auto", overflowY: "scroll" }]) {
+    assert.deepEqual(answers(page(html, overflow, {})), kept, overflow.overflow);
+    assert.deepEqual(answers(page({ ...html, overflow: "auto scroll", overflowX: "auto", overflowY: "scroll" }, overflow, {})), letGo, `${overflow.overflow} inside a scrolling html`);
+  }
 });
 
 test("overscroll-behavior-y keeps the pull on a scroller or on the page", () => {
@@ -111,14 +120,14 @@ test("a page that prevents the touch keeps the pull however it listens", () => {
   removed.down();
   removed.move({ path: [removed.touched] });
   removed.settle();
-  assert.deepEqual(removed.sent, asked, "a removed node still answers");
+  assert.deepEqual(removed.said(), asked, "a removed node still answers");
 });
 
 test("each touch is answered once and leaves nothing for the next one", () => {
   const p = page({}, {}, {});
   p.down();
   p.settle();
-  assert.deepEqual(p.sent.splice(0), ["touchScroller:000-"], "no answer before a move");
+  assert.deepEqual(p.said(), ["touchScroller:000-"], "no answer before a move");
   assert.equal(p.waiting(), 1);
   p.down();
   assert.equal(p.waiting(), 1, "a touch that never moved leaves no second listener");
@@ -127,10 +136,24 @@ test("each touch is answered once and leaves nothing for the next one", () => {
   p.move();
   p.down();
   p.settle();
-  assert.deepEqual(p.sent.splice(0), ["touchScroller:000-", "touchScroller:000-"], "a new touch drops the answer about the old one");
+  assert.deepEqual(p.said(), ["touchScroller:000-", "touchScroller:000-"], "a new touch drops the answer about the old one");
   p.down({ fingers: 2 });
   assert.equal(p.waiting(), 0);
   p.move({ fingers: 2 });
   p.settle();
   assert.deepEqual(p.sent, [], "a second finger ends the question");
+});
+
+test("an answer carries the id of its own touch and no two touches share one", () => {
+  const p = page({}, {}, {});
+  const ids = [1, 2].map(() => {
+    p.down();
+    p.move();
+    p.settle();
+    const [report, answer] = p.sent.splice(0).map((message) => message.split(":")[2]);
+    assert.match(report, /^[a-z0-9.]{3,32}$/);
+    assert.equal(answer, report);
+    return report;
+  });
+  assert.notEqual(ids[0], ids[1]);
 });

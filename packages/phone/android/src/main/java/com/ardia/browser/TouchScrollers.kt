@@ -7,39 +7,47 @@ object TouchScrollers {
     const val KEEPS_PULL_PREFIX = "touchKeepsPull:"
     const val INNER_SCROLL_PREFIX = "innerScroll:"
 
-    data class Report(val canScrollLeft: Boolean, val canScrollRight: Boolean, val atMillis: Long, val canScrollUp: Boolean = false, val keepsPull: Boolean? = null)
+    data class Report(val canScrollLeft: Boolean, val canScrollRight: Boolean, val atMillis: Long, val canScrollUp: Boolean = false, val keepsPull: Boolean? = null, val touch: String = "")
 
     data class InnerScroll(val scroller: String, val offset: Double, val atEnd: Boolean)
 
     private val reports = WeakHashMap<Any, Report>()
+    private val scripted = WeakHashMap<Any, Boolean>()
+
+    private fun isKey(text: String): Boolean = text.isNotEmpty() && text.length <= 32 && text.all { it.isLetterOrDigit() || it == '.' }
 
     fun parse(message: String?, atMillis: Long): Report? {
-        val flags = message?.takeIf { it.startsWith(MESSAGE_PREFIX) }?.removePrefix(MESSAGE_PREFIX) ?: return null
+        val fields = message?.takeIf { it.startsWith(MESSAGE_PREFIX) }?.removePrefix(MESSAGE_PREFIX)?.split(':') ?: return null
+        if (fields.size != 2 || !isKey(fields[1])) return null
+        val (flags, touch) = fields
         if (flags.length != 4 || flags.take(3).any { it != '0' && it != '1' }) return null
         if (flags[3] != '1' && flags[3] != '-') return null
-        return Report(flags[0] == '1', flags[1] == '1', atMillis, flags[2] == '1', if (flags[3] == '1') true else null)
+        return Report(flags[0] == '1', flags[1] == '1', atMillis, flags[2] == '1', if (flags[3] == '1') true else null, touch)
     }
 
-    fun parseKeepsPull(message: String?): Boolean? = when (message) {
-        KEEPS_PULL_PREFIX + "1" -> true
-        KEEPS_PULL_PREFIX + "0" -> false
-        else -> null
+    private fun answered(report: Report?, message: String): Report? {
+        val fields = message.removePrefix(KEEPS_PULL_PREFIX).split(':')
+        if (report == null || fields.size != 2 || !isKey(fields[1]) || fields[1] != report.touch) return null
+        return when (fields[0]) {
+            "1" -> report.copy(keepsPull = true)
+            "0" -> report.copy(keepsPull = false)
+            else -> null
+        }
     }
 
     fun parseInnerScroll(message: String?): InnerScroll? {
         val fields = message?.takeIf { it.startsWith(INNER_SCROLL_PREFIX) }?.removePrefix(INNER_SCROLL_PREFIX)?.split(':') ?: return null
         if (fields.size != 3) return null
         val (scroller, offset, atEnd) = fields
-        if (scroller.isEmpty() || scroller.length > 32 || scroller.any { !it.isLetterOrDigit() && it != '.' }) return null
+        if (!isKey(scroller)) return null
         val pixels = offset.toIntOrNull()?.takeIf { it >= 0 } ?: return null
         if (atEnd != "0" && atEnd != "1") return null
         return InnerScroll(scroller, pixels.toDouble(), atEnd == "1")
     }
 
     fun report(view: Any, message: String?, atMillis: Long): Boolean {
-        val keepsPull = parseKeepsPull(message)
         synchronized(reports) {
-            val updated = if (keepsPull == null) parse(message, atMillis) else reports[view]?.copy(keepsPull = keepsPull)
+            val updated = if (message?.startsWith(KEEPS_PULL_PREFIX) == true) answered(reports[view], message) else parse(message, atMillis)
             reports[view] = updated ?: return false
         }
         return true
@@ -50,9 +58,13 @@ object TouchScrollers {
         return synchronized(reports) { reports[view] }?.takeIf { it.atMillis >= downMillis }
     }
 
-    fun everReported(view: Any?): Boolean {
+    fun installedOn(view: Any) {
+        synchronized(scripted) { scripted[view] = true }
+    }
+
+    fun isInstalledOn(view: Any?): Boolean {
         view ?: return false
-        return synchronized(reports) { reports.containsKey(view) }
+        return synchronized(scripted) { scripted.containsKey(view) }
     }
 
     val script: String = """
@@ -72,17 +84,18 @@ object TouchScrollers {
   const pansUp = (touchAction) => /auto|manipulation|pan-y|pan-up/.test(touchAction);
   let unanswered = null;
   let answering = 0;
+  let touches = 0;
   const forgetTouch = () => {
     if (unanswered) unanswered.target.removeEventListener("touchmove", answerOnFirstMove, true);
     unanswered = null;
   };
   const answerOnFirstMove = (move) => {
     if (!unanswered) return;
-    const { down } = unanswered;
+    const { down, touch } = unanswered;
     forgetTouch();
     answering = setTimeout(() => {
       const keeps = down.defaultPrevented || move.defaultPrevented;
-      try { ardiaPage.postMessage("$KEEPS_PULL_PREFIX" + (keeps ? "1" : "0")); } catch (error) {}
+      try { ardiaPage.postMessage("$KEEPS_PULL_PREFIX" + (keeps ? "1" : "0") + ":" + touch); } catch (error) {}
     }, 0);
   };
   window.addEventListener("touchmove", answerOnFirstMove, { capture: true, passive: true });
@@ -95,6 +108,7 @@ object TouchScrollers {
     let up = false;
     let keeps = false;
     let insideScroller = false;
+    const bodyScrollsPage = getComputedStyle(document.documentElement).overflow === "visible";
     const root = document.scrollingElement;
     const touched = event.composedPath()[0] || event.target;
     const start = touched && touched.nodeType === 1 ? touched : touched && touched.parentElement;
@@ -107,7 +121,7 @@ object TouchScrollers {
       const boxed = style.width !== "auto" && !node.ownerSVGElement && !/^table-(row|column)/.test(style.display);
       if (boxed && !insideScroller && !pansUp(style.touchAction)) keeps = true;
       if (boxed && style.overscrollBehaviorY !== "auto" && (ofPage || !/visible|clip/.test(style.overflowY))) keeps = true;
-      if (boxed && scrolls(style.overflowY)) insideScroller = true;
+      if (boxed && scrolls(style.overflowY) && !(node === document.body && bodyScrollsPage)) insideScroller = true;
       if (upward && scrolls(style.overflowY)) up = true;
       if (sideways && scrolls(style.overflowX)) {
         const fromStart = Math.abs(node.scrollLeft);
@@ -119,9 +133,10 @@ object TouchScrollers {
       }
       if (left && right && up) break;
     }
-    try { ardiaPage.postMessage("$MESSAGE_PREFIX" + (left ? "1" : "0") + (right ? "1" : "0") + (up ? "1" : "0") + (keeps ? "1" : "-")); } catch (error) {}
+    const touch = ++touches + "." + Math.random().toString(36).slice(2, 10);
+    try { ardiaPage.postMessage("$MESSAGE_PREFIX" + (left ? "1" : "0") + (right ? "1" : "0") + (up ? "1" : "0") + (keeps ? "1" : "-") + ":" + touch); } catch (error) {}
     if (keeps || !start) return;
-    unanswered = { down: event, target: start };
+    unanswered = { down: event, target: start, touch };
     start.addEventListener("touchmove", answerOnFirstMove, { capture: true, passive: true });
   }, { capture: true, passive: true });
   if (window !== window.top) return;
