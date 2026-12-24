@@ -70,6 +70,7 @@ mod macos {
     }
 
     static HELD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    static HOLD_RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     struct Server {
         port: u16,
@@ -123,6 +124,10 @@ mod macos {
             }
         }
         let other_site = format!("Location: http://localhost:{}/pending\r\n", server.port);
+        if path == "/restored-held" && HOLD_RESTORED.load(std::sync::atomic::Ordering::SeqCst) {
+            *server.pending.lock().expect("held restore") = Some(stream);
+            return;
+        }
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
             "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
@@ -161,6 +166,12 @@ mod macos {
                 b"<title>cookie</title>".to_vec(),
             ),
             "/strict" => ("200 OK", "text/html", "", b"<title>strict</title>".to_vec()),
+            "/restored-held" => (
+                "200 OK",
+                "text/html",
+                "Cache-Control: no-store\r\n",
+                b"<title>restored-held</title>".to_vec(),
+            ),
             "/popper" => (
                 "200 OK",
                 "text/html",
@@ -1577,6 +1588,170 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn a_stop_before_a_restored_load_starts_ends_it(run: &mut Run, base: &str, server: &Server) {
+        let tab = TabId::new("native-restored-stop");
+        let address = format!("{base}/restored-held");
+        let visits: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(spec(&tab, format!("{base}/strict"), &visits)).is_some()
+            && wait(10, titled(&visits, "strict"));
+        page::load(&tab, &address);
+        let visited = first && wait(10, titled(&visits, "restored-held"));
+        page::close(&tab);
+        page::flush_history();
+        let rules_ready = wait(5, || {
+            content_rules::state()["ready"].as_bool() == Some(true)
+                && content_rules::loads_waiting() == 0
+        });
+
+        HOLD_RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let opened = page::open(spec(&tab, address, &seen)).is_some();
+        let sent = rules_ready && opened && content_rules::loads_waiting() == 0;
+        let restored = page::web_of(&tab).is_some_and(|web| unsafe { web.canGoBack() });
+        let loading = services::page_loading(&tab);
+        page::stop(&tab);
+
+        let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
+        let load_ended = || any(&seen, |e| matches!(e, WebKitEvent::PendingLoadEnded));
+        let stopped = wait(10, || {
+            !services::page_loading(&tab) && (asked() || load_ended())
+        });
+        let commits = page::document_count(&tab);
+        let ended =
+            visited && sent && restored && loading && stopped && page::has(&tab) && commits == 0;
+        if !ended {
+            let state = page::web_of(&tab).map(|web| unsafe {
+                (
+                    web.isLoading(),
+                    web.estimatedProgress(),
+                    page::current_url(&web),
+                )
+            });
+            eprintln!(
+                "restored Stop: visited {visited}, rules ready {rules_ready}, restore sent {sent}, can go back {restored}, loading before Stop {loading}, stopped {stopped}, commits {commits}, server asked {}, load ended {}, (isLoading, progress, URL) {state:?}",
+                asked(),
+                load_ended(),
+            );
+        }
+        run.check(
+            "Stop before a restored tab's load starts ends that load",
+            ended,
+        );
+        HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        page::close(&tab);
+        drop(server.pending.lock().expect("held restore").take());
+    }
+
+    fn open_restored_and_held(tab: &TabId, base: &str, server: &Server, seen: &Seen) -> bool {
+        HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        drop(server.pending.lock().expect("held restore").take());
+        let address = format!("{base}/restored-held");
+        let visits: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(spec(tab, format!("{base}/strict"), &visits)).is_some()
+            && wait(10, titled(&visits, "strict"));
+        page::load(tab, &address);
+        let visited = first && wait(10, titled(&visits, "restored-held"));
+        page::close(tab);
+        page::flush_history();
+        HOLD_RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let opened = page::open(spec(tab, address, seen)).is_some();
+        visited
+            && opened
+            && content_rules::loads_waiting() == 0
+            && services::page_loading(tab)
+            && page::web_of(tab).is_some_and(|web| unsafe { web.canGoBack() })
+    }
+
+    fn a_restored_loads_stop_waits_only_for_its_own_start(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
+        let tab = TabId::new("native-restored-progress");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let restored = open_restored_and_held(&tab, base, server, &seen);
+        let web = page::web_of(&tab);
+        let mut shown = Vec::new();
+        let sent = the_site_is_asked_before_ardia_hears_of_the_start(|| {
+            shown.extend(
+                web.as_ref()
+                    .map(|web| unsafe { (web.isLoading(), web.estimatedProgress()) }),
+            );
+            asked()
+        });
+        page::stop(&tab);
+        let stopped = wait(5, || !services::page_loading(&tab));
+        pump(Duration::from_millis(300));
+        let ended =
+            stopped && !services::page_loading(&tab) && page::document_count(&tab) == 0;
+        let as_unstarted = !shown.is_empty() && shown.iter().all(|shown| *shown == (true, 0.1));
+        if !as_unstarted || !ended {
+            eprintln!("a restored load: shown {shown:?}, then {}", load_state(&tab));
+        }
+        run.check(
+            "a restored load shows the progress of an unstarted load until it starts",
+            restored && sent && as_unstarted,
+        );
+        run.check(
+            "a Stop after a restored tab's site was asked, before its start reaches Ardia, ends the load",
+            restored && sent && ended,
+        );
+        page::close(&tab);
+
+        let tab = TabId::new("native-restored-newer");
+        let restored = open_restored_and_held(&tab, base, server, &seen);
+        page::stop(&tab);
+        let theme = format!("{base}/theme");
+        page::load(&tab, &theme);
+        run.check(
+            "an address opened right after a Stop in a restored tab loads",
+            restored
+                && wait(10, || {
+                    !services::page_loading(&tab)
+                        && page::document_count(&tab) == 1
+                        && page::web_of(&tab).is_some_and(|web| page::current_url(&web) == theme)
+                }),
+        );
+        page::close(&tab);
+
+        let tab = TabId::new("native-restored-crash");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let restored = open_restored_and_held(&tab, base, server, &seen);
+        page::stop(&tab);
+        let web = page::web_of(&tab);
+        let process = || {
+            web.as_ref().map_or(0, |web| {
+                let id: i32 = unsafe { msg_send![&**web, _webProcessIdentifier] };
+                id
+            })
+        };
+        let launched =
+            crate::common::wait_until(Duration::from_secs(10), one_run_loop_turn, || process() > 0);
+        let unstarted = services::page_loading(&tab);
+        let killed = launched
+            && std::process::Command::new("/bin/kill")
+                .args(["-9", &process().to_string()])
+                .status()
+                .is_ok_and(|status| status.success());
+        let crashed = killed && wait(10, || any(&seen, |e| matches!(e, WebKitEvent::Crashed)));
+        HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        let reloaded = web.is_some_and(|web| unsafe { web.reload() }.is_some());
+        let loads = wait(10, || page::document_count(&tab) == 1);
+        if !loads {
+            eprintln!(
+                "a crashed restore: restored {restored}, launched {launched}, unstarted {unstarted}, crashed {crashed}, reloaded {reloaded}, {}",
+                load_state(&tab)
+            );
+        }
+        run.check(
+            "a Stop kept for a restored load is forgotten when its page crashes",
+            restored && unstarted && crashed && reloaded && loads,
+        );
+        page::close(&tab);
+        drop(server.pending.lock().expect("held restore").take());
+    }
+
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
         move || {
             any(
@@ -2583,6 +2758,8 @@ true"#,
                 .is_some_and(|(current, retired)| current != retired),
         );
         page::close(&tab);
+        a_stop_before_a_restored_load_starts_ends_it(&mut run, &base, &server);
+        a_restored_loads_stop_waits_only_for_its_own_start(&mut run, &base, &server);
 
         let source = TabId::new("native-copy-source");
         let source_seen: Seen = Arc::new(Mutex::new(Vec::new()));

@@ -134,6 +134,8 @@ Storage
   `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
   launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
   it is, and the next launch adds the old device ids unless sync was connected again before that.
+- While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
+  unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
   again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
@@ -214,6 +216,8 @@ UI
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
+- SwiftUI builds a sheet or cover twice when it opens as search closes, so its `onDisappear` must not end shared work
+  while its route is still showing (#15233).
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
   Standard (0.5) uses `Glass.regular` with a black shade behind the controls (28% in dark mode, 8% in light).
   The shade fades to zero at both ends. Below Standard, `Glass.regular` gets a frost veil. Above Standard,

@@ -143,6 +143,13 @@ pub fn same_request(sent: &str, asked: &str) -> bool {
 
 pub const OWN_NAVIGATIONS_HELD: usize = 8;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartedBy {
+    Ardia,
+    Restore,
+    Page,
+}
+
 #[derive(Debug)]
 pub struct OwnNavigations<T> {
     sent: Vec<T>,
@@ -170,18 +177,32 @@ impl<T> OwnNavigations<T> {
         self.restoring = true;
     }
 
-    pub fn started_by_page(&mut self, ours: impl Fn(&T) -> bool) -> bool {
+    pub fn started(&mut self, ours: impl Fn(&T) -> bool) -> StartedBy {
         if let Some(at) = self.sent.iter().position(ours) {
             self.sent.remove(at);
-            return false;
+            return StartedBy::Ardia;
         }
-        !std::mem::take(&mut self.restoring)
+        if std::mem::take(&mut self.restoring) {
+            StartedBy::Restore
+        } else {
+            StartedBy::Page
+        }
+    }
+
+    pub fn started_by_page(&mut self, ours: impl Fn(&T) -> bool) -> bool {
+        self.started(ours) == StartedBy::Page
     }
 }
 
 #[derive(Debug)]
+enum Unstarted<T> {
+    Sent(T),
+    Restored,
+}
+
+#[derive(Debug)]
 pub struct EarlyStop<T> {
-    load: Option<T>,
+    load: Option<Unstarted<T>>,
     held: bool,
 }
 
@@ -196,8 +217,17 @@ impl<T> Default for EarlyStop<T> {
 
 impl<T> EarlyStop<T> {
     pub fn sent(&mut self, navigation: T) {
-        self.load = Some(navigation);
+        self.load = Some(Unstarted::Sent(navigation));
         self.held = false;
+    }
+
+    pub fn restoring(&mut self) {
+        self.load = Some(Unstarted::Restored);
+        self.held = false;
+    }
+
+    pub fn process_gone(&mut self) {
+        *self = Self::default();
     }
 
     pub fn hold(&mut self, start_pending: bool) -> bool {
@@ -209,16 +239,20 @@ impl<T> EarlyStop<T> {
     }
 
     pub fn refuse(&mut self, ours: impl Fn(&T) -> bool) -> bool {
-        let refused = self.held && self.load.as_ref().is_some_and(ours);
+        let refused = self.held && matches!(&self.load, Some(Unstarted::Sent(sent)) if ours(sent));
         if refused {
             self.load = None;
         }
         refused
     }
 
-    pub fn started(&mut self, by_page: bool, ours: impl Fn(&T) -> bool) -> bool {
-        let awaited = self.load.as_ref().is_some_and(ours);
-        if !awaited && !by_page {
+    pub fn started(&mut self, by: StartedBy, ours: impl Fn(&T) -> bool) -> bool {
+        let awaited = match &self.load {
+            Some(Unstarted::Sent(sent)) => ours(sent),
+            Some(Unstarted::Restored) => by == StartedBy::Restore,
+            None => false,
+        };
+        if !awaited && by != StartedBy::Page {
             return false;
         }
         self.load = None;
@@ -571,25 +605,35 @@ mod proofs {
     #[kani::unwind(6)]
     fn an_early_stop_reaches_only_the_newest_unstarted_load_and_only_once() {
         let mut early = EarlyStop::<u8>::default();
-        let mut waiting: Option<u8> = None;
+        let mut waiting: Option<Option<u8>> = None;
         let mut stopped = false;
         for id in 0..5u8 {
-            match kani::any::<u8>() % 4 {
+            match kani::any::<u8>() % 6 {
                 0 => {
                     early.sent(id);
-                    waiting = Some(id);
+                    waiting = Some(Some(id));
                     stopped = false;
                 }
                 1 => {
+                    early.restoring();
+                    waiting = Some(None);
+                    stopped = false;
+                }
+                2 => {
+                    early.process_gone();
+                    waiting = None;
+                    stopped = false;
+                }
+                3 => {
                     let start_pending: bool = kani::any();
                     waiting = waiting.filter(|_| start_pending);
                     stopped = waiting.is_some();
                     assert_eq!(early.hold(start_pending), stopped);
                 }
-                2 => {
+                4 => {
                     let asked: u8 = kani::any();
                     let refused = early.refuse(|sent| *sent == asked);
-                    assert_eq!(refused, waiting == Some(asked) && stopped);
+                    assert_eq!(refused, waiting == Some(Some(asked)) && stopped);
                     if refused {
                         waiting = None;
                         stopped = false;
@@ -597,11 +641,19 @@ mod proofs {
                 }
                 _ => {
                     let started: u8 = kani::any();
-                    let by_page: bool = kani::any();
-                    let passed = early.started(by_page, |sent| *sent == started);
-                    let awaited = waiting == Some(started);
+                    let by = match kani::any::<u8>() % 3 {
+                        0 => StartedBy::Ardia,
+                        1 => StartedBy::Restore,
+                        _ => StartedBy::Page,
+                    };
+                    let passed = early.started(by, |sent| *sent == started);
+                    let awaited = match waiting {
+                        Some(Some(sent)) => sent == started,
+                        Some(None) => by == StartedBy::Restore,
+                        None => false,
+                    };
                     assert_eq!(passed, awaited && stopped);
-                    if awaited || by_page {
+                    if awaited || by == StartedBy::Page {
                         waiting = None;
                         stopped = false;
                     }

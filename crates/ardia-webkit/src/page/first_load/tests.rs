@@ -1142,6 +1142,54 @@ fn a_restore_counts_its_own_start_once_and_the_next_unknown_start_is_the_page() 
 }
 
 #[test]
+fn a_stop_before_a_restore_starts_is_passed_on_once_unless_a_newer_load_was_sent() {
+    let mut loads = Loads::default();
+    loads.restore();
+    assert!(loads.early.hold(true));
+    assert!(loads.start(RESTORED));
+    assert!(!loads.start(RESTORED));
+    loads.restore();
+    assert!(loads.early.hold(true));
+    loads.send(1);
+    assert!(!loads.start(RESTORED));
+    assert!(!loads.start(1));
+}
+
+#[test]
+fn a_stopped_restore_waits_for_its_own_start_and_is_never_refused() {
+    let mut loads = Loads::with(&[1]);
+    loads.restore();
+    assert!(loads.early.hold(true));
+    assert!(!loads.refused(RESTORED));
+    assert!(!loads.refused(1));
+    assert!(!loads.start(1));
+    assert!(loads.start(RESTORED));
+}
+
+#[test]
+fn a_newer_load_keeps_its_own_stop_when_the_restore_starts_late() {
+    let mut loads = Loads::default();
+    loads.restore();
+    loads.send(1);
+    assert!(loads.early.hold(true));
+    assert!(!loads.start(RESTORED));
+    assert!(loads.start(1));
+}
+
+#[test]
+fn a_crashed_page_forgets_a_held_stop() {
+    let mut restored = Loads::default();
+    restored.restore();
+    for (mut loads, id) in [(Loads::with(&[1]), 1), (restored, RESTORED)] {
+        assert!(loads.early.hold(true));
+        loads.early.process_gone();
+        assert!(!loads.refused(id));
+        assert!(!loads.start(id));
+        assert!(!loads.early.hold(true));
+    }
+}
+
+#[test]
 fn own_navigations_hold_only_the_newest_sends() {
     let mut own = OwnNavigations::<usize>::default();
     for id in 0..=OWN_NAVIGATIONS_HELD {
@@ -1167,6 +1215,7 @@ fn a_proceed_runs_only_while_its_warning_is_still_showing() {
 }
 
 const PAGE: usize = usize::MAX;
+const RESTORED: usize = PAGE - 1;
 
 #[derive(Default)]
 struct Loads {
@@ -1188,9 +1237,14 @@ impl Loads {
         self.early.sent(id);
     }
 
+    fn restore(&mut self) {
+        self.own.restoring();
+        self.early.restoring();
+    }
+
     fn start(&mut self, id: usize) -> bool {
-        let by_page = self.own.started_by_page(|sent| *sent == id);
-        self.early.started(by_page, |sent| *sent == id)
+        let by = self.own.started(|sent| *sent == id);
+        self.early.started(by, |sent| *sent == id)
     }
 
     fn refused(&mut self, id: usize) -> bool {
@@ -1299,6 +1353,7 @@ fn a_stop_with_no_load_of_ours_waiting_goes_out_at_once() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Moment {
     Send,
+    Restore,
     OldestStarts,
     NewestStarts,
     PageStarts,
@@ -1308,6 +1363,7 @@ enum Moment {
     Refused,
     Stop,
     StopAfterItEnded,
+    ProcessGone,
 }
 
 #[test]
@@ -1316,6 +1372,7 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
     const LENGTH: u32 = 6;
     let moments = [
         Send,
+        Restore,
         OldestStarts,
         NewestStarts,
         PageStarts,
@@ -1324,23 +1381,28 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
         PageAsked,
         Stop,
         StopAfterItEnded,
+        ProcessGone,
     ];
     let mut explored = 0;
     'orders: for order in 0..moments.len().pow(LENGTH) {
         let mut loads = Loads::default();
         let mut log: Vec<Moment> = Vec::new();
         let mut unstarted: Vec<usize> = Vec::new();
+        let mut restore_expected = false;
         let mut rest = order;
         for id in 0..LENGTH as usize {
             let mut moment = moments[rest % moments.len()];
             rest /= moments.len();
             let since_send = log
                 .iter()
-                .rposition(|past| *past == Send)
+                .rposition(|past| matches!(past, Send | Restore))
                 .map(|sent| &log[sent + 1..]);
             let waiting = since_send.is_some_and(|since| {
                 !since.iter().any(|past| {
-                    matches!(past, NewestStarts | PageStarts | Refused | StopAfterItEnded)
+                    matches!(
+                        past,
+                        NewestStarts | PageStarts | Refused | StopAfterItEnded | ProcessGone
+                    )
                 })
             });
             let is_newest = since_send.is_some_and(|since| {
@@ -1354,11 +1416,19 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
                     loads.send(id);
                     unstarted.push(id);
                 }
+                Restore if !log.contains(&Restore) => {
+                    loads.restore();
+                    unstarted.push(RESTORED);
+                    restore_expected = true;
+                }
                 OldestStarts if unstarted.len() > 1 => {
-                    assert!(!loads.start(unstarted.remove(0)), "{log:?} {moment:?}");
+                    let oldest = unstarted.remove(0);
+                    restore_expected &= oldest != RESTORED;
+                    assert!(!loads.start(oldest), "{log:?} {moment:?}");
                 }
                 NewestStarts if !unstarted.is_empty() => {
                     let newest = unstarted.pop().expect("an unstarted load");
+                    restore_expected &= newest != RESTORED;
                     let passed = loads.start(newest);
                     assert_eq!(passed, stopped && is_newest, "{log:?} {moment:?}");
                 }
@@ -1366,22 +1436,30 @@ fn an_early_stop_reaches_only_the_load_it_was_pressed_for_in_every_order() {
                     assert!(!loads.refused(unstarted[0]), "{log:?} {moment:?}");
                 }
                 NewestAsked if !unstarted.is_empty() => {
-                    let refused = loads.refused(unstarted[unstarted.len() - 1]);
-                    assert_eq!(refused, stopped && is_newest, "{log:?} {moment:?}");
+                    let newest = unstarted[unstarted.len() - 1];
+                    let refused = loads.refused(newest);
+                    let expected = stopped && is_newest && newest != RESTORED;
+                    assert_eq!(refused, expected, "{log:?} {moment:?}");
                     if refused {
                         unstarted.pop();
                         moment = Refused;
                     }
                 }
                 PageAsked => assert!(!loads.refused(PAGE), "{log:?} {moment:?}"),
-                PageStarts => assert!(!loads.start(PAGE), "{log:?} {moment:?}"),
+                PageStarts if !restore_expected => {
+                    assert!(!loads.start(PAGE), "{log:?} {moment:?}");
+                }
                 Stop => assert_eq!(loads.early.hold(true), waiting, "{log:?} {moment:?}"),
                 StopAfterItEnded => assert!(!loads.early.hold(false), "{log:?} {moment:?}"),
+                ProcessGone => {
+                    loads.early.process_gone();
+                    unstarted.clear();
+                }
                 _ => continue 'orders,
             }
             log.push(moment);
         }
         explored += 1;
     }
-    assert_eq!(explored, 44_241);
+    assert_eq!(explored, 178_937);
 }

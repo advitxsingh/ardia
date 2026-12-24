@@ -165,6 +165,7 @@ pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
 
 pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().own_navigations.borrow_mut().restoring();
+    delegate.ivars().early_stop.borrow_mut().restoring();
 }
 
 const PROGRESS_BEFORE_START: f64 = 0.1;
@@ -189,13 +190,13 @@ pub(super) fn pass_on_held_stop(
     delegate: &PageDelegate,
     web: &WKWebView,
     navigation: Option<&WKNavigation>,
-    by_page: bool,
+    by: StartedBy,
 ) {
     let stopped = delegate
         .ivars()
         .early_stop
         .borrow_mut()
-        .started(by_page, |sent| {
+        .started(by, |sent| {
             navigation.is_some_and(|started| std::ptr::eq(&**sent, started))
         });
     if stopped {
@@ -206,20 +207,20 @@ pub(super) fn pass_on_held_stop(
 pub(super) fn drop_waiting_for_page_navigation(
     delegate: &PageDelegate,
     navigation: Option<&WKNavigation>,
-) -> bool {
+) -> StartedBy {
     let Some(navigation) = navigation else {
-        return false;
+        return StartedBy::Ardia;
     };
-    let by_page = delegate
+    let by = delegate
         .ivars()
         .own_navigations
         .borrow_mut()
-        .started_by_page(|sent| std::ptr::eq(&**sent, navigation));
-    if by_page && delegate.ivars().first_load.waiting() {
+        .started(|sent| std::ptr::eq(&**sent, navigation));
+    if by == StartedBy::Page && delegate.ivars().first_load.waiting() {
         delegate.ivars().first_load.drop_own();
         ardia_telemetry::counts::count("webkit_queued_requests_dropped_for_page_navigation");
     }
-    by_page
+    by
 }
 
 fn note_step(outcome: FirstLoadOutcome) {
