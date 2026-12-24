@@ -8,8 +8,8 @@ use gpui::{TestAppContext, VisualTestContext};
 use super::support::settings_window;
 use super::support::{AnyWindow, Browser, OpenWindow};
 use crate::host_data::{
-    CastDevice, CastDeviceKind, CastDeviceState, CastPanel, ExtensionItem, ExtensionPopupView,
-    StageState, SyncFolderState, SyncStatus,
+    CastDevice, CastDeviceKind, CastDeviceState, CastPanel, ExtensionItem, ExtensionListing,
+    ExtensionPopupView, ExtensionTarget, ListedExtension, StageState, SyncFolderState, SyncStatus,
 };
 use crate::import::ImportWindowView;
 use crate::mock::{HostCall, MockUiHost};
@@ -514,6 +514,21 @@ fn the_import_window_shows_the_old_progress_and_done_steps(cx: &mut TestAppConte
             };
             stage.done = 3;
         }
+        progress.extensions = Some(ExtensionListing {
+            source_name: "Chrome".into(),
+            targets: vec![ExtensionTarget {
+                profile_id: ardia_state::ProfileId::new("p1"),
+                profile_name: "Personal".into(),
+                extensions: vec![ListedExtension {
+                    id: "a".repeat(32),
+                    name: "Dark Reader".into(),
+                    web_store_url: "https://chromewebstore.google.com/detail/a".into(),
+                    off_in_source: false,
+                    pinned_in_source: false,
+                }],
+            }],
+            ..ExtensionListing::default()
+        });
         progress.finished = true;
     });
     cx.run_until_parked();
@@ -529,6 +544,10 @@ fn the_import_window_shows_the_old_progress_and_done_steps(cx: &mut TestAppConte
     assert!(
         visual.debug_bounds("import-again").is_some(),
         "a failed step offers Try Again"
+    );
+    assert!(
+        visual.debug_bounds("import-extensions").is_some(),
+        "a failed step keeps the extensions that were read"
     );
     assert!(visual.debug_bounds("import-done").is_some());
 }
