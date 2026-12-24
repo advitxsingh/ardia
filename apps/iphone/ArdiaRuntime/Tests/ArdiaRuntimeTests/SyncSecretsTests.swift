@@ -514,15 +514,18 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
-  @Test("A changed Expo pairing replaces this one only once the old device and its ghosts are saved")
-  func replacedDeviceIsSavedFirst() async throws {
+  @Test("A changed Expo pairing waits with its key until the old device and its ghosts are saved", arguments: [true, false])
+  func replacedDeviceIsSavedFirst(sameDevice: Bool) async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let directory = scratch.paths.sync
-    _ = try writeExpo(scratch)
+    let expoKey = KeychainItem.expoSyncEntropy(deviceId: device)
+    let old = sameDevice ? device : "phoneold"
+    try await secrets.save(entropy: entropy, deviceId: old)
+    let expo = try writeExpo(scratch)
     var current = try pair(scratch)
-    current.deviceId = "phoneold"
+    current.deviceId = old
     current.ghosts = ["phoneolder"]
     try SyncPairingStore(directory: directory).save(current)
     for name in SyncStopping.files {
@@ -530,19 +533,23 @@ struct SyncSecretsTests {
       try setReadable(false, name, scratch)
     }
     items.state.withLock { $0.stoppingDirectory = directory }
-    let unsaved = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
-    await unsaved.start()
-    #expect(unsaved.pairing == current)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == current)
+    #expect(sync.health == .offline)
+    #expect(sync.session == nil)
+    #expect(items[expoKey] == entropy)
     #expect(try SyncPairingStore(directory: directory).load() == current)
     #expect(!FileManager.default.fileExists(atPath: directory.appending(path: LegacySyncPairing.handledFile).path(percentEncoded: false)))
 
     for name in SyncStopping.files { try setReadable(true, name, scratch) }
-    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
-    await sync.start()
+    await sync.cycleNow()
     #expect(sync.pairing?.deviceId == device)
-    let savedFirst = items.state.withLock { $0.ghostsAtFirstRead[.expoSyncEntropy(deviceId: device)] }
-    #expect(savedFirst == ["phoneold", "phoneolder"])
-    #expect(SyncStopping.load(directory: directory)?.ghosts == ["phoneold", "phoneolder"])
+    #expect(sync.pairing?.expoSeen == LegacySyncPairing.fingerprint(expo))
+    #expect(sync.session != nil)
+    let savedFirst = items.state.withLock { $0.ghostsAtFirstRead[expoKey] }
+    #expect(savedFirst == [old, "phoneolder"])
+    #expect(SyncStopping.load(directory: directory)?.ghosts == [old, "phoneolder"])
     await runtime.close()
   }
 
