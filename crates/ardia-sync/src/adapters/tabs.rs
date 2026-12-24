@@ -542,6 +542,10 @@ pub fn deliver_sent_tabs(
     };
     let mut blocked_at: Option<usize> = None;
     for (idx, (key, send)) in arrived.iter().enumerate() {
+        let send = SendRecord {
+            u: url::Url::parse(&send.u).map_or_else(|_| send.u.clone(), String::from),
+            ..send.clone()
+        };
         let state = cx.host.state();
         let sender = devices.get(&send.from);
         let name = sender
@@ -610,7 +614,7 @@ pub fn deliver_sent_tabs(
                 opened.push((
                     window,
                     tab,
-                    send.clone(),
+                    send,
                     summary::device_kind_of(sender),
                     name,
                 ));
@@ -961,11 +965,20 @@ mod tests {
 
     #[test]
     fn an_untitled_sent_tab_names_the_site_it_opens() {
-        for url in [
-            "https://evil.example/",
-            "https://github.com:x@evil.example/",
-            "https://github.com@evil.example/",
-            r"https://evil.example\@github.com/",
+        for (url, address) in [
+            ("https://evil.example/", "https://evil.example/"),
+            (
+                "https://github.com:x@evil.example/",
+                "https://github.com:x@evil.example/",
+            ),
+            (
+                "https://github.com@evil.example/",
+                "https://github.com@evil.example/",
+            ),
+            (
+                r"https://evil.example\@github.com/",
+                "https://evil.example/@github.com/",
+            ),
         ] {
             let (cx, profile, win) = mac_window(None, "https://existing.example/");
             let key = format!("{SEND}untitled");
@@ -977,6 +990,11 @@ mod tests {
             assert_eq!(
                 toasts.back().and_then(|toast| toast.message.lines().nth(1)),
                 Some("evil.example"),
+                "{url}"
+            );
+            assert_eq!(
+                window_urls(&cx, &win),
+                vec!["https://existing.example/", address],
                 "{url}"
             );
         }

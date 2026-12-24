@@ -239,7 +239,7 @@ pub mod firefox {
         if scheme != "http" && scheme != "https" {
             return None;
         }
-        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority_end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
         let authority = &rest[..authority_end];
         let host_port = authority.rsplit('@').next().unwrap_or(authority);
         let (host, port): (&str, Option<&str>) = if host_port.starts_with('[') {
@@ -687,6 +687,10 @@ mod tests {
         assert_eq!(
             firefox::origin("https://Example.com:443/a"),
             firefox::origin("https://example.com/b")
+        );
+        assert_eq!(
+            firefox::origin(r"https://evil.example\@github.com/x"),
+            firefox::origin("https://evil.example/")
         );
         assert!(firefox::png_size(b"not a png at all, no").is_none());
     }
