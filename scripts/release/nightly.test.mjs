@@ -250,6 +250,24 @@ test("--go writes the bump, a plugin row and a notes skeleton on a new branch, t
   assert.deepEqual(writes, []);
 });
 
+test("thanks a person has checked no longer stop a nightly, and the output names them", async () => {
+  const carried = (number) => `Thanks, [@maintainer](https://github.com/ardia-browser/ardia/pull/${number}).`;
+  const { run, writes } = world({
+    files: { [NOTES]: `- **It works.** ${carried(70)}\n- **So does this.** ${carried(80)}\n` },
+    onMain: "A fix (#70)\nAnother (#80)",
+    writers: { 70: { login: "maintainer", body: "Continues #71." }, 71: { login: "newcomer" }, 80: { login: "maintainer", body: "Continues #81." }, 81: { login: "someone" } },
+  });
+  const one = await run(V5, "--credit-checked", "70");
+  assert.equal(one.code, 1);
+  assert.match(one.text, /blocked +notes +they leave out who wrote a change: #80 thanks @maintainer.*Thanks checked by a person: #70\n/);
+  assert.doesNotMatch(one.text, /newcomer/);
+  const both = await run(V5, "--credit-checked", "70", "--credit-checked", "80");
+  assert.equal(both.code, 0, both.text);
+  assert.match(both.text, /done +notes .*Thanks checked by a person: #70, #80\n/);
+  assert.match(both.text, new RegExp(`Next: scripts/release/nightly\\.mjs ${V5} --credit-checked 70 --credit-checked 80 --go`));
+  assert.deepEqual(writes, []);
+});
+
 test("the bump starts from a clean checkout and keeps notes somebody already wrote", async () => {
   const dirty = world({ ...fresh, dirty: " M a.rs" });
   assert.match((await dirty.run(V5, "--go")).text, /uncommitted changes/);
@@ -432,7 +450,7 @@ test("after publishing, --go updates the tap, then opens the downloads PR", asyn
 });
 
 test("only the nightly on main or the next one is taken, and a stable goes to the release skill", async () => {
-  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--publish"], ["--issue", "x"], ["--force"]]) {
+  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--publish"], ["--issue", "x"], ["--credit-checked", "x"], ["--force"]]) {
     const { run, writes, reads } = world();
     assert.equal((await run(...argv)).code, 64, argv.join(" "));
     assert.deepEqual([...writes, ...reads], []);

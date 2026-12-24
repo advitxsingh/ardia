@@ -46,11 +46,11 @@ async function writersOf(number, { pull, commits, team, owner }) {
   return [...writers.values()];
 }
 
-export async function missingCredits(notes, github) {
+export async function missingCredits(notes, github, checked = []) {
   const everywhere = creditsIn(notes);
   const thanks = notes.split("\n").flatMap((item) => {
     const here = creditsIn(item);
-    return here.map((credit) => ({ ...credit, here }));
+    return here.filter(({ number }) => !checked.includes(number)).map((credit) => ({ ...credit, here }));
   });
   const problems = [];
   for (let start = 0; start < thanks.length; start += AT_ONCE) {

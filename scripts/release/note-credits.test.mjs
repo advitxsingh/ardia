@@ -37,6 +37,11 @@ const CASES = [
 ];
 for (const [name, notes, expected] of CASES) test(name, async () => assert.deepEqual(await missingCredits(notes, github), expected));
 
+test("a PR a person has checked is skipped, and only that one", async () => {
+  const notes = `${thanks(["shivamhwp", 12910])}\n${thanks(["shivamhwp", 9913])}`;
+  assert.deepEqual(await missingCredits(notes, github, ["12910"]), ["#9913 thanks @shivamhwp, but it continues #8678: thank @deevee47"]);
+});
+
 test("many thanks are read in groups, and each problem is named once", async () => {
   let open = 0;
   let most = 0;
