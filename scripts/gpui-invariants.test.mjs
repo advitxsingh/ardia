@@ -283,12 +283,17 @@ test("getting a lost graphics device back never sleeps on the thread that draws 
 test("macOS attached tests wait for a drawable before asserting a draw, and wait for events instead of a short budget", () => {
   const attached = "third_party/gpui/gpui_platform/tests/attached_macos.rs";
   const files = [attached, ...rust("third_party/gpui/gpui_platform/tests/macos")];
-  const poolCheck = "own_window_fades_a_material_and_its_content_as_one_layer";
+  const draws = /(?:(wait_for_drawable\()[^]*?)?(\S)\s*\b([a-z_]+\.draw\((?:[^()]|\([^()]*\))*\))(?=\s*(\S))/g;
+  const unwaitedDraws = ({ name, body }) => [...body.matchAll(draws)].flatMap(([, waited, before, draw, after]) => {
+    const ignored = /[;{}]/.test(before) && after === ";";
+    const expectedToFail = before === "!";
+    const retried = after === "{";
+    return waited || ignored || expectedToFail || retried ? [] : [`${name}: ${draw}`];
+  });
   for (const path of files) {
-    const fns = rustFns(withoutComments(read(path))).filter((fn) => fn.name !== poolCheck);
-    assert.doesNotMatch(
-      fns.map((fn) => fn.body).join("\n"),
-      /assert!\(\s*[a-z_]+\.draw\(/,
+    assert.deepEqual(
+      rustFns(withoutComments(read(path))).flatMap(unwaitedDraws),
+      [],
       `${path}: assert a draw through drawn(), which waits for its drawable first; a draw that finds the fetch still out is skipped`,
     );
   }

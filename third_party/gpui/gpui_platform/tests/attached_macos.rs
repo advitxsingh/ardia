@@ -2793,7 +2793,7 @@ mod macos {
                 let mut scene = Scene::default();
                 scene.insert_primitive(solid_quad(scaled(0., 0., 200., 200.), gpui::red()));
                 scene.finish();
-                let drew = window.draw(&scene);
+                let drew = drawn(&*window, &scene);
                 let (presents_after, transactional) = presents();
                 seen.set(Some((
                     options.target_presented_at.is_none(),
@@ -2820,7 +2820,7 @@ mod macos {
             during_render, settled,
             "{source}: a render that moves the traffic lights leaves the buttons for its frame, or a screen refresh shows them at the new layout's spot over the old one"
         );
-        assert!(drew, "{source}: the frame draws");
+        assert!(drew, "{source}: the frame draws: {}", window.debug_state());
         assert!(
             with_transaction,
             "{source}: the frame that moves the buttons presents in the Core Animation transaction that moves them"
@@ -5220,7 +5220,7 @@ mod macos {
                 scene.pop_group();
             }
             scene.finish();
-            window.draw(&scene)
+            drawn(&*window, &scene)
         };
         let shows_layer = || {
             shown_classes(content_view)
@@ -5907,7 +5907,7 @@ mod macos {
                 if chrome {
                     scene.traffic_lights = Some((point(px(30.), px(26.)), 1.));
                 }
-                let drew = window.draw(&scene);
+                let drew = drawn(&*window, &scene);
                 let state = window.debug_state();
                 assert_eq!(state["composited_groups"]["frames"], u64::from(composited));
                 assert_eq!(state["composited_groups"]["link_frames_deferred"], 0);
@@ -5969,7 +5969,7 @@ mod macos {
                 let mut scene = Scene::default();
                 scene.insert_liquid_glass(region(1, scaled(40., 40., 400., 200.), None));
                 scene.finish();
-                let drew = window.draw(&scene);
+                let drew = drawn(&*window, &scene);
                 let before_hide = window.debug_state();
                 set_host_visible(&host, false);
                 let after_hide = window.debug_state();
@@ -6031,7 +6031,7 @@ mod macos {
                 scene.insert_primitive(undrawable_surface(scaled(600., 300., 16., 16.)));
             }
             scene.finish();
-            window.draw(&scene)
+            drawn(&*window, &scene)
         };
         let before = presents();
         let steps: [(&str, bool, bool, bool, u64, bool); 4] = [
@@ -6113,6 +6113,7 @@ mod macos {
             let mut scene = Scene::default();
             scene.insert_liquid_glass(region(1, scaled(x, 40., 200., 200.), None));
             scene.finish();
+            gpui_macos::wait_for_drawable(&*window).expect("a drawable to draw into");
             let started = std::time::Instant::now();
             let drew = window.draw(&scene);
             (drew, started.elapsed())
