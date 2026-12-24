@@ -93,7 +93,7 @@ ARDIA_SETUP=Ardia-<v>-windows-arm64-setup.exe scripts/test-lab/win11-vm.sh prepa
 
 ## Safety
 
-- A build Mac can limit what runs at once with a program `~/.config/ardia/build-gate`. `linux-vm.sh` and `win11-vm.sh` ask it before they start a VM and exit 75 when it refuses; `scripts/agent/locked cargo` asks it before each build.
+- A build Mac can limit what runs at once with a program `~/.config/ardia/build-gate`. `linux-vm.sh` and `win11-vm.sh` ask it before they start a VM and exit 75 when it refuses; `scripts/agent/locked cargo` asks it before each build. `scripts/agent/run` asks another Mac's program `build-gate ask WHO` (WHO is its `--as` name) before it copies anything there: exit 75 means no, and the text it prints should say who holds the Mac and until when. The run then stops (`--host`) or goes on to CI. In the other two questions the name is in `AC_LOCKED_AS`, when the caller gave one. A build started over SSH without these scripts isn't asked, so start builds on another Mac with `run --host`.
 - Never launch or modify an app under `/Applications`; both the shell scripts and `macos-check.mjs` refuse it.
 - Never touch live profiles or the keychain; runs write only under `~/test-lab`, `~/.ardia-lab`, and the VMs.
 - Kill only the pids a run started (`swtpm` and `qemu` record pid files); never kill by name.
