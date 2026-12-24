@@ -33,19 +33,35 @@ fn finished_download() -> ardia_state::downloads::Download {
     }
 }
 
-fn native_anchor(browser: &Browser) -> Option<[f32; 4]> {
+fn anchor_in(json: &str) -> Option<[f32; 4]> {
+    let json = serde_json::from_str::<serde_json::Value>(json).ok()?;
+    Some(std::array::from_fn(|i| {
+        json["anchor"][i].as_f64().unwrap_or(f64::NAN) as f32
+    }))
+}
+
+fn shown_anchor(browser: &Browser) -> Option<[f32; 4]> {
     browser
         .host
         .calls()
-        .into_iter()
-        .filter_map(|call| match call {
-            HostCall::ShowPopover(json) | HostCall::UpdatePopover(json) => {
-                serde_json::from_str::<serde_json::Value>(&json).ok()
-            }
+        .iter()
+        .rev()
+        .find_map(|call| match call {
+            HostCall::ShowPopover(json) => anchor_in(json),
             _ => None,
         })
-        .next_back()
-        .map(|json| std::array::from_fn(|i| json["anchor"][i].as_f64().unwrap_or(f64::NAN) as f32))
+}
+
+fn latest_anchor(browser: &Browser) -> Option<[f32; 4]> {
+    browser
+        .host
+        .calls()
+        .iter()
+        .rev()
+        .find_map(|call| match call {
+            HostCall::ShowPopover(json) | HostCall::UpdatePopover(json) => anchor_in(json),
+            _ => None,
+        })
 }
 
 fn points_at(anchor: [f32; 4], button: Bounds<Pixels>) -> bool {
@@ -91,7 +107,7 @@ fn downloads_opened_from_the_peeked_strip_point_at_its_button_and_hold_the_peek(
     browser.set_popover(cx, Some(Popover::Downloads));
     cx.run_until_parked();
     browser.redraw(cx);
-    let anchor = native_anchor(&browser).expect("Downloads opens as a native popover");
+    let anchor = shown_anchor(&browser).expect("Downloads opens as a native popover");
     assert!(
         points_at(anchor, button),
         "the popover's arrow anchors on the peeked strip's Downloads button: anchor {anchor:?}, button {button:?}"
@@ -139,7 +155,7 @@ fn open_downloads_follow_their_button_on_the_frame_after_it_moves(cx: &mut TestA
     browser.set_popover(cx, Some(Popover::Downloads));
     settle(&browser, cx);
     let before = browser.drawn(cx, "downloads-button");
-    let anchor = native_anchor(&browser).expect("Downloads opens as a native popover");
+    let anchor = latest_anchor(&browser).expect("Downloads opens as a native popover");
     assert!(points_at(anchor, before), "{anchor:?} {before:?}");
 
     let [width, height] = crate::window::DEFAULT_SIZE;
@@ -152,7 +168,7 @@ fn open_downloads_follow_their_button_on_the_frame_after_it_moves(cx: &mut TestA
         after.left() - before.left() > px(100.0),
         "widening the window moves the button: {before:?} {after:?}"
     );
-    let anchor = native_anchor(&browser).expect("Downloads stay native");
+    let anchor = latest_anchor(&browser).expect("Downloads stay native");
     assert!(
         points_at(anchor, after),
         "the open popover follows its button: anchor {anchor:?}, button {after:?}"
