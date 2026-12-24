@@ -423,7 +423,6 @@ impl CommandPanel {
                 if let Some((_, _, base)) = &self.base_actions {
                     self.actions.extend_from_slice(base);
                 }
-                open_file::retitle(&mut self.actions, state, window);
                 self.actions
                     .extend(window_actions(state, window).into_iter().map(prepare));
             });
@@ -900,6 +899,12 @@ impl CommandPanel {
                 return;
             };
             self.refresh_actions(state, cx);
+            open_file::retitle(
+                &mut self.actions,
+                state,
+                window,
+                self.action_window.as_ref(),
+            );
             Some(indexed)
         } else {
             None
@@ -2219,16 +2224,17 @@ mod tests {
         }
     }
 
+    fn open_file_row(panel: &CommandPanel) -> Option<String> {
+        panel.result.items.iter().find_map(|row| match row {
+            Suggestion::Action { id, title, .. } if id == "openFile" => Some(title.clone()),
+            _ => None,
+        })
+    }
+
     #[gpui::test]
     fn the_open_file_row_names_what_it_does_in_its_window(cx: &mut gpui::TestAppContext) {
         use crate::tests::support::{Browser, OpenWindow, chord};
 
-        let title = |panel: &CommandPanel| {
-            panel.result.items.iter().find_map(|row| match row {
-                Suggestion::Action { id, title, .. } if id == "openFile" => Some(title.clone()),
-                _ => None,
-            })
-        };
         for (peek, expected) in [(false, "Open File"), (true, "Open Peek as Tab")] {
             let browser = Browser::open(cx);
             if peek {
@@ -2236,7 +2242,7 @@ mod tests {
             }
             browser.keys(cx, "cmd-l");
             browser.typed(cx, "open file");
-            let shown = browser.view(cx, |view| title(view.panel()));
+            let shown = browser.view(cx, |view| open_file_row(view.panel()));
             assert_eq!(shown.as_deref(), Some(expected));
             browser.remove_window(cx);
         }
@@ -2246,8 +2252,54 @@ mod tests {
         cx.simulate_keystrokes(little.into(), &chord("cmd-l"));
         cx.simulate_input(little.into(), "open file");
         cx.run_until_parked();
-        let shown = little.read_view(cx, |view, _| title(view.panel()));
+        let shown = little.read_view(cx, |view, _| open_file_row(view.panel()));
         assert_eq!(shown.as_deref(), Some("Open in Ardia"));
+    }
+
+    #[gpui::test]
+    fn an_empty_split_pane_names_open_file_for_its_own_window(cx: &mut gpui::TestAppContext) {
+        let browser = crate::tests::support::Browser::open(cx);
+        let little = browser
+            .host
+            .open_window(
+                ardia_state::windows::WindowKind::LittleArdia,
+                Some("https://news.example/story"),
+            )
+            .expect("a little window");
+        browser.act(
+            cx,
+            ardia_state::Action::OpenSplitPane {
+                window: browser.window.clone(),
+                side: ardia_state::splits::SplitSide::Right,
+                url: None,
+            },
+        );
+        browser.redraw(cx);
+        assert_eq!(browser.state().focus_order.first(), Some(&little));
+        let empty = browser.active();
+        browser.typed(cx, "open file");
+        let shown = browser.view(cx, |view| {
+            open_file_row(&view.split_empty.panes[&empty].panel)
+        });
+        assert_eq!(shown.as_deref(), Some("Open File"));
+    }
+
+    #[gpui::test]
+    fn the_open_file_row_drops_the_peek_title_once_the_peek_is_gone(cx: &mut gpui::TestAppContext) {
+        use crate::tests::support::{Browser, setting};
+
+        let browser = Browser::open(cx);
+        setting(&browser, cx, "newTabOpens", "commandBar");
+        browser.open_peek(cx, "https://peeked.example/", None);
+        browser.keys(cx, "cmd-t");
+        browser.typed(cx, "open fil");
+        let shown = browser.view(cx, |view| open_file_row(view.panel()));
+        assert_eq!(shown.as_deref(), Some("Open Peek as Tab"));
+        let window = browser.window.clone();
+        browser.act(cx, ardia_state::Action::ClosePeek { window });
+        browser.typed(cx, "e");
+        let shown = browser.view(cx, |view| open_file_row(view.panel()));
+        assert_eq!(shown.as_deref(), Some("Open File"));
     }
 
     #[test]
