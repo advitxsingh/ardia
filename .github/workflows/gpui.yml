@@ -226,7 +226,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git rev-parse --verify HEAD^2 >/dev/null
             changed=$(git diff --name-only HEAD^1 HEAD)
-            if ! grep -Eq '^(crates/|scripts/ci/(gpui-|metal-)|third_party/gpui/(gpui_apple/build\.rs|[^/]+/Cargo\.toml)$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
+            if ! grep -Eq '^(Cargo\.toml$|crates/|scripts/ci/(gpui-|metal-)|third_party/gpui/(gpui_apple/build\.rs|[^/]+/Cargo\.toml)$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
               run_planner_tests=false
             fi
           fi
