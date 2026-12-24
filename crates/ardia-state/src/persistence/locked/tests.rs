@@ -218,12 +218,17 @@ fn a_damaged_session_waits_for_backups_that_can_t_be_listed_yet() {
         assert_eq!(loaded.report.source, source);
         assert_eq!(loaded.report.backups_unlisted, None);
     };
-    for released_at in [1, PAUSES / 2, PAUSES] {
-        let locked = locked(&files, "", folder, released_at);
+    let unlisted = |released_at| {
+        let mut locked = locked(&files, "", folder, released_at);
+        locked.data.locks.held = platform::held_by_another_program;
+        locked
+    };
+    for released_at in 1..=PAUSES {
+        let locked = unlisted(released_at);
         opened(&locked.data);
         assert_eq!(locked.pauses.lock().len(), released_at);
     }
-    let locked = locked(&files, "", folder, usize::MAX);
+    let locked = unlisted(usize::MAX);
     let fresh = load(&locked.data, LoadOptions::default(), NOW, |data| (data, 0));
     assert_eq!(fresh.report.source, SessionSource::Fresh);
     assert!(fresh.report.problem.is_some());
