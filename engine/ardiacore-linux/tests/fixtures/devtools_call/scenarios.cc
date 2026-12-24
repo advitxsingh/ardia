@@ -43,6 +43,10 @@ struct Tab {
   std::string answer = "none";
 
   Tab() { contents.host = &host; }
+  ~Tab() {
+    contents.data.reset();
+    Drain();
+  }
   void Call() {
     ardia::CallDevTools(&contents, "Runtime.evaluate", base::DictValue(), std::nullopt,
                         [this](std::optional<base::DictValue> result, std::optional<std::string> error) {
@@ -93,6 +97,10 @@ void AnUnknownPageIsKept() {
 void ADiscardAnswersAPendingCall() {
   Tab tab;
   tab.Call();
+  tab.contents.Discard(true);
+  Drain();
+  CHECK(tab.host.IsAttached());
+  CHECK(tab.answer == "none");
   tab.contents.Discard();
   CHECK(!tab.host.IsAttached());
   Drain();

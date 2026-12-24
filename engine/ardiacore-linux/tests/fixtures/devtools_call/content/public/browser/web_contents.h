@@ -18,6 +18,7 @@ class WebContentsObserver {
   explicit WebContentsObserver(WebContents* contents);
   virtual ~WebContentsObserver();
   virtual void WasDiscarded() {}
+  WebContents* web_contents() const { return contents_; }
 
  private:
   WebContents* contents_;
@@ -30,6 +31,7 @@ struct UserData {
 class WebContents {
  public:
   bool destroying = false;
+  bool discarded = false;
   scoped_refptr<DevToolsAgentHost> host;
   std::vector<WebContentsObserver*> observers;
   std::unique_ptr<UserData> data;
@@ -37,7 +39,9 @@ class WebContents {
 
   ~WebContents() { data.reset(); }
   bool IsBeingDestroyed() const { return destroying; }
-  void Discard() {
+  bool WasDiscarded() const { return discarded; }
+  void Discard(bool navigation_about_to_commit = false) {
+    discarded = !navigation_about_to_commit;
     for (WebContentsObserver* observer : std::vector(observers)) {
       observer->WasDiscarded();
     }

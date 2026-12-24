@@ -97,6 +97,7 @@ test("real pull requests: macOS and UI crate changes run a few modules, engine, 
     scope(["engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py"], files, globs),
     [
       "engine/ardiacore-linux/tests/test_contract.py",
+      "engine/ardiacore-linux/tests/test_devtools_call.py",
       "engine/ardiacore-linux/tests/test_extensions.py",
       "engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py",
       "engine/patches/build/tests/test_bookmark_sync_key.py",

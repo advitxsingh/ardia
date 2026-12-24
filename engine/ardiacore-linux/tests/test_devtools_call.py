@@ -81,7 +81,9 @@ bool KeptByDevTools(const PageNode* page_node) {{ return {condition}; }}
                 built = list(pool.map(lambda source, out: compiler('-c', str(source), '-o', out), sources, objects))
             for step in (*built, compiler(*objects, '-o', str(binary))):
                 self.assertEqual(step.returncode, 0, step.stderr)
-            ran = subprocess.run([str(binary)], text=True, timeout=60, capture_output=True)
+            options = ':'.join(filter(None, [os.environ.get('ASAN_OPTIONS'), 'detect_stack_use_after_return=1']))
+            ran = subprocess.run([str(binary)], text=True, timeout=60, capture_output=True,
+                                 env={**os.environ, 'ASAN_OPTIONS': options})
             self.assertEqual((ran.returncode, ran.stdout), (0, 'ok\n'), ran.stderr)
 
 

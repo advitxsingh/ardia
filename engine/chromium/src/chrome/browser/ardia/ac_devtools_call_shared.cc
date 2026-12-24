@@ -133,6 +133,9 @@ class DevToolsCaller : public content::DevToolsAgentHostClient,
   }
 
   void WasDiscarded() override {
+    if (!web_contents()->WasDiscarded()) {
+      return;
+    }
     if (scoped_refptr<content::DevToolsAgentHost> host = std::move(host_)) {
       host->DetachClient(this);
     }
