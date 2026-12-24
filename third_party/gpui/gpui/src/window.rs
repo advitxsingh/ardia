@@ -8472,6 +8472,15 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn with_replayed_scroll<R>(&mut self, prepaint: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.debug_assert_prepaint();
+        let outer = mem::replace(&mut self.fast_layers.replay_scrolls, true);
+        let result = prepaint(self);
+        self.fast_layers.replay_scrolls = outer;
+        result
+    }
+
+    #[allow(missing_docs)]
     pub fn with_scroll_blur<R>(
         &mut self,
         bounds: Bounds<Pixels>,
@@ -10071,6 +10080,10 @@ impl Window {
         let snapped_offset = self.pixel_snap_point(self.element_offset());
         bounds.origin += snapped_offset;
         bounds
+    }
+
+    pub(crate) fn layout_children(&self, layout_id: LayoutId) -> Vec<LayoutId> {
+        self.layout_engine.as_ref().unwrap().children(layout_id)
     }
 
     /// This method should be called during `prepaint`. You can use
