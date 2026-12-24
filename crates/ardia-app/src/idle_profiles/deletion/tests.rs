@@ -427,14 +427,13 @@ fn a_container_whose_deletion_fails_once_goes_at_the_next_launch() {
         service: DELETE_CONTAINER.into(),
         message: "busy".into(),
     };
+    let still_here = "Ardia couldn't delete the data of “Personal”. It's still on this computer";
     for (answer, toasts) in [
         (Ok(json!({})), Vec::new()),
+        (Err(refused), vec![still_here.to_owned()]),
         (
-            Err(refused),
-            vec![
-                "Ardia couldn't delete the data of “Personal”. It's still on this computer"
-                    .to_owned(),
-            ],
+            Err(EngineError::Unsupported("delete a container")),
+            vec![still_here.to_owned()],
         ),
         (
             Err(EngineError::Cancelled),

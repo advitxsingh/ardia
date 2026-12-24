@@ -63,7 +63,7 @@ impl Tx<'_> {
                 }
                 left.containers
                     .retain(|id| !finished.containers.contains(id));
-                left.chromium_done =
+                left.chromium_done |=
                     left.containers.is_empty() && (finished.whole_folder || !left.whole_folder);
                 !left.chromium_done || !left.extra.is_empty()
             });
@@ -361,6 +361,13 @@ mod tests {
         assert_eq!(noted(&store), json!([whole]));
         store.profile_data_deleted(&everything).unwrap();
         assert_eq!(noted(&store), Value::Null);
+
+        whole["webkit"] = json!("waiting");
+        let store = with_notes(json!([whole]));
+        store.profile_data_deleted(&everything).unwrap();
+        store.profile_data_deleted(&container).unwrap();
+        whole["chromiumDone"] = json!(true);
+        assert_eq!(noted(&store), json!([whole]));
     }
 
     #[test]

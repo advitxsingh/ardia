@@ -344,10 +344,8 @@ impl AppCoordinator {
             let answer = deleted.await.unwrap_or(Err(EngineError::Cancelled));
             let gone = on_disk.map(|folder| matches!(folder.try_exists(), Ok(false)));
             match (answer, gone) {
-                (Err(EngineError::Unsupported(_)), _) | (_, Some(true)) | (Ok(()), None) => {
-                    DataLeft::Nothing
-                }
-                (Ok(()), Some(false)) => DataLeft::StillOnDisk,
+                (Err(EngineError::Unsupported(_)), None) | (_, Some(true)) => DataLeft::Nothing,
+                (Ok(()), _) => DataLeft::StillOnDisk,
                 (Err(problem), _) => DataLeft::after(&problem),
             }
         }
