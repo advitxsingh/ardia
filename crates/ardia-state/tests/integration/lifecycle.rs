@@ -912,7 +912,8 @@ fn a_page_in_little_ardia_opens_its_new_tabs_behind_in_a_main_window() {
     assert_eq!(e.s().windows[&opened].kind, WindowKind::Main);
     assert_eq!(e.w.order(&opened), vec![alone.clone()]);
     assert_eq!(e.w.active(&opened), alone);
-    assert_eq!(e.s().focus_order, focus);
+    let last = e.s().focus_order.split_last();
+    assert_eq!(last, Some((&opened, focus.as_slice())));
 
     let own = e.w.open_tab(&little, "own.com");
     assert_eq!(e.tab_of(&own).window_id, little);

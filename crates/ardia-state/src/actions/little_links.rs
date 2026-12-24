@@ -45,6 +45,8 @@ impl Tx<'_> {
             return self.new_tab(&main, spec);
         }
         let (created, _) = self.open_bare_window(WindowKind::Main, Some(profile), None, false);
+        Arc::make_mut(&mut self.s.focus_order).push(created.clone());
+        self.out.changes.note(Topics::FOCUS, false);
         let tab = self.new_tab(&created, spec)?;
         self.activate(&tab);
         self.out.window = Some(created);
