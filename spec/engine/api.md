@@ -783,7 +783,11 @@ The Linux host sends `appLinkShown {windowHandle, activationToken?}` when a link
 (`--app=` or an installed app) opens a foreground tab in one of Ardia's windows, and the app brings that window
 forward. `activationToken` is the Wayland activation token Chromium made from the press in the app window; X11 has
 none. The host decides as the tab is inserted, from the page that opened it, and uses that decision for the next show
-request only, so a page Ardia hosts never causes this event. A middle-click or another background tab doesn't either.
+request only. It sends the event once the token has come back and the app has adopted the tab, after the `tab.create`
+reply, and `windowHandle` is the window the tab was adopted into: Chromium may first put it in a browser of a hidden
+window or in one of its own. A tab whose opener is a page Ardia hosts doesn't cause this event, and neither does a
+middle-click or another background tab. Script in a hosted page that can reach a live app window of its own origin can
+still open a tab as that window (`opener.open()`), which counts as the app window's link while that window is active.
 
 ## Questions
 

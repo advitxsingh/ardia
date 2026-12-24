@@ -46,6 +46,7 @@ APP_LINK_PROGRAM = r'''
 #include <cassert>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -61,16 +62,13 @@ struct WebContents {
   WebContents* opener = nullptr;
   WindowOpenDisposition disposition = WindowOpenDisposition::kNewForegroundTab;
   std::string key{};
+  bool closed = false;
   WindowOpenDisposition GetOriginalWindowOpenDisposition() const { return disposition; }
   WebContents* GetFirstWebContentsInLiveOriginalOpenerChain() { return opener; }
   WebContents* GetWeakPtr() { return this; }
 };
 }
-struct Pointer {
-  content::WebContents* contents = nullptr;
-  Pointer(content::WebContents* value = nullptr) : contents(value) {}
-  content::WebContents* get() const { return contents; }
-};
+std::set<content::WebContents*> gone;
 struct BaseWindow {
   bool active = false;
   bool IsActive() const { return active; }
@@ -81,21 +79,24 @@ struct TabStripModel {
 };
 struct BrowserWindowInterface {
   enum Type { TYPE_NORMAL, TYPE_APP };
+  TabStripModel strip;
+  TabStripModel* GetTabStripModel() const { return const_cast<TabStripModel*>(&strip); }
 };
 struct Browser : BrowserWindowInterface {
   Type type = TYPE_NORMAL;
   BaseWindow window;
-  TabStripModel strip;
   Type GetType() const { return type; }
   BaseWindow* GetWindow() { return &window; }
-  TabStripModel* GetTabStripModel() const { return const_cast<TabStripModel*>(&strip); }
 };
 struct AppTabObserver {
   std::string name;
+  bool closed = false;
   const std::string& key() const { return name; }
+  bool closed_by_host() const { return closed; }
   static const AppTabObserver* FromWebContents(content::WebContents* contents) {
     static AppTabObserver observer;
     observer.name = contents->key;
+    observer.closed = contents->closed;
     return &observer;
   }
 };
@@ -106,14 +107,21 @@ struct PictureInPictureWindowManager {
   }
   content::WebContents* GetWebContents() { return nullptr; }
 };
-std::function<void(std::string)> pending;
+std::vector<std::function<void(std::string)>> pending;
 namespace base {
 template <class T>
-std::function<void(std::string)> BindOnce(void (T::*run)(uint64_t, std::string), T* host, uint64_t parent) {
-  return [=](std::string token) { (host->*run)(parent, std::move(token)); };
+struct WeakPtr {
+  T* target = nullptr;
+  WeakPtr(T* value = nullptr) : target(value) {}
+  T* get() const { return gone.count(target) ? nullptr : target; }
+  explicit operator bool() const { return get() != nullptr; }
+};
+template <class T, class Link>
+std::function<void(std::string)> BindOnce(void (T::*run)(WeakPtr<Link>, std::string), T* host, Link* link) {
+  return [=](std::string token) { (host->*run)(link, std::move(token)); };
 }
 namespace nix {
-void CreateXdgActivationToken(std::function<void(std::string)> done) { pending = std::move(done); }
+void CreateXdgActivationToken(std::function<void(std::string)> done) { pending.push_back(std::move(done)); }
 }
 }
 namespace linux_app {
@@ -133,10 +141,21 @@ struct LinuxAppHost {
   };
   std::map<Browser*, Hosted> hosted_;
   Windows attached_windows_;
-  Pointer app_link_;
+  base::WeakPtr<content::WebContents> app_link_;
+  base::WeakPtr<content::WebContents> shown_app_link_;
+  std::optional<std::string> app_link_token_;
   Factory weak_factory_{this};
   std::vector<std::string> events;
   Browser* BrowserOf(content::WebContents* contents) const { return contents->browser; }
+  uint64_t ParentOfBrowser(Browser* browser) const {
+    auto found = hosted_.find(browser);
+    return found == hosted_.end() ? 0 : found->second.parent;
+  }
+  void Adopt(content::WebContents* contents, Browser& target) {
+    contents->browser = &target;
+    contents->key = "adopted";
+    SendAppLink();
+  }
   void Emit(std::string_view topic, base::DictValue payload) {
     std::string line = std::string(topic) + " " + *payload.FindString("event");
     for (const char* field : {"key", "windowHandle", "activationToken"}) {
@@ -163,48 +182,105 @@ int main() {
   host.attached_windows_.handles = {7};
   WebContents app_page{.browser = &app};
   WebContents ardia_page{.browser = &ardia, .key = "t1"};
-  const auto shows = [&](WebContents opened, const char* token = "press", bool detach = false) {
+  Browser first;
+  enum class Order { kTokenFirst, kAdoptFirst, kRefused, kClosed };
+  const auto shows = [&](Browser& opens_in, WebContents opened, Order order, const char* token = "press") {
+    const auto done = [&] {
+      for (auto& reply : std::exchange(pending, {})) reply(token);
+    };
     host.events.clear();
-    pending = nullptr;
-    host.Insert(ardia, &opened);
+    pending.clear();
+    gone.clear();
+    host.Insert(opens_in, &opened);
     for (int request = 0; request < 2; ++request) {
-      assert(host.PresentsHostedPage(&ardia, true));
-      if (detach) host.attached_windows_.handles.clear();
-      if (auto done = std::exchange(pending, nullptr)) done(token);
+      assert(host.PresentsHostedPage(&opens_in, true) == host.hosted_.contains(&opens_in));
     }
-    host.attached_windows_.handles = {host.hosted_[&ardia].parent};
+    assert(pending.size() <= 1);
+    if (order != Order::kAdoptFirst) done();
+    assert(host.events.empty());
+    if (order == Order::kRefused) {
+      gone.insert(&opened);
+      host.SendAppLink();
+    } else {
+      opened.closed = order == Order::kClosed;
+      host.Adopt(&opened, ardia);
+      done();
+      host.SendAppLink();
+    }
+    gone.insert(&opened);
     return host.events;
   };
-  assert(shows({.opener = &app_page}) == Events{"bridge appLinkShown 7 press"});
-  assert(shows({.opener = &app_page}, "") == Events{"bridge appLinkShown 7"});
-  assert(shows({.opener = &app_page}, "press", true).empty());
-  assert(shows({.opener = &ardia_page}).empty());
-  assert(shows({}).empty());
-  assert(shows({.opener = &app_page, .disposition = WindowOpenDisposition::kNewBackgroundTab}).empty());
-  assert(shows({.opener = &app_page, .disposition = WindowOpenDisposition::kUnknown}).empty());
-  assert((shows({.opener = &app_page, .key = "t2"}) == Events{"bridge activation t2", "bridge activation t2"}));
+  const uint64_t hidden = uint64_t{1} << 62;
+  const Events sent{"bridge appLinkShown 7 press"};
+  for (const uint64_t parent : {uint64_t{7}, hidden, uint64_t{0}}) {
+    host.hosted_.erase(&first);
+    if (parent) host.hosted_[&first].parent = parent;
+    host.attached_windows_.handles = {7, hidden};
+    for (const Order order : {Order::kTokenFirst, Order::kAdoptFirst}) {
+      assert(shows(first, {.opener = &app_page}, order) == sent);
+      assert(shows(first, {.opener = &app_page}, order, "") == Events{"bridge appLinkShown 7"});
+      host.attached_windows_.handles = {hidden};
+      assert(shows(first, {.opener = &app_page}, order).empty());
+      host.attached_windows_.handles = {7, hidden};
+      host.hosted_[&ardia].parent = hidden;
+      assert(shows(first, {.opener = &app_page}, order).empty());
+      host.hosted_[&ardia].parent = 7;
+      assert(shows(first, {.opener = &ardia_page}, order).empty());
+      assert(shows(first, {}, order).empty());
+      for (const auto disposition : {WindowOpenDisposition::kNewBackgroundTab, WindowOpenDisposition::kUnknown}) {
+        assert(shows(first, {.opener = &app_page, .disposition = disposition}, order).empty());
+      }
+      app.window.active = false;
+      assert(shows(first, {.opener = &app_page}, order).empty());
+      app.window.active = true;
+      app.type = BrowserWindowInterface::TYPE_NORMAL;
+      assert(shows(first, {.opener = &app_page}, order).empty());
+      app.type = BrowserWindowInterface::TYPE_APP;
+      host.hosted_[&app].parent = 8;
+      assert(shows(first, {.opener = &app_page}, order).empty());
+      host.hosted_.erase(&app);
+    }
+    assert(shows(first, {.opener = &app_page}, Order::kRefused).empty());
+    assert(shows(first, {.opener = &app_page}, Order::kClosed).empty());
+  }
 
+  const auto reset = [&] {
+    host.events.clear();
+    pending.clear();
+    gone.clear();
+  };
+  reset();
+  WebContents adopted{.opener = &app_page, .key = "t2"};
+  host.Insert(ardia, &adopted);
+  assert(host.PresentsHostedPage(&ardia, true) && host.PresentsHostedPage(&ardia, true) && pending.empty());
+  assert((host.events == Events{"bridge activation t2", "bridge activation t2"}));
+
+  reset();
   WebContents link{.opener = &app_page};
-  host.events.clear();
   host.Insert(ardia, &link);
   WebContents later{.opener = &ardia_page};
   host.Insert(ardia, &later);
   later.opener = &app_page;
-  assert(host.PresentsHostedPage(&ardia, true) && !pending);
+  assert(host.PresentsHostedPage(&ardia, true) && pending.empty());
   assert(!host.PresentsHostedPage(&app, true) && !host.PresentsHostedPage(&ardia, false));
 
-  app.window.active = false;
-  assert(shows({.opener = &app_page}).empty());
-  app.window.active = true;
-  app.type = BrowserWindowInterface::TYPE_NORMAL;
-  assert(shows({.opener = &app_page}).empty());
-  app.type = BrowserWindowInterface::TYPE_APP;
-  host.hosted_[&app].parent = 8;
-  assert(shows({.opener = &app_page}).empty());
-  host.hosted_.erase(&app);
-  host.hosted_[&ardia].parent = uint64_t{1} << 62;
-  host.attached_windows_.handles = {uint64_t{1} << 62};
-  assert(shows({.opener = &app_page}).empty());
+  host.Insert(ardia, &link);
+  ardia.strip.active = &ardia_page;
+  assert(host.PresentsHostedPage(&ardia, true));
+  ardia.strip.active = &link;
+  assert(host.PresentsHostedPage(&ardia, true) && pending.empty());
+  host.events.clear();
+
+  host.Insert(ardia, &link);
+  assert(host.PresentsHostedPage(&ardia, true));
+  host.Insert(ardia, &later);
+  assert(host.PresentsHostedPage(&ardia, true) && pending.size() == 2);
+  pending[0]("old");
+  host.Adopt(&link, ardia);
+  host.Adopt(&later, ardia);
+  assert(host.events.empty());
+  pending[1]("new");
+  assert(host.events == Events{"bridge appLinkShown 7 new"});
 }
 '''
 
@@ -635,7 +711,11 @@ Log("stop_fn_(now)", 'x', 1'000);
     def test_only_a_link_from_the_focused_app_window_brings_ardia_forward(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         methods = '\n'.join(method(host, signature) for signature in (
-            '  bool PresentsHostedPage(', '  bool OpenedByFocusedApp(', '  void ShowAppLink('))
+            '  bool PresentsHostedPage(', '  bool OpenedByFocusedApp(', '  void RequestAppLinkToken(',
+            '  void TakeAppLinkToken(', '  void SendAppLink('))
+        create = method(host, '  void CreateTab(')
+        self.assertEqual(create.count('SendAppLink();'), 1)
+        self.assertIn('reply.SendDict(std::move(result));\n      SendAppLink();', create[create.index('core_.SetTab(key, offered);'):])
         noted = method(host, '  void NoteOpenedTab(')
         mark = 'app_link_ = OpenedByFocusedApp(contents) ? contents->GetWeakPtr() : nullptr;'
         self.assertLess(noted.index('core_.NoteOffer('), noted.index(mark))

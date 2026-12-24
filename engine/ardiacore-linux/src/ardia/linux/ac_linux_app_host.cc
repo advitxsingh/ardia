@@ -1196,6 +1196,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (!activate || !window) {
       return false;
     }
+    RequestAppLinkToken(window->GetTabStripModel()->GetActiveWebContents());
     for (const auto& [browser, hosted] : hosted_) {
       if (browser != window) {
         continue;
@@ -1204,8 +1205,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
           browser->GetTabStripModel()->GetActiveWebContents();
       const AppTabObserver* observer =
           active ? AppTabObserver::FromWebContents(active) : nullptr;
-      const bool app_link =
-          active && std::exchange(app_link_, nullptr).get() == active;
       if (observer && !observer->key().empty()) {
         const bool pip =
             PictureInPictureWindowManager::GetInstance()->GetWebContents() ==
@@ -1214,10 +1213,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
                            .Set("event", "activation")
                            .Set("key", observer->key())
                            .Set("reason", pip ? "pictureInPicture" : "page"));
-      } else if (app_link) {
-        base::nix::CreateXdgActivationToken(
-            base::BindOnce(&LinuxAppHost::ShowAppLink,
-                           weak_factory_.GetWeakPtr(), hosted.parent));
       }
       return true;
     }
@@ -2224,6 +2219,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       base::DictValue result;
       result.Set("tab", AppTabObserver::TabIdOf(offered));
       reply.SendDict(std::move(result));
+      SendAppLink();
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
@@ -3503,8 +3499,39 @@ class LinuxAppHost : public BrowserCollectionObserver,
            app->GetWindow()->IsActive();
   }
 
-  void ShowAppLink(uint64_t parent, std::string token) {
-    if (!attached_windows_.Contains(parent) ||
+  void RequestAppLinkToken(content::WebContents* shown) {
+    content::WebContents* link = std::exchange(app_link_, nullptr).get();
+    const AppTabObserver* observer =
+        link ? AppTabObserver::FromWebContents(link) : nullptr;
+    if (!link || link != shown || (observer && !observer->key().empty())) {
+      return;
+    }
+    shown_app_link_ = link->GetWeakPtr();
+    app_link_token_.reset();
+    base::nix::CreateXdgActivationToken(
+        base::BindOnce(&LinuxAppHost::TakeAppLinkToken,
+                       weak_factory_.GetWeakPtr(), link->GetWeakPtr()));
+  }
+
+  void TakeAppLinkToken(base::WeakPtr<content::WebContents> link,
+                        std::string token) {
+    if (link && link.get() == shown_app_link_.get()) {
+      app_link_token_ = std::move(token);
+      SendAppLink();
+    }
+  }
+
+  void SendAppLink() {
+    content::WebContents* link = shown_app_link_.get();
+    const AppTabObserver* observer =
+        link ? AppTabObserver::FromWebContents(link) : nullptr;
+    if (!app_link_token_ || !observer || observer->key().empty()) {
+      return;
+    }
+    shown_app_link_ = nullptr;
+    std::string token = *std::exchange(app_link_token_, std::nullopt);
+    const uint64_t parent = ParentOfBrowser(BrowserOf(link));
+    if (observer->closed_by_host() || !attached_windows_.Contains(parent) ||
         linux_app::IsHiddenParent(parent)) {
       return;
     }
@@ -3662,6 +3689,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<uint64_t, Browser*> extension_view_browsers_;
   ardia::desktop::DesktopHostCore core_;
   base::WeakPtr<content::WebContents> app_link_;
+  base::WeakPtr<content::WebContents> shown_app_link_;
+  std::optional<std::string> app_link_token_;
   std::map<Profile*, std::string> profile_names_;
   std::map<uint64_t, std::string> keyboard_wanted_;
   linux_app::ExtensionWindows extension_windows_{*this};
