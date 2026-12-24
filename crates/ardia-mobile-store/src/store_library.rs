@@ -223,21 +223,36 @@ impl Store {
     }
 
     pub fn delete_history_range(&self, from_ms: i64, to_ms: i64) -> StoreResult<u64> {
-        let removed = self
-            .db
-            .write(move |tx| history::delete_range(tx, from_ms, to_ms))?;
+        let (removed, addresses) = self.db.write(move |tx| {
+            Ok((
+                history::delete_range(tx, from_ms, to_ms)?,
+                downloads::clear_addresses_in(tx, from_ms, to_ms)?,
+            ))
+        })?;
         self.emit(StoreEvent::HistoryChanged {
             change: history::HistoryChange::RemovedRange { from_ms, to_ms },
         });
+        self.emit_cleared_addresses(addresses);
         Ok(removed)
     }
 
     pub fn clear_history(&self) -> StoreResult<u64> {
-        let removed = self.db.write(history::delete_all)?;
+        let (removed, addresses) = self
+            .db
+            .write(|tx| Ok((history::delete_all(tx)?, downloads::clear_addresses(tx)?)))?;
         self.emit(StoreEvent::HistoryChanged {
             change: history::HistoryChange::Reset,
         });
+        self.emit_cleared_addresses(addresses);
         Ok(removed)
+    }
+
+    fn emit_cleared_addresses(&self, cleared: u64) {
+        if cleared > 0 {
+            self.emit(StoreEvent::DownloadsChanged {
+                change: downloads::DownloadsChange::Reset,
+            });
+        }
     }
 
     pub fn prune_history(&self, now: i64) -> StoreResult<u64> {

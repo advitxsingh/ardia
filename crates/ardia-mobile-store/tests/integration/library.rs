@@ -436,6 +436,98 @@ fn downloads_page_newest_first_and_report_each_change() {
     );
 }
 
+const SECRET: &str = "https://me:pass@files.example:8443/private/a.zip?token=1#part";
+const SITE: &str = "https://files.example:8443";
+
+fn put_as(store: &Store, id: &str, started_ms: i64, state: DownloadState, source_url: &str) {
+    let record = DownloadRecord {
+        source_url: source_url.to_owned(),
+        state,
+        ..download(id, started_ms)
+    };
+    store.put_download(&record).unwrap();
+}
+
+fn addresses(store: &Store) -> Vec<String> {
+    let mut records = store.downloads(100).unwrap();
+    records.reverse();
+    records
+        .into_iter()
+        .map(|record| record.source_url)
+        .collect()
+}
+
+fn download_resets(seen: &Mutex<Vec<StoreEvent>>) -> usize {
+    let reset = StoreEvent::DownloadsChanged {
+        change: DownloadsChange::Reset,
+    };
+    seen.lock().iter().filter(|event| **event == reset).count()
+}
+
+#[test]
+fn clearing_all_history_blanks_every_download_address_and_keeps_the_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, seen) = watched_store(dir.path());
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
+    store.clear_history().unwrap();
+    assert_eq!(addresses(&store), ["", ""]);
+    assert_eq!(download_resets(&seen), 1);
+}
+
+#[test]
+fn clearing_a_range_blanks_only_the_downloads_started_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, seen) = watched_store(dir.path());
+    for (id, started_ms) in [("d1", 9), ("d2", 10), ("d3", 19), ("d4", 20)] {
+        put_as(&store, id, started_ms, DownloadState::Failed, SECRET);
+    }
+    store.delete_history_range(10, 20).unwrap();
+    assert_eq!(addresses(&store), [SECRET, "", "", SECRET]);
+    assert_eq!(download_resets(&seen), 1);
+}
+
+#[test]
+fn a_download_that_ends_after_a_clear_does_not_bring_its_address_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    put_as(&store, "d1", 1, DownloadState::Running, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Running, SECRET);
+    store.clear_history().unwrap();
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
+    assert_eq!(addresses(&store), ["", ""]);
+}
+
+#[test]
+fn a_finished_download_keeps_only_its_site_and_a_failed_one_can_still_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    let blob = "blob:https://files.example/0f8f";
+    put_as(&store, "d1", 1, DownloadState::Running, SECRET);
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Finished, blob);
+    put_as(&store, "d3", 3, DownloadState::Failed, SECRET);
+    assert_eq!(addresses(&store), [SITE, "", SECRET]);
+}
+
+#[test]
+fn opening_a_store_shortens_the_finished_addresses_an_older_build_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = watched_store(dir.path());
+    put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
+    put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
+    store.close().unwrap();
+    drop(store);
+    let side =
+        rusqlite::Connection::open(dir.path().join(ardia_mobile_store::DATABASE_FILE)).unwrap();
+    side.execute("UPDATE downloads SET source_url = ?1", [SECRET])
+        .unwrap();
+    drop(side);
+    let (reopened, _) = watched_store(dir.path());
+    assert_eq!(addresses(&reopened), [SITE, SECRET]);
+}
+
 #[test]
 fn a_visit_cursor_is_exclusive() {
     let dir = tempfile::tempdir().unwrap();

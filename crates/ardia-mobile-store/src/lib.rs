@@ -230,6 +230,7 @@ impl Store {
             tab_groups::prune_stored(tx)?;
             Ok(())
         })?;
+        db.writer().enqueue(downloads::shorten_finished_addresses)?;
         let mut tabs_data = TabsData::launch(open, archived);
         tabs_data.received_keys.extend(received);
         Ok(Self {
