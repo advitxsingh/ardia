@@ -6,12 +6,22 @@ pub(super) fn owns_page(t: &Tab) -> bool {
     t.page.has_page() || t.page.wake.is_some()
 }
 
+fn opened_where_created(t: &Tab) -> bool {
+    t.pin_key.is_none() && !t.unseen
+}
+
+pub(super) fn take_own_key(t: &mut Tab, key: &str) {
+    if opened_where_created(t) {
+        t.count_as_opened();
+    }
+    t.pin_key = Some(key.to_owned());
+}
+
 pub(super) fn opened_but_unloaded(t: &Tab) -> bool {
-    let opened_where_created = t.pin_key.is_none() && !t.unseen;
     !owns_page(t)
         && holder_of_page(Some(t)).is_none()
         && holds_address(t)
-        && (was_opened(t) || opened_where_created)
+        && (was_opened(t) || opened_where_created(t))
 }
 
 pub(super) fn unloaded_at_own_address<'t>(

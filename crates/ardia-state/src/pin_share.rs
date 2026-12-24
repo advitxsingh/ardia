@@ -624,6 +624,9 @@ pub fn settle_shared_pins(next: &BrowserState, prev: &BrowserState) -> Option<Br
             let shown = shown_in(s, &t) && !t.url.is_empty();
             out.frozen_count -= 1;
             let mut freed = (*t).clone();
+            if shown && crate::groups::in_pinned_group(&s.groups, t.id.as_str()) {
+                freed.count_as_opened();
+            }
             freed.page = if shown {
                 woken_page(&t)
             } else {

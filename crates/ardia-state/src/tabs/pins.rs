@@ -69,6 +69,10 @@ impl Tab {
         self.pin_key.as_deref().unwrap_or(self.id.as_str())
     }
 
+    pub(crate) fn count_as_opened(&mut self) {
+        self.last_active_at = self.last_active_at.max(self.created_at.saturating_add(1));
+    }
+
     pub fn pin_home(&self) -> &str {
         first_pin_address(self.pinned_url.as_deref(), &self.url).unwrap_or_default()
     }

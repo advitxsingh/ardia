@@ -31,6 +31,10 @@ The Cargo command runs 30 harnesses. CI runs them in two parts, `state-windows` 
 - Agent tab forks (`agent_forks`) check that the fork rule refuses every private source and admits only a Peek-free tab with a page in a normal window or Little Ardia, and that over an arbitrary recorded fork among three tab ids a tab never recorded as a clone is never closable or released, releasing a connection takes exactly its tethered clone, recording refuses a clone of itself or a known tab, and closing a source unlinks it while closing a clone forgets it. `cargo test -p ardia-state --lib agent_forks` walks every three-step mix of records, closes, releases and close sweeps, and checks on a real store that a background fork in every layout of up to two windows with three tabs keeps focus, every active tab and its source unchanged.
 The standalone command runs the thirty-first proof. It includes the production group unload decision with a model of one window, one visible pane and two group members. It varies tab availability, collapsed state and both minus-button modes. The single-element set checks that only one tab is visible.
 
+## Opened folder copies
+
+A tab counts as opened once `last_active_at` is later than `created_at`. `Tab::count_as_opened` therefore sets it at least 1 ms after creation when a page loads in a pinned folder without a click, or when a tab opened in the foreground gets a new pin key, so ungrouping a shared folder keeps its page (#16036).
+
 ## Desktop lifecycles
 
 See [Desktop transition proofs](../ardia-ui/proofs/README.md) for the related fullscreen, focus, drag and group confirmation harnesses. Run `cargo test -p ardia-state --test model_check desktop::` for reducer traces covering tab selection and transfer, rejected group moves, Little Ardia promotion, and split closure with Peek and Cast.

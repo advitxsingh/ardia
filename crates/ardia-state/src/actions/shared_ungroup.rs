@@ -2,7 +2,7 @@ use super::pin_mirror::{is_regular, key_field};
 use super::*;
 use crate::pin_share::holder_of_page;
 use crate::tab_share::shares_tabs;
-use unloaded::{opened_but_unloaded, owns_page, unloaded_at_own_address};
+use unloaded::{opened_but_unloaded, owns_page, take_own_key, unloaded_at_own_address};
 
 mod unloaded;
 
@@ -335,7 +335,7 @@ impl Tx<'_> {
                 .map(|f| f.id.clone())
                 .collect();
             for f in std::iter::once(id).chain(followers.iter()) {
-                let _ = self.edit_tab(f, Topics::TABS, false, |e| e.pin_key = Some(key.clone()));
+                let _ = self.edit_tab(f, Topics::TABS, false, |e| take_own_key(e, &key));
             }
         }
     }

@@ -754,8 +754,13 @@ impl Tx<'_> {
         } else {
             Topics::LIVE
         };
+        let opened_in_folder = (persisted || restore_taken || gains_page)
+            && groups::in_pinned_group(&self.s.groups, id.as_str());
         let now = self.now;
         self.edit_tab(id, topics, !persisted && !restore_taken, |t| {
+            if opened_in_folder {
+                t.count_as_opened();
+            }
             t.note_link_navigation(&update, now);
             t.update_new_tab_home(&update);
             if restore_taken || persisted {
