@@ -1236,6 +1236,13 @@ pub(crate) mod tests {
                 let spec = &settings["properties"][*key];
                 assert!(fits(&spec["default"], spec), "{key}: {spec}");
             }
+            let commands =
+                &settings["properties"]["shortcuts"]["propertyNames"]["anyOf"][0]["enum"];
+            let actions = &settings["properties"]["launchActions"]["items"]["enum"];
+            for list in [commands, actions] {
+                let listed = |id: &str| list.as_array().is_some_and(|ids| ids.contains(&id.into()));
+                assert!(listed("newTab") && !listed("newTabb"), "{list}");
+            }
 
             let mut file = serde_json::Map::new();
             for mode in ["dark", "light"] {

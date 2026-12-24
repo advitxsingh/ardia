@@ -2,13 +2,17 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use ardia_state::commands::COMMANDS;
 use ardia_state::settings::{COMMAND_BAR_START_MAX_TABS, RETIRED_SETTING_KEYS, Settings};
+use ardia_state::shortcuts::{Platform, default_sources};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
 use super::ConfigTheme;
+use crate::config_settings::launch_action_problem;
 
 const DATA_FOLDER: &str = "config-schema";
+const PROFILE_SHORTCUT: &str = "^(switchProfile|newLittleArdia):[A-Za-z0-9_-]{1,64}$";
 
 static FILES: LazyLock<[(&str, String); 2]> = LazyLock::new(|| {
     [
@@ -44,10 +48,36 @@ fn setting_specs() -> Map<String, Value> {
         start["properties"]["openTabs"]["properties"]["limit"]["maximum"] =
             json!(COMMAND_BAR_START_MAX_TABS);
     }
+    if let Some(shortcuts) = specs.get_mut("shortcuts") {
+        let commands: Vec<String> = default_sources(Platform::current(), &[])
+            .into_iter()
+            .map(|source| source.id)
+            .collect();
+        shortcuts["propertyNames"] =
+            json!({ "anyOf": [{ "enum": commands }, { "pattern": PROFILE_SHORTCUT }] });
+    }
+    if let Some(actions) = specs.get_mut("launchActions") {
+        actions["items"]["enum"] = json!(launch_actions());
+    }
     for key in RETIRED_SETTING_KEYS {
         specs.entry(key).or_insert_with(|| json!({}));
     }
     specs
+}
+
+fn launch_actions() -> Vec<String> {
+    COMMANDS
+        .iter()
+        .flat_map(|spec| {
+            let id = spec.command.id();
+            let variants = spec
+                .variants
+                .iter()
+                .map(move |variant| format!("{id}:{}", variant.arg));
+            std::iter::once(id.to_owned()).chain(variants)
+        })
+        .filter(|entry| launch_action_problem(entry).is_none())
+        .collect()
 }
 
 fn config_schema() -> Value {

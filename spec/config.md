@@ -392,8 +392,9 @@ every launch, and into the config folder whenever it exists, rewriting only when
 rename, replacing a symlinked schema rather than writing through it). A config folder that appears later gets the
 files it lacks. On Linux an existing `~/.config/ardia/` also gets `config-schema/` and, when present, `config/` copies.
 They are generated from the accepted setting keys (`CONFIG_SETTING_KEYS`, each with its row in
-`setting_schemas.json` and its value in `Settings::default()`; `shortcuts` takes any command id), the theme roles
-(each role's `default` is Ardia's dark or light value) and the look ranges, parts and defaults in `ardia-theme`.
+`setting_schemas.json` and its value in `Settings::default()`; `shortcuts` and `launchActions` list the command ids
+this platform accepts), the theme roles (each role's `default` is Ardia's dark or light value) and the look
+ranges, parts and defaults in `ardia-theme`.
 They help editors and the CLI; the app always validates with its own code. `plugin.schema.json` isn't written yet:
 there is no schema for manifest 3.
 
