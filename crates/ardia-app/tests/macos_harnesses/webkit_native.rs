@@ -1548,6 +1548,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         tab: TabId,
         seen: Seen,
         ready: bool,
+        kept_until_start: bool,
         events_before_stop: usize,
         documents_before_stop: i32,
     }
@@ -1563,6 +1564,21 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             visits: &[String],
             step: fn(&TabId),
             before_stop: impl FnOnce(&TabId),
+        ) -> Self {
+            Self::once(server, name, visits, step, |tab| {
+                let sent = wait(10, || requested(server, "/stop-unreached"));
+                pump(Duration::from_millis(50));
+                before_stop(tab);
+                sent
+            })
+        }
+
+        fn once(
+            server: &Server,
+            name: &str,
+            visits: &[String],
+            step: fn(&TabId),
+            moment: impl FnOnce(&TabId) -> bool,
         ) -> Self {
             use std::sync::atomic::Ordering::SeqCst;
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -1589,17 +1605,17 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 requests.remove("/stop-unreached");
             }
             step(&tab);
-            ready &= wait(10, || requested(server, "/stop-unreached"));
-            pump(Duration::from_millis(50));
-            before_stop(&tab);
+            ready &= moment(&tab);
             let events_before_stop = seen.lock().map_or(0, |events| events.len());
             let documents_before_stop = page::document_count(&tab);
             page::stop(&tab);
+            let kept_until_start = page::stop_waits_for_start_for_test(&tab);
             UNREACHED_WAITS.store(false, SeqCst);
             Self {
                 tab,
                 seen,
                 ready,
+                kept_until_start,
                 events_before_stop,
                 documents_before_stop,
             }
@@ -1717,6 +1733,51 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             forward.lands_on(page::go_forward, "/stop-unreached"),
         );
         page::close(&forward.tab);
+
+        for (way, visits, step, expected) in [
+            (
+                "Back",
+                &between,
+                page::go_back as fn(&TabId),
+                "a unreached [b]",
+            ),
+            ("Forward", &ahead, page::go_forward, "a [b] unreached"),
+        ] {
+            let mut kept = 0;
+            let mut right = true;
+            for round in 0..12 {
+                let name = format!("stop-{way}-before-start-{round}");
+                let early = StoppedMove::once(server, &name, visits, step, |_| {
+                    the_site_is_asked_before_ardia_hears_of_the_start(|| {
+                        requested(server, "/stop-unreached")
+                    })
+                });
+                kept += usize::from(early.kept_until_start);
+                let put_back = early.trail_becomes(expected) && early.stayed_quiet();
+                let next = early.lands_on(step, "/stop-unreached");
+                if !put_back || !next {
+                    eprintln!(
+                        "{name}: Stop kept={}, put back={put_back}, next {way}={next}",
+                        early.kept_until_start
+                    );
+                }
+                right &= put_back && next;
+                page::close(&early.tab);
+                if kept == 3 {
+                    break;
+                }
+            }
+            run.check(
+                &format!("a Stop kept until {way} to another site starts was reached"),
+                kept == 3,
+            );
+            run.check(
+                &format!(
+                    "a Stop kept until {way} starts puts the history list back and reports only the shown page"
+                ),
+                right,
+            );
+        }
 
         let link = StoppedMove::new(server, "stop-link", &between, page::go_back);
         page::stop(&link.tab);
