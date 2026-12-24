@@ -93,6 +93,9 @@ pub fn open_url(
     url: &str,
     mode: OpenMode,
 ) {
+    if opened_behind_little(host, window, current, url, mode) {
+        return;
+    }
     match mode {
         OpenMode::Incognito => {
             open_window(host, window, url, true);
@@ -122,6 +125,35 @@ pub fn open_url(
             new_tab(host, window, url, false, None);
         }
     }
+}
+
+fn opened_behind_little(
+    host: &Arc<dyn UiHost>,
+    window: &WindowId,
+    current: &TabId,
+    url: &str,
+    mode: OpenMode,
+) -> bool {
+    let little = host
+        .store()
+        .snapshot()
+        .window(window.as_str())
+        .is_some_and(|w| w.kind == WindowKind::LittleArdia);
+    let opens_tab = matches!(
+        mode,
+        OpenMode::Background | OpenMode::Foreground | OpenMode::Split
+    );
+    if little && opens_tab {
+        host.dispatch(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some(url.to_owned()),
+                opener: Some(current.clone()),
+                ..NewTab::default()
+            },
+        });
+    }
+    little && opens_tab
 }
 
 fn new_tab(
@@ -236,6 +268,26 @@ pub fn open_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn little_ardia_s_history_menu_opens_tabs_behind_in_the_main_window() {
+        let host = crate::mock::MockUiHost::fresh();
+        let main = host
+            .open_window(WindowKind::Main, Some("https://main.example/"))
+            .expect("a main window");
+        let little = host
+            .open_window(WindowKind::LittleArdia, Some("https://page.example/"))
+            .expect("a little window");
+        let listed = |window: &WindowId| host.store().snapshot().windows[window].tab_ids.clone();
+        let page = listed(&little);
+        let before = listed(&main).len();
+        let shared: Arc<dyn UiHost> = host.clone();
+        for mode in [OpenMode::Background, OpenMode::Foreground, OpenMode::Split] {
+            open_url(&shared, &little, &page[0], "https://back.example/", mode);
+        }
+        assert_eq!(listed(&little), page);
+        assert_eq!(listed(&main).len(), before + 3);
+    }
 
     #[test]
     fn modifiers_pick_where_a_link_opens() {
