@@ -1467,6 +1467,17 @@ if (ARGS.includes("--expired")) {
     assert.ok(files.length > 100);
     assert.deepEqual(files.filter((path) => !allowed.has(path) && writes(readFileSync(REPO + path, "utf8"))), [], "add the setting to SettingsKey and keep it in LiveSettings");
   });
+  test("the iPhone changes its sync pairing through updatePairing, because a copy read before an await undoes a rename (#15627)", () => {
+    const writers = (text) => {
+      const { code } = scanFile(text, "swift");
+      const functions = [...code.matchAll(/\bfunc (\w+)/g)];
+      return [...code.matchAll(/\bpairingStore\.save\(|(?<!\b(?:let|var)\s+)\bpairing = /g)].map(({ index }) => functions.findLast((match) => match.index < index)?.[1]);
+    };
+    assert.deepEqual(writers("func rename() {\n  try? pairingStore.save(updated)\n  self.pairing = updated\n}\nfunc move() { pairing = updated }"), ["rename", "rename", "move"]);
+    assert.deepEqual(writers("func read() {\n  let pairing = load()\n  guard var pairing = self.pairing else { return }\n  updatePairing(of: id) { $0.deviceName = name }\n}"), []);
+    const allowed = ["performStart", "stamped", "adoptExpo", "adoptExpo", "updatePairing", "updatePairing", "connect", "connect", "stop"];
+    assert.deepEqual(writers(readFileSync(REPO + "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/SyncCoordinator.swift", "utf8")), allowed, "change the current pairing with updatePairing");
+  });
   test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
     const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
     const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);

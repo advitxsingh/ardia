@@ -316,18 +316,32 @@ public final class SyncCoordinator {
     if stale, url.startAccessingSecurityScopedResource() {
       defer { url.stopAccessingSecurityScopedResource() }
       if let fresh = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
-        var updated = pairing
-        updated.folderBookmark = fresh
-        try? pairingStore.save(updated)
-        self.pairing = updated
+        updatePairing(of: pairing.deviceId) { $0.folderBookmark = fresh }
       }
     }
-    if pairing.folderIdentity.isEmpty, var updated = self.pairing {
-      updated.folderIdentity = LegacySyncPairing.expoIdentity(scope: url, subfolder: pairing.folderSubfolder)
-      try? pairingStore.save(updated)
-      self.pairing = updated
+    if pairing.folderIdentity.isEmpty {
+      let identity = LegacySyncPairing.expoIdentity(scope: url, subfolder: pairing.folderSubfolder)
+      updatePairing(of: pairing.deviceId) { $0.folderIdentity = identity }
     }
     return url
+  }
+
+  @discardableResult
+  private func updatePairing(of deviceId: String, _ change: (inout SyncPairing) -> Void) -> SyncPairing? {
+    guard var updated = pairing, updated.deviceId == deviceId else { return nil }
+    change(&updated)
+    try? pairingStore.save(updated)
+    self.pairing = updated
+    return updated
+  }
+
+  private func movePairing(of deviceId: String, to url: URL, bookmark: Data) -> SyncPairing? {
+    updatePairing(of: deviceId) {
+      $0.folderBookmark = bookmark
+      $0.folderName = url.lastPathComponent
+      $0.folderIdentity = SyncPairing.identity(of: url)
+      $0.folderSubfolder = nil
+    }
   }
 
   private func canStart(_ pairing: SyncPairing) -> Bool {
@@ -492,10 +506,8 @@ public final class SyncCoordinator {
       let cycle = try await session.cycle(local, deadline: deadline)
       fetchedDue = cycle.visitsDue
       pending = cycle.pending
-      if cycle.chainSeen, var pairing, !pairing.chainSeen {
-        pairing.chainSeen = true
-        try? pairingStore.save(pairing)
-        self.pairing = pairing
+      if cycle.chainSeen, pairing?.chainSeen == false {
+        updatePairing(of: session.deviceId) { $0.chainSeen = true }
       }
       if let snapshot = cycle.snapshot { apply(view: snapshot.view, syncedAtMs: snapshot.syncedAtMs) }
       switch cycle.status {
@@ -894,13 +906,7 @@ public final class SyncCoordinator {
       folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
       return false
     }
-    var updated = pairing
-    updated.folderBookmark = bookmark
-    updated.folderName = url.lastPathComponent
-    updated.folderIdentity = SyncPairing.identity(of: url)
-    updated.folderSubfolder = nil
-    try? pairingStore.save(updated)
-    self.pairing = updated
+    guard let updated = movePairing(of: pairing.deviceId, to: url, bookmark: bookmark) else { return false }
     folderProblem = nil
     health = .connecting
     await begin(pairing: updated, secret: secret, folderURL: url)
@@ -930,13 +936,7 @@ public final class SyncCoordinator {
       return false
     }
     guard !Task.isCancelled else { return false }
-    var updated = pairing
-    updated.folderBookmark = bookmark
-    updated.folderName = url.lastPathComponent
-    updated.folderIdentity = identity
-    updated.folderSubfolder = nil
-    try? pairingStore.save(updated)
-    self.pairing = updated
+    guard movePairing(of: pairing.deviceId, to: url, bookmark: bookmark) != nil else { return false }
     use(folder)
     folderProblem = nil
     await cycleNow()
@@ -945,10 +945,8 @@ public final class SyncCoordinator {
 
   public func setDeviceName(_ name: String) {
     let clean = SyncPairing.cleanDeviceName(name)
-    guard !clean.isEmpty, var pairing else { return }
-    pairing.deviceName = clean
-    try? pairingStore.save(pairing)
-    self.pairing = pairing
+    guard !clean.isEmpty, let pairing else { return }
+    updatePairing(of: pairing.deviceId) { $0.deviceName = clean }
     Task { await cycleNow() }
   }
 
