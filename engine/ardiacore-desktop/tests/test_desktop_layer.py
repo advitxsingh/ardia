@@ -47,6 +47,19 @@ class DesktopLayerTests(unittest.TestCase):
                 self.assertNotIn('ShownBrowserIn(', opening)
                 self.assertNotIn('.shown.empty()', opening)
 
+    def test_both_hosts_look_for_an_extension_view_before_a_tab(self):
+        for path, start, find in (
+            (LINUX / 'ac_linux_app_host.cc', '  void DispatchTabCall(', 'FindTab('),
+            (LINUX / 'ac_linux_app_host.cc', '  void DispatchTabOp(', 'FindTab('),
+            (WIN / 'host.cc', '  if (verb == "tab.call") {', ' Find('),
+            (WIN / 'host.cc', 'void Host::DispatchTabOp(', ' Find('),
+        ):
+            with self.subTest(host=path.name, handler=start.strip()):
+                handler = path.read_text().split(start, 1)[1]
+                self.assertIn('extension_views_.find(key)', handler[:handler.index(find)])
+        host = (WIN / 'host.cc').read_text()
+        self.assertRegex(host, r'CallDesktopExtensionView\([^;]*::GetFocus\(\) == WindowOfNative\(view\.native_window\(\)\)')
+
     def test_devtools_lifetime_reaches_both_desktop_hosts(self):
         patches = REPO / 'engine/patches'
         name = 'chromium-desktop-devtools-lifecycle.patch'
