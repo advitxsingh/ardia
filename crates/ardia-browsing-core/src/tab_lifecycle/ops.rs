@@ -107,6 +107,7 @@ impl TabLifecycle {
                 .filter(|opener| opener.scope == TabScope::Regular)
                 .map_or(open.space_id, |opener| opener.space_id.clone())
         };
+        let relaunch_tab = self.relaunch_tab().cloned();
         let position = match effective_scope {
             TabScope::Private => {
                 place_after(&mut self.privates, after, &mut transition.repositioned)
@@ -129,11 +130,10 @@ impl TabLifecycle {
         if open.selecting {
             self.apply_select(Some(&open.id), open.now, transition);
         } else if effective_scope == TabScope::Regular
-            && let Some(shown) = self.selected_id.clone()
-            && !self.is_private(&shown)
+            && let Some(shown) = relaunch_tab
         {
             self.touch(&open.id, open.now.saturating_sub(1), transition);
-            self.touch(&shown, open.now, transition);
+            self.touch(&shown.id, open.now.max(shown.last_active_ms), transition);
         }
     }
 
@@ -578,7 +578,7 @@ fn by_position(a: &TabEntry, b: &TabEntry) -> Ordering {
     a.position.total_cmp(&b.position)
 }
 
-fn most_recent<'a>(tabs: impl Iterator<Item = &'a TabEntry>) -> Option<&'a TabEntry> {
+pub(super) fn most_recent<'a>(tabs: impl Iterator<Item = &'a TabEntry>) -> Option<&'a TabEntry> {
     tabs.fold(None, |best: Option<&TabEntry>, tab| match best {
         Some(best) if tab.last_active_ms <= best.last_active_ms => Some(best),
         _ => Some(tab),
