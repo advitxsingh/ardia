@@ -6,8 +6,7 @@ use super::{config_dir_in, platform};
 
 #[test]
 fn the_app_picks_the_config_folder_of_the_table_it_shares_with_the_command() {
-    let table: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../../spec/config-folders.json")).unwrap();
+    let table: serde_json::Value = serde_json::from_str(include_str!("shared_table.json")).unwrap();
     let root = if cfg!(windows) { r"C:\root" } else { "/root" };
     let home = Path::new(root).join("home");
     let filled = |text: &str| {
