@@ -849,19 +849,23 @@ if (ARGS.includes("--expired")) {
 
   test("an iPhone test's time limit fails instead of handing back what arrived so far as a success (#15539)", () => {
     const succeeds = (text) =>
-      [...scanFile(text, "swift").code.matchAll(/\.asyncAfter\([^{}]*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)].some(([, body]) =>
-        /\bfinish\w*\s*\((?!\s*\.failure\b)|\bresume\s*\((?!\s*(?:\)|throwing\s*:|with\s*:\s*\.failure\b))/.test(body),
+      [...scanFile(text, "swift").code.matchAll(/\.asyncAfter\((?:[^(){}]|\((?:[^(){}]|\([^(){}]*\))*\))*\)?\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)].some(([, body]) =>
+        /\b(?:finish\w*|resume(?!\s*\(\s*\)))\s*\((?!\s*(?:throwing\s*:|(?:with\s*:\s*)?(?:Result\b[^().]*)?\.failure\b))/.test(body),
       );
     for (const text of [
       "queue.asyncAfter(deadline: .now() + 3) { reader.finishWithBuffer() }",
       "queue.asyncAfter(deadline: .now() + 3) {\n  if once.take() { continuation.resume(returning: buffer) }\n}",
       "queue.asyncAfter(deadline: .now() + 3) { reader.finish(.success(buffer)) }",
+      "queue.asyncAfter(deadline: t, execute: { reader.finishWithBuffer() })",
     ]) assert.ok(succeeds(text), text);
     for (const text of [
       "queue.asyncAfter(deadline: .now() + .seconds(30)) { reader.finish(.failure(timeout)) }",
       "queue.asyncAfter(deadline: .now() + 3) {\n  if once.take() { continuation.resume(throwing: timeout) }\n}",
       "queue.asyncAfter(deadline: .now() + 3) { continuation.resume() }\nreader.finishWithBuffer()",
       "queue.asyncAfter(deadline: .now() + 3) { connection.cancel() }",
+      "queue.asyncAfter(deadline: t) { stream.finish(throwing: e) }",
+      "queue.asyncAfter(deadline: t) { continuation.resume(with: Result.failure(e)) }",
+      "queue.asyncAfter(deadline: t, execute: item)\nif isDone() { reader.finishWithBuffer() }",
     ]) assert.ok(!succeeds(text), text);
     const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/iphone/*.swift"]).toString().split("\0").filter((path) => path.includes("/Tests/") && existsSync(REPO + path));
     assert.ok(files.length > 5);

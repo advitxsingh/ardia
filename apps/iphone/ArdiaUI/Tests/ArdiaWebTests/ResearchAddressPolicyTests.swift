@@ -331,7 +331,7 @@ nonisolated final class FakeWeb: @unchecked Sendable {
     let limit = 30
     return try await withCheckedThrowingContinuation { continuation in
       let reader = RawRoundTripReader(connection: connection, continuation: continuation)
-      queue.asyncAfter(deadline: .now() + .seconds(limit)) { reader.finish(.failure(reader.timeout(after: limit))) }
+      queue.asyncAfter(deadline: .now() + .seconds(limit)) { reader.fail("no end of stream within \(limit) s") }
       connection.stateUpdateHandler = { state in
         reader.record("\(state)")
         switch state {
@@ -349,7 +349,7 @@ nonisolated final class FakeWeb: @unchecked Sendable {
   }
 }
 
-nonisolated private struct RawRoundTripTimeout: Error, CustomStringConvertible {
+nonisolated private struct RawRoundTripFailure: Error, CustomStringConvertible {
   let description: String
 }
 
@@ -369,27 +369,31 @@ nonisolated private final class RawRoundTripReader: @unchecked Sendable {
     lock.withLock { states.append(state) }
   }
 
-  func timeout(after seconds: Int) -> RawRoundTripTimeout {
+  func fail(_ reason: String) {
     let (seen, count) = lock.withLock { (states.joined(separator: " -> "), buffer.count) }
-    return RawRoundTripTimeout(description: "no end of stream within \(seconds) s; connection states: \(seen.isEmpty ? "none" : seen); \(count) bytes received")
+    finish(.failure(RawRoundTripFailure(description: "\(reason); connection states: \(seen.isEmpty ? "none" : seen); \(count) bytes received")))
   }
 
   func readMore() {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [self] data, _, complete, error in
       if let data { lock.withLock { buffer.append(data) } }
-      if let error, lock.withLock({ buffer.isEmpty }) {
-        finish(.failure(error))
-      } else if complete || error != nil {
-        finishWithBuffer()
+      if complete || error != nil {
+        finishReading(error)
       } else {
         readMore()
       }
     }
   }
 
-  func finishWithBuffer() {
-    let reply = String(decoding: lock.withLock { buffer }, as: UTF8.self)
-    finish(.success(reply))
+  func finishReading(_ error: NWError?) {
+    let received = lock.withLock { buffer }
+    if !received.isEmpty {
+      finish(.success(String(decoding: received, as: UTF8.self)))
+    } else if let error {
+      fail("receive failed: \(error)")
+    } else {
+      fail("connection closed without a reply")
+    }
   }
 
   func finish(_ result: Result<String, any Error>) {
