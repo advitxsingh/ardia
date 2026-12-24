@@ -2097,6 +2097,10 @@ def tests_reaching_platform_items(text, platform, in_test_code):
         elif kind != "mod":
             used = rust_references(code[match.end():rust_item_end(code, match.end(), kind)])
             items.append((match.start(), key, TEST_ATTR.search(attrs), used))
+    for match in re.finditer(r"\buse\s([^;]*);", code):
+        attrs = planner_cfg_helpers().attributes_before(text, match.start())
+        if text_has_platform_cfg(attrs, platform) and in_test_code(match.start()):
+            reached.update(re.findall(r"\bas\s+(?!_\b)(\w+)", match[1]))
     while found := {key for _, key, test, used in items if not test and used & reached} - reached:
         reached |= found
     return [(pos, name) for pos, name, test, used in items if test and used & reached]

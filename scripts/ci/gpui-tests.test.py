@@ -2554,17 +2554,21 @@ class RunnerTest(unittest.TestCase):
             (src / "checks.rs").write_text(
                 "#[cfg(windows)] fn whole_file() {}\n"
                 "#[cfg(windows)] const HELD: i32 = 32;\n"
+                "#[cfg(windows)] use std::{\n    fs::File as _, os::windows::fs::{symlink_file as link_file},\n};\n"
                 "const LOCKS: [fn(); 1] = [whole_file];\n"
                 "fn lock_all() -> &'static str { for lock in LOCKS { lock(); } \"locked\" }\n"
                 "const SOURCE: &str = r#\"#[cfg(windows)] fn quoted() {}\"#;\n"
                 "fn plain() -> &'static str { SOURCE }\n"
                 "#[test] fn direct() { assert_eq!(HELD, 32); }\n"
                 "#[test] fn through_helpers() { lock_all(); }\n"
+                "#[test] fn renamed_import() { link_file(); }\n"
                 "#[test] fn portable() { let whole_file = plain(); assert!(!whole_file.is_empty()); }\n"
                 "#[test] fn reads_source() { assert!(SOURCE.contains(\"HELD\")); }\n"
             )
             selectors = gpui.discover_selectors("demo", root=Path(directory), platform="windows")
-        self.assertEqual(selectors["demo"], (set(), {("checks", "direct"), ("checks", "through_helpers")}))
+        self.assertEqual(selectors["demo"], (set(), {
+            ("checks", "direct"), ("checks", "through_helpers"), ("checks", "renamed_import"),
+        }))
         state = gpui.discover_selectors("ardia-state", platform="windows")
         for test in (
             "a_session_locked_for_a_moment_still_opens_and_is_not_replaced",
