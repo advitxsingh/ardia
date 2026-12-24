@@ -859,12 +859,27 @@ fn pinned_tabs_fail_only_for_tabs_problems_that_cover_them() {
         pinned: true,
         ..ImportedTab::default()
     };
+    let open = ImportedTab {
+        url: "https://two.example/".into(),
+        ..ImportedTab::default()
+    };
+    let one_window = ReadProfile {
+        tab_groups: vec![ImportedTabGroup::default()],
+        ..work(Some(Ok(vec![pin.clone(), open.clone()])), Vec::new())
+    };
+    let pin_in_second_window = ImportedTab {
+        window_index: 1,
+        ..pin.clone()
+    };
+    let two_windows = work(Some(Ok(vec![open, pin_in_second_window])), Vec::new());
     let studio = dia_group("Studio", &["https://studio.example/"]);
     let states = [
         (work(None, vec!["tabs"]), 0),
         (work(Some(Err("Dia didn't answer".into())), Vec::new()), 0),
         (dia_profile_read("Work", "Default", vec![studio]), 1),
         (work(Some(Ok(vec![pin])), Vec::new()), 1),
+        (one_window, 1),
+        (two_windows, 1),
     ]
     .map(|(read, batches_refused)| {
         let app = coordinator(|_| {});
@@ -874,13 +889,16 @@ fn pinned_tabs_fail_only_for_tabs_problems_that_cover_them() {
         ["tabs", "pinnedTabs"].map(|kind| progress.stage(kind).unwrap().state.clone())
     });
     let lost = failed("1 tab couldn't be added.");
+    let both_lost = failed("2 tabs couldn't be added.");
     assert_eq!(
         states,
         [
             [failed("Work: refused"), StageState::Done],
             [failed("Dia didn't answer"), failed("Dia didn't answer")],
             [lost.clone(), StageState::Done],
-            [lost.clone(), lost],
+            [lost.clone(), lost.clone()],
+            [both_lost.clone(), both_lost],
+            [lost, StageState::Done],
         ]
     );
 }

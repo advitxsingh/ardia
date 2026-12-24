@@ -93,6 +93,7 @@ impl AppCoordinator {
         }
 
         let mut total = 0;
+        let mut lost_pins = windows.values().flatten().filter(|t| t.pinned).count();
         let mut first = main_window_for(&state, profile)
             .filter(|window| !windows.keys().any(|(_, target)| *target == Some(window)));
         for ((index, target), source) in windows {
@@ -145,6 +146,7 @@ impl AppCoordinator {
                 |_, _| Ok(()),
             );
             total += made.len();
+            lost_pins -= made.iter().filter(|(i, _)| source[*i].pinned).count();
             let mut members = std::collections::BTreeMap::<_, Vec<_>>::new();
             for (index, tab) in &made {
                 let original = source[*index];
@@ -178,6 +180,7 @@ impl AppCoordinator {
                 }
             }
         }
+        self.bridge.lock().import_pins_lost += lost_pins;
         total
     }
 
