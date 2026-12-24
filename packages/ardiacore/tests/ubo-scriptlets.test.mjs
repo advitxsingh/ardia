@@ -259,3 +259,36 @@ test("the bundled x.com rules leave toString alone and keep the XHR wrapper safe
   assert.deepEqual({ ...ctx.__r }, { toStringUntouched: true, sendWrapped: true });
   assert.deepEqual({ ...ctx.__send }, GUARDED);
 });
+
+test("a page reached through a redirect gets its scriptlets exactly once", bundled, async () => {
+  const listeners = {};
+  const event = (name) => ({ addListener: (listener) => (listeners[name] = listener) });
+  const injected = [];
+  const { browser, self } = globalThis;
+  globalThis.self = globalThis;
+  globalThis.browser = {
+    webNavigation: { onBeforeNavigate: event("beforeNavigate"), onCommitted: event("committed") },
+    tabs: { onRemoved: event("removed"), query: async () => [], executeScript: async (tabId, { code }) => injected.push([tabId, code.split("\n")[0]]) },
+  };
+  writeFileSync(new URL("js/webext.js", VENDOR_EXT), "export default globalThis.browser;\n");
+  try {
+    const scripting = await import(new URL("js/vapi-scripting.js", VENDOR_EXT).href);
+    await scripting.start((url) => ({ hostname: new URL(url).hostname, mainCode: "1" }));
+    const visit = (tabId, typed, landed, between = () => {}) => {
+      injected.length = 0;
+      const frame = { tabId, frameId: 0, parentFrameId: -1 };
+      listeners.beforeNavigate({ ...frame, url: typed });
+      between();
+      listeners.committed({ ...frame, url: landed });
+      return [...injected];
+    };
+    const landed = "https://www.youtube.com/";
+    assert.deepEqual(visit(1, "https://youtube.com/", landed), [[1, "// www.youtube.com"]], "redirect");
+    assert.deepEqual(visit(2, "https://youtube.com/", landed, scripting.reset), [[2, "// www.youtube.com"]], "filters reset during a redirect");
+    assert.deepEqual(visit(3, landed, landed, scripting.reset), [[3, "// www.youtube.com"]], "filters reset during a direct navigation");
+    scripting.reset();
+    assert.deepEqual(visit(4, landed, landed), [[4, "// www.youtube.com"]], "direct navigation");
+  } finally {
+    Object.assign(globalThis, { browser, self });
+  }
+});

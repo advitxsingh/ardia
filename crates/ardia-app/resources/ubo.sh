@@ -8,7 +8,7 @@ UBO_VERSION="1.77.4-5"
 UBO_ASSET_ID="850907705"
 UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
-UBO_PATCH="52"
+UBO_PATCH="57"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 py="$(command -v python3 || command -v python)"
@@ -701,6 +701,14 @@ patch("js/scriptlet.template.js",
       "    const priorities = self.$scriptletArglistPriorities$;\n"
       "    const byPriority = (a, b) => (priorities[b] ?? 0) - (priorities[a] ?? 0);\n"
       "    for ( const ref of Array.from(todo).sort(byPriority) ) {\n")
+patch("js/vapi-scripting.js",
+      "    const hostname = hostnameFromURI(url);\n"
+      "    if ( hostname === '' ) { return; }\n"
+      "    const entry = contentScriptDict.get(hostname);\n",
+      "    registerContentScript(url);\n"
+      "    const hostname = hostnameFromURI(url);\n"
+      "    if ( hostname === '' ) { return; }\n"
+      "    const entry = contentScriptDict.get(hostname);\n")
 patch("js/resources/proxy-apply.js",
       "        proxyToStringFn.nativeToString = Function.prototype.toString;\n",
       "        proxyToStringFn.nativeToString = Function.prototype.toString;\n"
