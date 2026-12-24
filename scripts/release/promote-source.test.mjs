@@ -20,6 +20,15 @@ const SOURCE = "a".repeat(40);
 const HEAD = "b".repeat(40);
 const macArtifacts = ["release", "release-zip", "release-dmg", "release-symbols"];
 const passedJobs = ["preflight", "build", "gpui-smoke", "gpui-update-smoke", "publish"];
+const history = JSON.parse(readFileSync(join(root, "apps/browser/official-plugins-history.json"), "utf8")).plugins.cli;
+const pinsFor = (version, sha256) => {
+  const pins = JSON.parse(readFileSync(join(root, "apps/browser/official-plugins.json"), "utf8"));
+  const listed = history.find((entry) => entry.release === `v${version}`) ?? history.at(-1);
+  const cli = pins.plugins.find((plugin) => plugin.name === "cli");
+  cli.version = listed.version;
+  cli.artifacts["macos-arm64"].sha256 = sha256 ?? listed.artifact;
+  return JSON.stringify(pins);
+};
 
 const sandbox = mkdtempSync(join(tmpdir(), "promote-source-"));
 process.on("exit", () => rmSync(sandbox, { recursive: true, force: true }));
@@ -33,6 +42,7 @@ writeFileSync(
     'case "$*" in',
     '  *"/compare/"*) printf "%s\\n" "$STUB_COMPARE"; exit "${STUB_COMPARE_RC:-0}" ;;',
     '  *"/contents/version.env"*) printf "%s\\n" "$STUB_VERSION_ENV" ;;',
+    '  *"/contents/apps/browser/official-plugins.json"*) printf "%s\\n" "$STUB_PINS" ;;',
     '  *"/artifacts"*) printf "%s" "$STUB_ARTIFACTS" ;;',
     '  *"/jobs"*) printf "%s" "$STUB_JOBS" ;;',
     '  *"/actions/runs/"*) printf "%s\\n" "$STUB_RUN"; exit "${STUB_RUN_RC:-0}" ;;',
@@ -54,6 +64,7 @@ const promote = ({
   run = {},
   compare = "ahead",
   versionEnv,
+  pins,
   artifacts = macArtifacts,
   jobsPassed = passedJobs,
   jobsFailed = [],
@@ -88,6 +99,7 @@ const promote = ({
       STUB_RUN: [fields.path, fields.event, fields.status, fields.conclusion, fields.sha, fields.repo, fields.title].join("\u001f"),
       STUB_COMPARE: compare,
       STUB_VERSION_ENV: versionEnv ?? `ARDIA_VERSION=${version}\nARDIA_BUILD=159\nARDIA_MIN_MACOS=14.0`,
+      STUB_PINS: pins ?? pinsFor(version),
       STUB_ARTIFACTS: artifacts.map((name) => `${name}\n`).join(""),
       STUB_JOBS: [...jobsPassed.map((name) => `${name}\tsuccess\n`), ...jobsFailed.map((name) => `${name}\tfailure\n`)].join(""),
     },
@@ -139,6 +151,12 @@ test("a dry run on the dispatched commit itself needs no ancestry lookup", () =>
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.values.tag_sha, SOURCE);
   assert.doesNotMatch(result.calls, /compare\//);
+});
+
+test("the history must list the plugins the tagged commit pins, not the dispatched commit's", () => {
+  assert.match(promote().calls, new RegExp(`contents/apps/browser/official-plugins\\.json\\?ref=${SOURCE}`));
+  refused({ pins: pinsFor("0.2.52-nightly.4", "f".repeat(64)) }, new RegExp(`${SOURCE} .*plugins\\.cli v0\\.2\\.52-nightly\\.4 has version`));
+  refused({ version: "9.9.9-nightly.1" }, /plugins\.cli missing v9\.9\.9-nightly\.1/);
 });
 
 test("from_run is refused with dry_run=true or a non-numeric ID before GitHub is asked", () => {

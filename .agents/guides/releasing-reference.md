@@ -277,7 +277,9 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
    lists the uncommitted files it included). Its preflight runs as `--mode candidate`: the version already being in
    the feed only warns, a feed it can't read gives an appcast that starts from nothing, and the rest still fails it.
 4. Tag and publish (the Release workflow does this itself): `git tag v<version> && git push origin main v<version>`,
-   then `.claude/skills/release/scripts/publish.sh <version>` (`--dry-run` prints what it would do). It merges the
+   then `.claude/skills/release/scripts/publish.sh <version>` (`--dry-run` prints what it would do). Before it creates
+   or uploads anything it stops if `official-plugins-history.json` has no `v<version>` entry matching the plugins the
+   tagged commit pins (the Release workflow skips this: its preflight already checked). It merges the
    appcast onto the feed as published right now (`appcast.py merge`), creates the release (a stable one as latest, a
    nightly as a prerelease that's never latest) with the DMG, zip, deltas and appcast,
    and checks the feed lists the version on GitHub and on ardia.dev. A nightly also re-uploads the merged feed onto the
@@ -424,7 +426,8 @@ Engine CI has published the engine and merged its `engine-tables/*` PR if `engin
   Intel build under Rosetta or verifies its slice when unavailable.
 - **publish** requires the Apple Silicon packages, **appcast-deltas**, all three smoke and invariant jobs and both checks, or a verified
   promotion. It publishes Intel assets after Apple Silicon when **intel-sign-package**, **intel-appcast-deltas** and **intel-launch** passed
-  or the promoted run includes Intel. An invalid Intel artifact fails dry-run validation. A failed Intel upload leaves the
+  or the promoted run includes Intel. A promotion also needs `official-plugins-history.json` to match the plugins the
+  promoted run's commit pins. An invalid Intel artifact fails dry-run validation. A failed Intel upload leaves the
   Apple Silicon release live. Before creating anything, `publish.sh` refuses a build that isn't
   above every other build in the merged feed, and a stable whose version isn't above the
   latest stable release, so a stale build never moves `latest` backward (locally too). Local and CI publishes share one

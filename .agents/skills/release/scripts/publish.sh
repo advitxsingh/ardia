@@ -72,6 +72,16 @@ while read -r from url length signature; do
 done <<<"$delta_lines"
 echo "PASS  $deltas Sparkle delta(s) join the release"
 if [ "${PUBLISH_PACKAGES_CHECKED:-0}" != 1 ]; then
+  pins="$root/apps/browser/official-plugins.json"
+  if git -C "$root" rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+    pins="$work/official-plugins.json"
+    git -C "$root" show "refs/tags/v$version:apps/browser/official-plugins.json" > "$pins" || die "couldn't read the plugins v$version pins"
+  elif git -C "$root" ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null 2>&1; then
+    die "v$version is on origin but not here: run git fetch origin tag v$version, so the plugin history is checked against the commit it releases"
+  fi
+  history="$(python3 -I "$root/scripts/release/official-plugins.py" --pin "$pins" history-check --upcoming "v$version")" \
+    || die "add v$version's pinned plugins to apps/browser/official-plugins-history.json and commit it (the release skill's bump checklist), then publish"
+  echo "PASS  $history"
   "$root/scripts/release/check-packages.sh" "$dist" "$version" || die "the update zip or the DMG isn't laid out as installs expect (scripts/release/check-packages.sh)"
 fi
 if [ "$arch" = arm64 ]; then

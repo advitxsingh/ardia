@@ -30,6 +30,13 @@ version_env=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPO
 built_version=$(sed -n 's/^ARDIA_VERSION="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' <<<"$version_env")
 [ "$built_version" = "$VERSION" ] || fail "source run $FROM_RUN's commit $run_sha has ARDIA_VERSION '$built_version' in version.env, not $VERSION"
 
+pins=$(mktemp)
+trap 'rm -f "$pins"' EXIT
+pins_error=$(gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/apps/browser/official-plugins.json?ref=$run_sha" 2>&1 >"$pins") \
+  || fail "couldn't read apps/browser/official-plugins.json at source run $FROM_RUN's commit $run_sha: $pins_error"
+history=$(python3 -I "$(dirname "$0")/official-plugins.py" --pin "$pins" history-check --upcoming "v$VERSION" 2>&1) \
+  || fail "the history doesn't match the plugins source run $FROM_RUN's commit $run_sha pins, which is what v$VERSION releases: $history. If this commit pins other plugins now, dry-run it and promote that run instead"
+
 artifacts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$FROM_RUN/artifacts?per_page=100" \
   --jq '.artifacts[] | select(.expired == false) | .name' 2>&1) \
   || fail "couldn't list artifacts of source run $FROM_RUN: $artifacts"
