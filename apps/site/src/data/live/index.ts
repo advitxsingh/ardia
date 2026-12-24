@@ -17,6 +17,7 @@ export const hasLiveAddress = (version: string) => compareVersions(version, FIRS
 export const liveNotesPath = (version: string) => `release-notes/live/${version}/`;
 
 const REST_AT_ONCE = 6;
+const REST_LETTERS = 330;
 const OPEN = "Not yet";
 
 const plain = (html: string) =>
@@ -34,6 +35,23 @@ function pointsOf(notes: Notes): Point[] {
       return bold ? { section: name, lead: bold[1]!, html: bold[2]!.trim() } : { section: name, lead: withoutThanks(item), html: "" };
     }),
   );
+}
+
+function restInStops(points: Point[]): Point[][] {
+  const stops: Point[][] = [];
+  let letters = 0;
+  for (const point of points) {
+    const { length } = plain(point.lead);
+    const last = stops.at(-1);
+    if (last && last.length < REST_AT_ONCE && letters + length <= REST_LETTERS) {
+      last.push(point);
+      letters += length;
+    } else {
+      stops.push([point]);
+      letters = length;
+    }
+  }
+  return stops;
 }
 
 export function liveStops(version: string, notes: Notes): Stop[] {
@@ -62,9 +80,7 @@ export function liveStops(version: string, notes: Notes): Stop[] {
 
   const rest = [...left];
   for (const section of new Set(rest.map((point) => point.section))) {
-    const points = rest.filter((point) => point.section === section);
-    for (let from = 0; from < points.length; from += REST_AT_ONCE) {
-      const some = points.slice(from, from + REST_AT_ONCE);
+    for (const some of restInStops(rest.filter((point) => point.section === section))) {
       const single = some.length === 1;
       stops.push({
         scene: {},

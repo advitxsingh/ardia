@@ -49,8 +49,8 @@ export const stable0253: Scene[] = [
     before: "Opens it again",
     after: "Switches to it",
     steps: {
-      before: [{ do: "open", url: "https://news.ycombinator.com/#again", icon: "hackernews" }],
-      after: [{ do: "close", tabs: ["ycombinator.com/#again"] }, { do: "activate", tab: "ycombinator" }],
+      before: [{ do: "open", url: "https://ardia.dev/#again", icon: "ardia" }],
+      after: [{ do: "close", tabs: ["ardia.dev/#again"] }, { do: "activate", tab: "ardia.dev" }],
     },
     camera: sidebar,
   },
