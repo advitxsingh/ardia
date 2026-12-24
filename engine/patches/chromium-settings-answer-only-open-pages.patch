@@ -9,6 +9,7 @@ Passwords: the delegate that asks is shared by every password page of the profil
 cancels its prompt only when the last of them lets go. A closing page now cancels it, so "Delete all", import, copy and
 the reauthentication switch can't act for a page that is gone. If another password page opened that prompt, it gets a
 "no" and the person can ask again. Ardia's own settings ask through `ac_reauth.cc` and aren't affected.
+Resetting an import cancels it too: otherwise a yes for one file's conflicts could replace passwords from the next file.
 
 --- a/chrome/browser/extensions/api/autofill_private/autofill_private_api.cc
 +++ b/chrome/browser/extensions/api/autofill_private/autofill_private_api.cc
@@ -70,7 +71,15 @@ the reauthentication switch can't act for a page that is gone. If another passwo
  
 --- a/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
 +++ b/chrome/browser/extensions/api/passwords_private/passwords_private_delegate_impl.cc
-@@ -1198,6 +1198,12 @@ void PasswordsPrivateDelegateImpl::OnSyncShutdown(syncer::SyncService* sync) {
+@@ -785,6 +785,7 @@ void PasswordsPrivateDelegateImpl::ContinueImport(
+ }
+ 
+ void PasswordsPrivateDelegateImpl::ResetImporter(bool delete_file) {
++  CancelAuthentication();
+   password_import_controller_->ResetImporter(delete_file);
+ }
+ 
+@@ -1198,6 +1199,12 @@ void PasswordsPrivateDelegateImpl::OnSyncShutdown(syncer::SyncService* sync) {
    sync_service_observation_.Reset();
  }
  

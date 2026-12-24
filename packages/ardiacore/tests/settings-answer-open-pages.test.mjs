@@ -17,6 +17,7 @@ function check(source) {
   }
   assert.match(source, /PasswordManagerUI::~PasswordManagerUI\(\) \{\s*if \(passwords_private_delegate_\) \{\s*passwords_private_delegate_->CancelAuthentication\(\);/, "a closing password page cancels its prompt");
   assert.match(source, /PasswordsPrivateDelegateImpl::CancelAuthentication\(\) \{\s*if \(device_authenticator_\) \{\s*device_authenticator_->Cancel\(\);/);
+  assert.match(source, /::ResetImporter\(bool delete_file\) \{\s*CancelAuthentication\(\);\s*password_import_controller_->ResetImporter/, "a reset import cancels its prompt first");
 }
 
 test("an answer for a Settings page that closed during the prompt does nothing", () => {
@@ -27,5 +28,6 @@ test("an answer for a Settings page that closed during the prompt does nothing",
     assert.throws(() => check(after.slice(0, index) + after.slice(index + guard.length)), assert.AssertionError);
   }
   assert.throws(() => check(after.replace("passwords_private_delegate_->CancelAuthentication();", "")), assert.AssertionError);
+  assert.throws(() => check(after.replace("  CancelAuthentication();\n", "")), assert.AssertionError);
   assert.throws(() => check(after.replace("return sender ? ", "return ")), assert.AssertionError);
 });
