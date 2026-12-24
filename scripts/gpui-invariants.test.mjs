@@ -1731,6 +1731,12 @@ test("only still_loading and shown_address ask WebKit for a page's loading state
     "after such a Stop WebKit's URL still names the stopped address; read page::shown_address");
 });
 
+test("the hidden site-data reader turns user-installed fonts off before it makes its web view (#15376)", () => {
+  const reader = functionBody(maskLiterals(production(read(`${webkit}/site_data/native.rs`))), "reader_for");
+  assert.match(reader, /_setShouldAllowUserInstalledFonts:\s*false\b[^]*\binitWithFrame_configuration\s*\(/,
+    "with fonts on, WebKit asks macOS for every font on the main thread when the blank reader page loads");
+});
+
 test("a Stop on a WebKit tab whose restored load hasn't started waits for that start", () => {
   const folder = `${webkit}/page/macos`;
   const callers = (call) => rust(folder).flatMap((path) => {

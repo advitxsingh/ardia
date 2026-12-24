@@ -132,6 +132,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSDictionary", "objectForKey:", (&NSString) -> *mut NSString);
     inst!(a, c"NSDictionary", "objectForKey:", (Object) -> *mut AnyObject);
     inst!(a, ?c"WKPreferences", "_setAllowsPictureInPictureMediaPlayback:", (Bool) -> ());
+    inst!(a, ?c"WKPreferences", "_setShouldAllowUserInstalledFonts:", (Bool) -> ());
     inst!(a, ?c"WKWebView", "_setWindowOcclusionDetectionEnabled:", (Bool) -> ());
     inst!(a, ?c"WKWebView", "_mediaMutedState", () -> usize);
     inst!(a, ?c"WKWebView", "_setPageMuted:", (usize) -> ());
