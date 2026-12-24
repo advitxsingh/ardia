@@ -542,7 +542,15 @@ It covers profiles that share another's data (tabs are each profile's own).
   tab (whatever its page, so one that navigated to a page that doesn't sync still closes its old record) that leaves while its window stays, while another main window still shows the profile, or by ⌘W on a window's last
   tab, and keeps the list in `sync.json` (`tabCloses`) until its batch is on disk. A tab moved to another profile, or whose
   key changes, counts as closed in the profile it left. Clean Up, by hand or automatic, stays on this Mac: a tab that
-  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. This Mac
+  goes to Recently Cleaned sends no deletion, so one Mac's clean-up never closes tabs another Mac is using. The one
+  exception is a Mac that syncs alone (`only_computer` in `crates/ardia-sync/src/summary.rs`): its next sync deletes the
+  records of the tabs in its Recently Cleaned list, since no Mac is using them and they would otherwise come back once
+  they left the list. Alone means this Mac's `dev:` record is live, every other live one is a phone's (phones don't read
+  `otab:` records), the app and profile scopes are joined with nothing pending or damaged, and every device seen in any
+  scope in the last 45 days has a `dev:` record or its tombstone. An offline Mac still has its record, so it counts; a
+  removed one doesn't. The list is read again at every sync, so a tab restored from it stays open and its record goes
+  live again (tested). A Mac that still had such a tab, and whose `dev:` record hadn't arrived yet, closes it into its
+  Recently Closed. This Mac
   doesn't reopen a tab whose key is in its Recently Cleaned list, even when another Mac edits it: the list is the
   memory, saved with the session in the same change as the sweep. Bringing one back from Recently Cleaned restores it
   under its old key when no tab or parked pin holds that key, so the other Mac's tab isn't doubled, whatever page
@@ -551,7 +559,7 @@ It covers profiles that share another's data (tabs are each profile's own).
   deletion from another Mac closes the tab here and puts it in Recently Closed, so it can be reopened; a selected tab hands the selection to its neighbour as a normal close does, and a window left
   with nothing gets a New Tab page instead of closing.
 - **Quiet profiles.** When no main window here shows or holds the profile (its last window closed, the app windowless,
-  a launch without session restore), its adapter publishes only the closes it has recorded and applies nothing. Every
+  a launch without session restore), its adapter publishes only the closes it has recorded (and a lone Mac's cleaned-up tabs) and applies nothing. Every
   sync with a window for the profile checks for live records that have no local tab and weren't closed here, and opens
   them unloaded; a tab reopened with the window whose page matches such a record takes its key instead, so nothing
   doubles. The check needs no memory of the window closing, so closing and reopening between two syncs works too. Quitting and relaunching with the

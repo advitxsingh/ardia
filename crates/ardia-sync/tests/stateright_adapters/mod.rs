@@ -417,6 +417,7 @@ impl Peer {
             details: Default::default(),
             removed_profile_keys: Default::default(),
             removed_device_keys: Default::default(),
+            only_computer: false,
             keys: None,
         };
         let mut run = |scope: &str, state: &mut ScopeState, mut adapters: Vec<Box<dyn Adapter>>| {

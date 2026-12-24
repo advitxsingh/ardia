@@ -5,6 +5,7 @@ use ardia_state::sync_api::{
     DeviceKind, RemoteProfile, RemoteTab, RemoteTabs, SendTarget, SharesWith, SyncEngineView,
     SyncState, SyncedDevice,
 };
+use ardia_state::sync_engine::scope::pull_settled;
 use ardia_state::{BrowserState, ProfileId};
 use serde_json::Value;
 
@@ -14,6 +15,7 @@ use super::links;
 use super::{APP_SCOPE, Scopes, profile_scope};
 
 const PHONE_SEEN_MS: i64 = 30 * 86_400_000;
+const UNLISTED_DEVICE_MS: i64 = 45 * 86_400_000;
 
 pub fn device_kind_of(record: Option<&Value>) -> DeviceKind {
     if record.and_then(|r| r.get("k")).and_then(Value::as_str) == Some("phone") {
@@ -64,6 +66,23 @@ fn last_seen_map(scopes: &Scopes) -> HashMap<String, i64> {
         }
     }
     seen
+}
+
+pub fn only_computer(scopes: &Scopes, me: &str, now: i64) -> bool {
+    let Some(app) = scopes.get(APP_SCOPE) else {
+        return false;
+    };
+    let mine = format!("{DEVICE}{me}");
+    app.joined
+        && pull_settled(app)
+        && app.records.get(&mine).is_some_and(|r| !r.v.is_null())
+        && app.records_with(DEVICE).into_iter().all(|(k, r)| {
+            *k == mine || r.v.is_null() || device_kind_of(Some(&r.v)) == DeviceKind::Phone
+        })
+        && last_seen_map(scopes).iter().all(|(id, at)| {
+            app.records.contains_key(&format!("{DEVICE}{id}"))
+                || now.saturating_sub(*at) > UNLISTED_DEVICE_MS
+        })
 }
 
 pub fn send_targets(

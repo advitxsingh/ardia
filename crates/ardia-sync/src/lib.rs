@@ -1631,6 +1631,7 @@ impl SyncEngine {
         CycleContext {
             removed_profile_keys: Arc::new(links::removed_record_keys(&doc, &inner.scopes, &state)),
             removed_device_keys: Arc::new(links::removed_device_keys(&doc, &inner.scopes)),
+            only_computer: summary::only_computer(&inner.scopes, device, now_ms()),
             keys: self.keys.keys(),
             host: self.host.clone(),
             view,

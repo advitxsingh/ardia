@@ -153,6 +153,7 @@ pub struct CycleContext {
     pub details: DeviceDetails,
     pub removed_profile_keys: Arc<std::collections::HashSet<String>>,
     pub removed_device_keys: Arc<std::collections::HashSet<String>>,
+    pub only_computer: bool,
     pub keys: Option<Arc<ardia_state::sync_engine::sync_core::SyncKeys>>,
 }
 

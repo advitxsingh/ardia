@@ -63,6 +63,7 @@ pub(super) fn run<T>(
         details: Default::default(),
         removed_profile_keys: Default::default(),
         removed_device_keys: Default::default(),
+        only_computer: false,
         keys: None,
     };
     let result = cycle(bookmarks::adapter(&cx, &profile));

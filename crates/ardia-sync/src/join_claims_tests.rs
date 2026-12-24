@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use ardia_state::actions::{Action, NewTab};
+use ardia_state::actions::{Action, NewTab, ProfilePatch};
 use ardia_state::model::TabPin;
 use ardia_state::sync_engine::scope::{ExtractContext, ScopeState};
 use ardia_state::{BrowserState, ProfileId};
@@ -147,9 +148,109 @@ fn open_tabs(s: &BrowserState) -> BTreeMap<String, usize> {
     urls
 }
 
+fn share_open_tabs(m: &Mac) {
+    let patch = ProfilePatch {
+        sync_tabs: Some(true),
+        ..ProfilePatch::default()
+    };
+    let act = Action::UpdateProfile {
+        profile: profile(),
+        patch,
+    };
+    m.store.dispatch(act).unwrap();
+    assert!(m.engine.set_open_tabs_synced(&profile(), true));
+}
+
+fn clean_up(m: &Mac, url: &str) {
+    open_in(m, "https://front.example/");
+    let s = m.store.snapshot();
+    let swept = s.tabs.values().filter(|t| t.url == url);
+    let tabs = swept.map(|t| t.id.clone()).collect();
+    m.store.dispatch(Action::CleanUpTabs { tabs }).unwrap();
+    assert_eq!(m.store.snapshot().closed.cleaned_tabs.len(), 1);
+    assert!(open_tabs(&m.store.snapshot()).is_empty());
+}
+
+fn open_tab_is_live(m: &Mac, tab: &ardia_state::TabId) -> bool {
+    let key = format!("otab:t:{tab}");
+    let inner = m.engine.inner.lock();
+    inner
+        .scopes
+        .values()
+        .any(|s| s.records.get(&key).is_some_and(|r| !r.v.is_null()))
+}
+
+#[test]
+fn a_tab_cleaned_up_on_the_only_computer_leaves_sync_unless_it_is_restored() {
+    let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+    let url = "https://open.example/swept";
+    let tab = open_in(&a, url);
+    window_of(&b);
+    let path = a.turn_on_dir(folder.path());
+    share_open_tabs(&a);
+    a.cycles(2);
+    assert!(open_tab_is_live(&a, &tab));
+    for deletion_sent in [false, true] {
+        clean_up(&a, url);
+        if deletion_sent {
+            a.cycles(1);
+            assert!(!open_tab_is_live(&a, &tab), "the record outlived its tab");
+        }
+        let id = a.store.snapshot().closed.cleaned_tabs[0].id.clone();
+        let restore = Action::RestoreClosed { id, window: None };
+        a.store.dispatch(restore).unwrap();
+        a.cycles(2);
+        assert!(open_tab_is_live(&a, &tab), "sent: {deletion_sent}");
+        let here = open_tabs(&a.store.snapshot());
+        assert_eq!(here, BTreeMap::from([(url.to_owned(), 1)]));
+    }
+    clean_up(&a, url);
+    a.cycles(1);
+    let forget = |s: &BrowserState| {
+        let mut next = s.clone();
+        Arc::make_mut(&mut next.closed).cleaned_tabs.clear();
+        (Some(next), ())
+    };
+    a.engine.host.update_state(forget).unwrap();
+    a.cycles(2);
+    b.engine.enter_phrase(&path, &a.words()).unwrap();
+    for _ in 0..5 {
+        b.cycles(1);
+        a.cycles(1);
+    }
+    for m in [&a, &b] {
+        assert!(open_tabs(&m.store.snapshot()).is_empty(), "{}", m.name);
+        assert!(!open_tab_is_live(m, &tab), "{}", m.name);
+    }
+}
+
+#[test]
+fn a_tab_cleaned_up_here_stays_open_on_the_other_computer() {
+    let url = "https://open.example/shared";
+    let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
+    let tab = open_in(&a, url);
+    window_of(&b);
+    let path = a.turn_on_dir(folder.path());
+    share_open_tabs(&a);
+    a.cycles(2);
+    b.engine.enter_phrase(&path, &a.words()).unwrap();
+    for _ in 0..5 {
+        b.cycles(1);
+        a.cycles(1);
+    }
+    let there = BTreeMap::from([(url.to_owned(), 1)]);
+    assert_eq!(open_tabs(&b.store.snapshot()), there);
+    clean_up(&a, url);
+    for _ in 0..3 {
+        a.cycles(1);
+        b.cycles(1);
+    }
+    assert!(open_tab_is_live(&a, &tab) && open_tabs(&a.store.snapshot()).is_empty());
+    assert_eq!(open_tabs(&b.store.snapshot()), there);
+}
+
 #[test]
 fn a_computer_joining_one_that_syncs_open_tabs_keeps_one_of_each_tab_both_had() {
-    use ardia_state::actions::ProfilePatch;
     let (folder, a, b) = (tmp(), mac("pc-a"), mac("pc-b"));
     let shared = ["https://open.example/a", "https://open.example/b"];
     for m in [&a, &b] {
@@ -165,16 +266,7 @@ fn a_computer_joining_one_that_syncs_open_tabs_keeps_one_of_each_tab_both_had() 
     let path = pstr(folder.path());
     a.engine.turn_on(&path).unwrap();
     a.cycles(1);
-    let patch = ProfilePatch {
-        sync_tabs: Some(true),
-        ..ProfilePatch::default()
-    };
-    let act = Action::UpdateProfile {
-        profile: profile(),
-        patch,
-    };
-    a.store.dispatch(act).unwrap();
-    assert!(a.engine.set_open_tabs_synced(&profile(), true));
+    share_open_tabs(&a);
     a.cycles(2);
     b.engine.enter_phrase(&path, &a.words()).unwrap();
     for _ in 0..10 {
@@ -195,7 +287,6 @@ fn every_profile_adapter_keyed_by_this_computers_ids_waits_until_the_scope_joins
         GROUP_LOOK, PIN_HOME, PIN_LETTERS, PIN_ORDER, PIN_ROW, TILE_FOLDER,
     };
     use super::adapters::{self, BOOKMARK, DEVICE_TABS, HISTORY, SEND, extensions::EXTENSION};
-    use ardia_state::actions::ProfilePatch;
     let local_ids = [
         "pin",
         TILE_FOLDER,
@@ -217,16 +308,7 @@ fn every_profile_adapter_keyed_by_this_computers_ids_waits_until_the_scope_joins
     let (folder, a) = (tmp(), mac("pc-a"));
     a.engine.turn_on(&pstr(folder.path())).unwrap();
     a.cycles(1);
-    let patch = ProfilePatch {
-        sync_tabs: Some(true),
-        ..ProfilePatch::default()
-    };
-    let act = Action::UpdateProfile {
-        profile: profile(),
-        patch,
-    };
-    a.store.dispatch(act).unwrap();
-    assert!(a.engine.set_open_tabs_synced(&profile(), true));
+    share_open_tabs(&a);
     let inner = a.engine.inner.lock();
     let device = inner.doc.lock().device_id.clone().unwrap();
     let cx = a.engine.context(&inner, &device, None);

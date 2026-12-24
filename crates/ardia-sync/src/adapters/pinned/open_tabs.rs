@@ -19,6 +19,10 @@ use super::{home_window, main_windows, new_group_id, new_tab_id, pinned_members}
 use crate::adapters::{CycleContext, PROFILE_OPEN_TABS};
 use crate::profile_scope;
 
+mod cleaned;
+
+use cleaned::{cleaned_on_only_computer, cleaned_up_here, newly_cleaned_up};
+
 pub const OPEN_TABS: &str = "otab:";
 pub const OPEN_TAB: &str = "otab:t:";
 pub const OPEN_GROUP: &str = "otab:g:";
@@ -320,21 +324,6 @@ fn switched_later(state: &ScopeState, on: bool, flag: Option<&str>) -> bool {
     })
 }
 
-pub fn cleaned_up_here(s: &BrowserState, profile: &ProfileId) -> HashSet<String> {
-    s.closed
-        .cleaned_tabs
-        .iter()
-        .filter(|c| c.tab.profile_id == *profile)
-        .filter_map(cleaned_key)
-        .collect()
-}
-
-fn cleaned_key(c: &ardia_state::closed::ClosedTab) -> Option<String> {
-    c.pin_key
-        .clone()
-        .or_else(|| c.tab_id.as_ref().map(|id| id.as_str().to_owned()))
-}
-
 fn orphans(
     s: &BrowserState,
     profile: &ProfileId,
@@ -463,6 +452,16 @@ pub fn prepare(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {
                 }
             }
             settle_closes(cx, profile, &done);
+            for key in cleaned_on_only_computer(cx, profile, &s, state, &held) {
+                let k = format!("{OPEN_TAB}{key}");
+                if state.base.contains_key(&k) {
+                    continue;
+                }
+                let json = state.records.get(&k).map(|r| canonical(&r.v));
+                if let Some(json) = json {
+                    state.put_base(&k, json);
+                }
+            }
             if !holds_open_tabs(&s, profile) {
                 return;
             }
@@ -640,6 +639,14 @@ impl OpenTabsAdapter {
     fn extract_tabs(&self, cx: &ExtractContext, s: Arc<BrowserState>) -> Extraction {
         let local = local_open_tabs(&s, &self.profile);
         let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
+        let mut gone = closed.clone();
+        gone.extend(cleaned_on_only_computer(
+            &self.cx,
+            &self.profile,
+            &s,
+            cx.state(),
+            &local.held,
+        ));
         let base_tab = |key: &str| open_tab_value(cx.base(&format!("{OPEN_TAB}{key}")).as_ref());
         let local_depths = super::local_group_depths(&s, &self.profile, false);
         let recorded = super::recorded_folds(&self.cx, &self.profile, cx.state(), OPEN_GROUP);
@@ -740,7 +747,7 @@ impl OpenTabsAdapter {
                 continue;
             }
             let key = &k[OPEN_TAB.len()..];
-            if !closed.contains(key) && !local.pinned.contains(key) {
+            if !gone.contains(key) && !local.pinned.contains(key) {
                 reference(
                     open_tab_value(Some(&record.v)).and_then(|v| v.g),
                     &mut referenced,
@@ -749,10 +756,9 @@ impl OpenTabsAdapter {
             }
         }
         let pinned = local.pinned;
-        let closed_for_ignore = closed.clone();
         let deletes = move |k: &str| {
             if let Some(key) = k.strip_prefix(OPEN_TAB) {
-                return closed_for_ignore.contains(key) || pinned.contains(key);
+                return gone.contains(key) || pinned.contains(key);
             }
             k.strip_prefix(OPEN_GROUP)
                 .is_some_and(|g| !referenced.contains(g))
@@ -785,17 +791,24 @@ impl OpenTabsAdapter {
             forget_pin_pages_no_copy_shows(&s, &self.profile, pages);
         });
         let closed: HashSet<String> = closes(&self.cx, &self.profile).into_iter().collect();
-        if closed.is_empty() {
+        let mut gone = closed.clone();
+        gone.extend(cleaned_on_only_computer(
+            &self.cx,
+            &self.profile,
+            &s,
+            cx.state(),
+            &local_open_tabs(&s, &self.profile).held,
+        ));
+        if gone.is_empty() {
             return None;
         }
-        let ignore_set = closed.clone();
         let cycle = self.cx.clone();
         let profile = self.profile.clone();
         Some(
             Extraction::of(IndexMap::new())
                 .ignoring(move |k| {
                     !k.strip_prefix(OPEN_TAB)
-                        .is_some_and(|key| ignore_set.contains(key))
+                        .is_some_and(|key| gone.contains(key))
                 })
                 .on_published(move |keys| {
                     let done: Vec<String> = keys
@@ -1260,24 +1273,6 @@ pub fn closed_open_tabs(
     }
     ardia_telemetry::counts::add("sync_open_tabs_clean_ups_kept_local", kept_local);
     out
-}
-
-fn newly_cleaned_up(prev: &BrowserState, next: &BrowserState) -> HashSet<(ProfileId, String)> {
-    if Arc::ptr_eq(&prev.closed, &next.closed) {
-        return HashSet::new();
-    }
-    let before: HashSet<&str> = prev
-        .closed
-        .cleaned_tabs
-        .iter()
-        .map(|c| c.id.as_str())
-        .collect();
-    next.closed
-        .cleaned_tabs
-        .iter()
-        .filter(|c| !before.contains(c.id.as_str()))
-        .filter_map(|c| Some((c.tab.profile_id.clone(), cleaned_key(c)?)))
-        .collect()
 }
 
 #[cfg(test)]
