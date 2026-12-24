@@ -78,7 +78,7 @@ struct Document {
   ComputedStyle root_style, body_style, body_base;
   Element root{&root_style}, body{&body_style};
   Page page;
-  bool main_frame = true, has_body = true, printing = false, active = true, declares_dark = false;
+  bool main_frame = true, has_body = true, printing = false, active = true, declares_dark = false, rendering_had_begun = true;
   const HTMLFrameOwnerElement* owner = nullptr;
 
   StyleEngine& GetStyleEngine() const { return engine; }
@@ -90,6 +90,7 @@ struct Document {
   bool IsInMainFrame() const { return main_frame; }
   bool Printing() const { return printing; }
   bool IsActive() const { return active; }
+  bool RenderingHadBegunForLastStyleUpdate() const { return rendering_had_begun; }
 
   void Show(const Look& look) { page = {look, look}; }
   void UpdateStyle() {
@@ -108,12 +109,18 @@ struct Document {
 };
 
 struct PostStyleUpdateScope {
-  explicit PostStyleUpdateScope(Document& document) : document_(document) {}
+  explicit PostStyleUpdateScope(Document& document) : document_(document), rendering_had_begun_(document.rendering_had_begun) { current_ = this; }
+  ~PostStyleUpdateScope() { current_ = nullptr; }
+  static PostStyleUpdateScope* current_;
+  static bool RenderingHadBegun(const Document& document);
   Document& document_;
+  const bool rendering_had_begun_;
   bool kept_authored_colors_ = false;
   bool ApplyAuthoredColors();
 };
 
+PostStyleUpdateScope* PostStyleUpdateScope::current_ = nullptr;
+@RENDERING@
 @POLICY@
 @APPLY@
 
@@ -214,6 +221,15 @@ int main() {
     d.lifecycle.state = DocumentLifecycle::kVisualUpdatePending;
     d.Show({none, dark});
     Expect(!Keeps(d), "dirty style decides nothing");
+  }
+  for (const bool requested : {false, true}) {
+    Document d, other;
+    d.engine.force_dark_mode_enabled_ = requested;
+    d.rendering_had_begun = false;
+    PostStyleUpdateScope scope(d);
+    d.rendering_had_begun = true;
+    Expect(PostStyleUpdateScope::RenderingHadBegun(d) == !requested, "every pass of the first rendered update starts no transitions");
+    Expect(PostStyleUpdateScope::RenderingHadBegun(other), "another document answers for itself");
   }
   for (const bool local : {false, true}) {
     HTMLFrameOwnerElement owner{mojom::blink::ColorScheme::kLight};

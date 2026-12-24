@@ -183,7 +183,31 @@
  
  PostStyleUpdateScope* PostStyleUpdateScope::current_ = nullptr;
  
-@@ -48,7 +105,7 @@
+@@ -25,7 +82,8 @@
+ }
+ 
+ PostStyleUpdateScope::PostStyleUpdateScope(Document& document)
+-    : document_(document) {
++    : document_(document),
++      rendering_had_begun_(document.RenderingHadBegunForLastStyleUpdate()) {
+   if (!current_) {
+     current_ = this;
+   }
+@@ -41,6 +99,13 @@
+       << "Missing Apply (::backdrop)";
+ }
+ 
++bool PostStyleUpdateScope::RenderingHadBegun(const Document& document) {
++  return current_ && &current_->document_ == &document &&
++                 document.GetStyleEngine().IsForceDarkModeRequested()
++             ? current_->rendering_had_begun_
++             : document.RenderingHadBegunForLastStyleUpdate();
++}
++
+ bool PostStyleUpdateScope::Apply() {
+   if (current_ != this) {
+     // We only record and apply updates in the outermost scope (reflected by
+@@ -48,7 +113,7 @@
      return false;
    }
  
@@ -192,7 +216,7 @@
      return true;
    }
    ApplyAnimations();
-@@ -69,6 +126,38 @@
+@@ -69,6 +134,38 @@
      element->ApplyPendingBackdropPseudoElementUpdate();
    }
  
@@ -231,9 +255,44 @@
    return true;
  }
  
+--- a/third_party/blink/renderer/core/animation/css/css_animations.h
++++ b/third_party/blink/renderer/core/animation/css/css_animations.h
+@@ -42,6 +42,7 @@
+ #include "third_party/blink/renderer/core/animation/timeline_offset.h"
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/core/css/css_property_value_set.h"
++#include "third_party/blink/renderer/core/css/post_style_update_scope.h"
+ #include "third_party/blink/renderer/core/css/properties/css_bitset.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/element.h"
+@@ -136,7 +137,7 @@
+   static bool CanStartTransitionsForStyle(const ComputedStyle* old_style,
+                                           const Document& document) {
+     return old_style && (old_style->IsStartingStyle() ||
+-                         document.RenderingHadBegunForLastStyleUpdate());
++                         PostStyleUpdateScope::RenderingHadBegun(document));
+   }
+ 
+   static void CalculateTransitionUpdate(
 --- a/third_party/blink/renderer/core/css/post_style_update_scope.h
 +++ b/third_party/blink/renderer/core/css/post_style_update_scope.h
-@@ -123,8 +123,10 @@
+@@ -104,6 +104,7 @@
+   // using StoreOldStyleIfNeeded, this function returns that ComputedStyle.
+   // Otherwise returns the current ComputedStyle on the Element.
+   static const ComputedStyle* GetOldStyle(const Element&);
++  static bool RenderingHadBegun(const Document&);
+ 
+   // Apply side-effects from the style update, e.g. starting and stopping
+   // animations.
+@@ -115,6 +116,7 @@
+ 
+  private:
+   Document& document_;
++  const bool rendering_had_begun_;
+   // Note that |animation_data_| is only used if the PostStyleUpdateScope is the
+   // current scope. Otherwise it will remain empty.
+   AnimationData animation_data_;
+@@ -123,8 +125,10 @@
    // Set to true by ApplyPseudo to prevent subsequent style recalc passes from
    // adding things to PseudoData (which could cause infinite loops).
    bool nullify_pseudo_data_ = false;

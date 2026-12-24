@@ -43,6 +43,7 @@ class AdaptiveDarkScenarioTests(unittest.TestCase):
         for name, start, end in (
             ("@ENGINE@", "  struct PageColors {", "root_sets_text_color_ = sets; }\n"),
             ("@POLICY@", "bool IsDarkColor", "!IsDarkColor(colors.text));\n}\n"),
+            ("@RENDERING@", "bool PostStyleUpdateScope::RenderingHadBegun", "\n}\n"),
             ("@APPLY@", "bool PostStyleUpdateScope::ApplyAuthoredColors", "\n}\n"),
         ):
             offset = after.index(start)
@@ -74,6 +75,10 @@ class AdaptiveDarkWiringTests(unittest.TestCase):
         added = self.added()
         self.assertEqual(added.count("force_dark_mode_enabled ="), 2)
         self.assertIn("prefs_changed |= web_prefs->force_dark_mode_enabled != adaptive_dark;", added)
+
+    def test_every_pass_of_the_first_rendered_update_asks_the_scope(self):
+        self.assertIn("PostStyleUpdateScope::RenderingHadBegun(document));", self.added())
+        self.assertIn("rendering_had_begun_(document.RenderingHadBegunForLastStyleUpdate()) {", self.added())
 
     def test_old_styles_are_saved_whenever_a_second_style_pass_is_possible(self):
         returned = self.patch[self.patch.index("return ((frame_view && frame_view->IsAutoSizeModeEnabled()) ||"):]

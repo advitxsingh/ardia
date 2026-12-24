@@ -76,6 +76,8 @@ const cases = [
         ended: ["background-color", "opacity", "transform"] }] },
   { path: "/quiet", html: `${log}<style>*{transition:all .3s}body{background:#0f0f0f}</style>${button}<p>Unset text`,
     steps: [{ canvas: [15, 15, 15], box: [255, 255, 255], quiet: true }] },
+  { path: "/late-styles", html: `${log}<style>*{transition:all .3s}</style><script>for (const wait of [30, 90, 150]) setTimeout(() => getComputedStyle(document.body).color, wait)</script><link rel=stylesheet href=/late.css>${button}<p>Unset text`,
+    steps: [{ canvas: [20, 20, 30], box: [255, 255, 255], quiet: true }] },
   { path: "/late-black", html: `<style>body{background:#0f0f0f;color:#eee}</style>${button}`,
     steps: [{ canvas: [15, 15, 15], box: [255, 255, 255] }, { run: "document.body.style.color = '#000'", canvas: [15, 15, 15], box: "dark" }] },
   { path: "/system-canvas", html: `<style>body{background:Canvas;color:CanvasText}</style>${button}`,
@@ -101,6 +103,10 @@ function crop({ width, rgba }, { x, y, w, h }) {
 }
 
 const server = createServer((req, res) => {
+  if (req.url === "/late.css") {
+    setTimeout(() => res.writeHead(200, { "content-type": "text/css" }).end("body{background:#14141e}"), 400);
+    return;
+  }
   const found = cases.find(({ path }) => path === req.url);
   res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(found ? markup(found) : html);
 });
