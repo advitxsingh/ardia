@@ -1596,6 +1596,62 @@ fn the_find_bars_no_results_text_reads_on_its_tinted_bar() {
     assert!(violations.is_empty(), "{}", violations.join("\n"));
 }
 
+#[test]
+fn appearance_card_tab_bars_stay_visible_on_every_window_tint() {
+    use crate::settings::mini_window::mode_look;
+    use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
+    const VISIBLE_BAR: f32 = 1.15;
+    let preset = |color, dark| Theme::preset(ardia_theme::ThemeFamily::Preset(color), dark);
+    let selected_is_tint = |dark| {
+        let tint = preset(ProfileColor::Plum, dark).window_tint[0];
+        serde_json::json!({"rowSelected": tint.to_hex()})
+    };
+    let file = serde_json::json!({
+        "light": selected_is_tint(false),
+        "dark": selected_is_tint(true),
+    });
+    let parsed = parse_theme_file("custom.json", &file.to_string());
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let mut violations = Vec::new();
+    for roles in [None, parsed.roles] {
+        let source = if roles.is_some() { "file" } else { "stock" };
+        let _base = base_theme_here(roles);
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let presets =
+                ProfileColor::ALL.map(|color| (format!("{color:?}"), preset(color, dark)));
+            let customs = [
+                0x000000, 0xFFFFFF, 0x606060, 0x808080, 0xA0A0A0, 0xFF00FF, 0xFFEE00, 0x007AFF,
+            ]
+            .into_iter()
+            .flat_map(|hex| {
+                [false, true].map(|adapt| {
+                    let custom = custom_theme(hex, mode);
+                    let color = ProfileColor::Neutral;
+                    (
+                        format!("#{hex:06X} adapt={adapt}"),
+                        Theme::custom(&custom, color, dark, LookSource::Utility, adapt),
+                    )
+                })
+            });
+            for (name, theme) in presets.into_iter().chain(customs) {
+                let look = mode_look(&theme);
+                let window = hsla_to_rgba(look.window);
+                let ratio = effective_contrast(hsla_to_rgba(look.bar), window);
+                if ratio < VISIBLE_BAR {
+                    violations.push(format!("{source} {mode} {name}: bar contrast {ratio:.3}"));
+                }
+                let selected = theme.sidebar_ink().roles.row_selected;
+                if effective_contrast(selected, theme.window_tint[0]) >= VISIBLE_BAR {
+                    let own = crate::primitives::theme_bridge::hsla(selected);
+                    assert_eq!(look.bar, own, "{source} {mode} {name}");
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
 fn warning_ink_palettes() -> Vec<(String, crate::look::Palette)> {
     let mut themes = Vec::new();
     for dark in [false, true] {
