@@ -319,8 +319,9 @@ fn a_window_opened_after_the_close_starts_its_copy_on_the_page_the_choice_keeps(
 }
 
 #[test]
-fn a_later_windows_copy_of_a_folder_tab_starts_at_home_unless_the_page_sleeps() {
-    for asleep in [false, true] {
+fn a_later_windows_folder_row_follows_the_open_page_unless_it_was_opened_there() {
+    let next = "https://app.example.com/#/next";
+    for own in [None, Some(AWAY), Some("https://app.example.com/#/own")] {
         let mut w = World::new();
         let first = window_at(&mut w, "https://a.com/");
         let front = w.active(&first);
@@ -332,24 +333,49 @@ fn a_later_windows_copy_of_a_folder_tab_starts_at_home_unless_the_page_sleeps() 
         });
         w.act(Action::ActivateTab { tab: p.clone() });
         move_to(&mut w, &p, AWAY);
-        if asleep {
+        let second = window_at(&mut w, "https://b.com/");
+        let regular = w.active(&second);
+        let copy = copy_in(&w, &second, HOME).expect("the new window has the folder tab");
+        assert_eq!(w.state.tabs[&copy].url, AWAY);
+        if let Some(own) = own {
             w.act(Action::ActivateTab { tab: front });
             w.act(Action::SleepTabs {
                 tabs: vec![p.clone()],
             });
+            w.act(Action::ActivateTab { tab: copy.clone() });
+            move_to(&mut w, &copy, own);
+            w.act(Action::ActivateTab {
+                tab: regular.clone(),
+            });
+            w.act(Action::SleepTabs {
+                tabs: vec![copy.clone()],
+            });
+            w.act(Action::ActivateTab { tab: p.clone() });
+            move_to(&mut w, &p, AWAY);
         }
-        assert_eq!(w.state.tabs[&p].page.has_page(), !asleep);
-        let second = w.open();
-        let copy = copy_in(&w, &second, HOME).expect("the new window has the folder tab");
-        assert!(!w.state.tabs[&copy].page.has_page());
-        if asleep {
-            assert_eq!(w.state.tabs[&copy].url, AWAY, "no open page to hand over");
+        move_to(&mut w, &p, next);
+        w.act(Action::UpdatePage {
+            tab: p.clone(),
+            update: PageUpdate {
+                title: Some("Next".into()),
+                ..PageUpdate::default()
+            },
+        });
+        let row = w.state.tabs[&copy].clone();
+        assert!(row.page.is_asleep());
+        if let Some(own) = own {
+            assert_eq!((row.url.as_str(), row.title.as_str()), (own, "Settings"));
             continue;
         }
-        assert_eq!(w.state.tabs[&copy].url, HOME);
-        let next = "https://app.example.com/#/next";
-        move_to(&mut w, &p, next);
-        assert_ne!(w.state.tabs[&copy].url, AWAY);
+        assert_eq!((row.url.as_str(), row.title.as_str()), (next, "Next"));
+        let both_open = w.state.clone();
+        w.act(Action::CloseTabs {
+            tabs: vec![regular],
+            last_closes_window: true,
+        });
+        assert!(!w.state.windows.contains_key(&second));
+        assert_eq!(w.active(&first), p, "the page stays in its window");
+        w.state = both_open;
         w.act(Action::ActivateTab { tab: copy });
         assert_eq!(w.active(&second), p, "the open page is handed over");
         assert_eq!(w.active_url(&second), next);

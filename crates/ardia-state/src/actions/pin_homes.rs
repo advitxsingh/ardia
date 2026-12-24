@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use super::*;
 
+mod resting_copies;
+
 pub const PINNED_CLOSES_BACK_TO_PINNED_URL: &str = "pinned_closes_back_to_pinned_url";
 pub const PINNED_CLOSES_KEPT_LAST_PAGE: &str = "pinned_closes_kept_last_page";
 pub const PINNED_REOPEN_CHOICES_CHANGED: &str = "pinned_reopen_choices_changed";
