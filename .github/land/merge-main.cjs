@@ -90,10 +90,7 @@ async function mergeFetched({ git, repoDir, workdir, bare, remote, token, branch
   const others = conflicted.filter((file) => !files.includes(file));
   if (!conflicted.length || others.length) return { outcome: "skipped", mainSha, detail: `conflicts outside the JSON registries: ${others.join(", ") || "unknown"}` };
   const infoDir = bare ? path.join(repoDir, "info") : path.join(workdir, ".git", "info");
-  fs.mkdirSync(infoDir, { recursive: true });
-  fs.writeFileSync(path.join(infoDir, "attributes"), files.map((file) => `/${file} merge=ardia-json`).join("\n") + "\n");
-  must(git, "config", "merge.ardia-json.name", "JSON three-way merge");
-  must(git, "config", "merge.ardia-json.driver", `node ${JSON.stringify(driver)} %O %A %B %P`);
+  const attributesPath = path.join(infoDir, "attributes");
   let workGit = git;
   if (bare) {
     must(git, "worktree", "add", "-q", "--detach", workdir, "refs/remotes/origin/pr");
@@ -102,7 +99,19 @@ async function mergeFetched({ git, repoDir, workdir, bare, remote, token, branch
     must(git, "checkout", "-q", "--detach", "refs/remotes/origin/pr");
   }
   try {
-    const merged = workGit("merge", "--no-ff", "-m", mergeMessage(defaultBranch, conflicted), `refs/remotes/origin/${defaultBranch}`);
+    fs.mkdirSync(infoDir, { recursive: true });
+    fs.writeFileSync(attributesPath, files.map((file) => `/${file} merge=ardia-json`).join("\n") + "\n");
+    const merged = workGit(
+      "-c",
+      "merge.ardia-json.name=JSON three-way merge",
+      "-c",
+      `merge.ardia-json.driver=node ${JSON.stringify(driver)} %O %A %B %P`,
+      "merge",
+      "--no-ff",
+      "-m",
+      mergeMessage(defaultBranch, conflicted),
+      `refs/remotes/origin/${defaultBranch}`,
+    );
     if (merged.status !== 0) {
       workGit("merge", "--abort");
       const refusals = merged.stderr.match(/json-merge [^\n]+/g);
@@ -117,6 +126,7 @@ async function mergeFetched({ git, repoDir, workdir, bare, remote, token, branch
     if (pushed.status !== 0) return { outcome: "skipped", mainSha, detail: `push refused: ${pushed.stderr.trim().slice(0, 200)}` };
     return { outcome: "merged", mainSha, files: conflicted, head: commit };
   } finally {
+    fs.rmSync(attributesPath, { force: true });
     if (bare) {
       git("worktree", "remove", "--force", workdir);
       fs.rmSync(workdir, { recursive: true, force: true });
