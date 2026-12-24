@@ -359,8 +359,8 @@ fn a_key_nobody_unlocks_fails_what_needs_it_after_five_minutes() {
             return read();
         }
         while !pulse::stopped() {
-            hand.pass(Duration::from_secs(5));
             *counted.lock() += Duration::from_secs(5);
+            hand.pass(Duration::from_secs(5));
         }
     });
     let named = Mutex::new(Vec::new());
@@ -405,8 +405,8 @@ fn a_dead_drive_with_many_profiles_ends_in_a_few_minutes() {
     let counted = Arc::clone(&waited);
     let waits = Hand::waits(move |hand, _, _| {
         while !pulse::stopped() {
-            hand.pass(Duration::from_secs(1));
             *counted.lock() += Duration::from_secs(1);
+            hand.pass(Duration::from_secs(1));
         }
     });
     let mut plan = chrome_plan(&FILE_KINDS);

@@ -1,6 +1,7 @@
 pub mod engine_offer;
 mod quiet;
 pub mod steps;
+mod window_events;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
 pub use quiet::{QuietPart, quiet_note};
@@ -171,16 +172,7 @@ impl ImportWindowView {
             cx.set_global(ImportWindowOpen(false));
         })
         .detach();
-        cx.observe_window_activation(window, |view, window, cx| {
-            if window.is_window_active()
-                && (view.waits_for_access() || view.missing_source().is_some())
-            {
-                view.host
-                    .import_command(crate::host::ImportCommand::RefreshBrowsers);
-                cx.notify();
-            }
-        })
-        .detach();
+        Self::follow_window(window, cx);
         cx.observe_global::<FirstSetupOpen>(|view, cx| {
             view.first_setup = cx.global::<FirstSetupOpen>().0;
         })
