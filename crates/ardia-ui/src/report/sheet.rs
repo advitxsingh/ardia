@@ -576,7 +576,7 @@ impl ReportSheetView {
                     .text_size(px(crate::primitives::tokens::type_size::small()))
                     .line_height(px(crate::primitives::tokens::line_height::body()))
                     .text_color(p.text_secondary)
-                    .child(crate::i18n::t("Exactly what leaves your Mac when you press Send. Only the title, description, kind and version go to the public GitHub issue.")),
+                    .child(crate::i18n::t("Exactly what leaves this computer when you press Send. Only the title, description, kind, version and system go to the public GitHub issue.")),
             )
             .child(
                 crate::primitives::list::group_well(p)
