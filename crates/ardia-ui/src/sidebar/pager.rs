@@ -523,6 +523,25 @@ mod tests {
     }
 
     #[test]
+    fn a_flick_after_a_pause_pages_on_the_speed_of_its_glide() {
+        let now = crate::sidebar::motion_clock::now();
+        let ms = Duration::from_millis;
+        for (dx, page) in [(-10.0, 2), (10.0, 0)] {
+            let mut pager = Pager::default();
+            pager.sync(&ProfileId::new("a"), Some(1), now);
+            for (phase, dx, at) in [
+                (Phase::Started, dx, 1000),
+                (Phase::Moved, dx, 1200),
+                (Phase::Moved, dx, 1216),
+            ] {
+                pager.swipe_at(phase, dx, 0.0, 200.0, 3, now, Some(ms(at)));
+            }
+            let outcome = pager.swipe_at(Phase::Ended, 0.0, 0.0, 200.0, 3, now, Some(ms(1216)));
+            assert_eq!(outcome.target, Some(page));
+        }
+    }
+
+    #[test]
     fn vertical_gestures_never_page() {
         let now = crate::sidebar::motion_clock::now();
         let mut pager = Pager::default();
