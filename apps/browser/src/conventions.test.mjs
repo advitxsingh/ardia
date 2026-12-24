@@ -1600,6 +1600,19 @@ if (ARGS.includes("--expired")) {
     const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/android/app/src/main/*.kt"], { encoding: "utf8" }).stdout.split("\0").filter((path) => path && existsSync(REPO + path));
     assert.deepEqual(files.filter((path) => writes(readFileSync(REPO + path, "utf8"))).sort(), allowed, "keep a setting in CoreStore; a listed file that stops writing leaves the list");
   });
+  test("Swift tests open their UserDefaults with ScratchDefaults, because a named suite leaves a plist in ~/Library/Preferences", () => {
+    const named = (text) => count(scanFile(text, "swift").code, /(?:\bUserDefaults|\.\s*init)\s*\(\s*suiteName\s*:/g);
+    assert.equal(named('let a = UserDefaults(suiteName: name)\nlet b = UserDefaults\n  .init(\n    suiteName : "b")\nlet c = names.map(UserDefaults.init(suiteName:))\nlet d: UserDefaults? = .init(suiteName: name)\n'), 4);
+    assert.equal(named('let a = ScratchDefaults()\nlet b = UserDefaults.standard\nlet c = ShareRecentsStore(suiteName: name)\nlet d = "UserDefaults(suiteName: name)"\n'), 0);
+    const helper = "apps/iphone/ArdiaUI/Tests/ArdiaTestSupport/ScratchDefaults.swift";
+    const inTests = (path) => /^(?:apps|packages)\/(?:.+\/)?[Tt]ests\/.+\.swift$/.test(path) && path !== helper;
+    assert.ok(inTests("packages/hello/Tests/HelloTests/HelloTests.swift"));
+    assert.ok(inTests("packages/hello/tests/HelloTests.swift"));
+    assert.ok(!inTests("apps/hello/Sources/Hello/HelloStore.swift"));
+    const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/*.swift", "packages/*.swift"]).toString().split("\0").filter((path) => inTests(path) && existsSync(REPO + path));
+    assert.ok(files.length > 5);
+    assert.deepEqual(files.filter((path) => named(readFileSync(REPO + path, "utf8"))).map((path) => `${path}: use ScratchDefaults from ArdiaTestSupport`), []);
+  });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());
     assert.deepEqual(dead, [], `Dead repository paths in AGENTS.md / .agents/guides/*.md:\n${dead.join("\n")}`);
