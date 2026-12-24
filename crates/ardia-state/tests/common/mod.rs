@@ -196,12 +196,50 @@ fn forgets_on_purpose(action: &Action, tab: &Tab) -> bool {
     }
 }
 
+fn known_fault(
+    before: &BrowserState,
+    action: &Action,
+    after: &BrowserState,
+    tab: &Tab,
+) -> Option<&'static str> {
+    if !before.in_pinned_container(tab.id.as_str()) {
+        return None;
+    }
+    if !after.windows.contains_key(tab.window_id.as_str()) {
+        return Some("#14436");
+    }
+    let another_copy_took_its_place = after.tabs.values().any(|t| {
+        t.window_id == tab.window_id
+            && t.profile_id == tab.profile_id
+            && t.pin_key() == tab.pin_key()
+    });
+    match action {
+        Action::MoveTab { .. } | Action::MoveTabs { .. } if another_copy_took_its_place => {
+            Some("#15358")
+        }
+        _ => None,
+    }
+}
+
 pub fn lost_for_good(
     before: &BrowserState,
     action: &Action,
     after: &BrowserState,
     now: Millis,
 ) -> Vec<TabId> {
+    lost_pages(before, action, after, now)
+        .into_iter()
+        .filter(|(_, known)| known.is_none())
+        .map(|(id, _)| id)
+        .collect()
+}
+
+pub fn lost_pages(
+    before: &BrowserState,
+    action: &Action,
+    after: &BrowserState,
+    now: Millis,
+) -> Vec<(TabId, Option<&'static str>)> {
     let family = |tab: &Tab| (tab.profile_id.clone(), tab.pin_key().to_owned());
     let closed = &after.closed;
     let recorded = |tab: &Tab| {
@@ -209,7 +247,7 @@ pub fn lost_for_good(
             .tabs
             .iter()
             .chain(closed.all_cleaned())
-            .any(|c| c.tab_id.as_ref() == Some(&tab.id))
+            .any(|c| c.tab_id.as_ref() == Some(&tab.id) && c.tab.url == tab.url)
             || closed.windows.iter().any(|w| {
                 w.closed_at == now
                     && w.tabs.iter().any(|t| {
@@ -220,13 +258,17 @@ pub fn lost_for_good(
                 .groups
                 .iter()
                 .chain(&closed.deleted_groups)
-                .filter_map(|g| g.tab_ids.as_ref())
-                .any(|pages| pages.contains(&tab.history_key().to_string()))
+                .filter_map(|g| Some(g.tab_ids.as_ref()?.iter().zip(&g.tabs)))
+                .flatten()
+                .any(|(id, page)| *id == tab.history_key().to_string() && page.url == tab.url)
             || after
                 .persisted
                 .parked_pins
                 .get(&tab.profile_id)
-                .is_some_and(|park| park.tabs.iter().any(|p| p.id == tab.pin_key()))
+                .is_some_and(|park| {
+                    let mut pins = park.tabs.iter();
+                    pins.any(|p| p.id == tab.pin_key() && p.snapshot.url == tab.url)
+                })
     };
     let shown_in_new_window_profile = |tab: &Tab| {
         matches!(action, Action::SwitchProfile { .. })
@@ -249,13 +291,20 @@ pub fn lost_for_good(
     }
     let page_kept = |tab: &Tab| {
         let window_closed = !after.windows.contains_key(tab.window_id.as_str());
-        let untouched =
-            tab.last_active_at <= tab.created_at && tab.pinned_url.as_ref() == Some(&tab.url);
-        kept.get(&family(tab)).is_some_and(|copies| {
-            copies.iter().any(|copy| {
-                window_closed || copy.url == tab.url || (untouched && !copy.url.is_empty())
+        let at_home = tab.pinned_url.as_ref() == Some(&tab.url);
+        let leads_back = at_home && (window_closed || tab.last_active_at <= tab.created_at);
+        let still_open = window_closed
+            && before.in_pinned_container(tab.id.as_str())
+            && after
+                .tabs
+                .values()
+                .any(|t| t.profile_id == tab.profile_id && t.url == tab.url);
+        still_open
+            || kept.get(&family(tab)).is_some_and(|copies| {
+                copies
+                    .iter()
+                    .any(|copy| copy.url == tab.url || (leads_back && !copy.url.is_empty()))
             })
-        })
     };
     before
         .tabs
@@ -267,7 +316,7 @@ pub fn lost_for_good(
         })
         .filter(|tab| !page_kept(tab))
         .filter(|tab| !forgets_on_purpose(action, tab) && !shown_in_new_window_profile(tab))
-        .map(|tab| tab.id.clone())
+        .map(|tab| (tab.id.clone(), known_fault(before, action, after, tab)))
         .collect()
 }
 
