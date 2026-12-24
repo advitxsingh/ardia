@@ -391,6 +391,89 @@ fn taking_tabs_out_of_a_shared_pinned_group_lists_each_once_in_every_window() {
     }
 }
 
+fn regular_group(w: &mut World, win: &WindowId) -> GroupId {
+    let other = w.open_tab(win, &site("other"));
+    group_tabs(w, vec![other], "Regular", false)
+}
+
+#[test]
+fn moving_a_shared_pinned_tab_into_a_regular_group_lists_it_there_in_every_window() {
+    let ways = (0..16).map(|n| [1, 2, 4, 8].map(|bit| n & bit != 0));
+    for (from, way) in (0..3).flat_map(|from| ways.clone().map(move |way| (from, way))) {
+        let [far, dropping, nested, behind] = way;
+        let at = format!("from {from}: far={far} drop={dropping} nested={nested} behind={behind}");
+        let (mut w, f) = folder(3, true);
+        let front = &f.all[from];
+        let shown = &f.all[(from + 1 + usize::from(far)) % 3];
+        let group = regular_group(&mut w, front);
+        let regular_key = key_of(&w, &group);
+        let nested_key = nested.then(|| {
+            let one = row_of(&w, front, &site("one"));
+            let inner = group_tabs(&mut w, vec![one], "Nested", false);
+            key_of(&w, &inner)
+        });
+        show_elsewhere(&mut w, front, shown, "one");
+        if behind {
+            focus(&mut w, shown);
+        }
+        let tabs = vec![row_of(&w, front, &site("one"))];
+        let before = pages(&w, &f.pair());
+        let closed = w.state.closed.clone();
+        w.act(if dropping {
+            Action::DropIntoGroup { group, tabs }
+        } else {
+            Action::AddToGroup { group, tabs }
+        });
+        for win in &f.all {
+            for (name, key, pinned) in [("one", &regular_key, false), ("two", &f.key, true)] {
+                let mut rows = w.order(win);
+                rows.retain(|id| w.state.tabs[id].url == site(name));
+                assert_eq!(rows.len(), 1, "{at}: {name} in {win}");
+                let group = w.state.group_of(rows[0].as_str());
+                let group = group.map(|g| (g.pin_key(), g.pinned));
+                assert_eq!(group, Some((key.as_str(), pinned)), "{at}: {name} in {win}");
+            }
+        }
+        assert!(nested_key.is_none_or(|key| pinned_copies(&w, &key).is_empty()));
+        kept_pages(&w, &f.pair(), &before);
+        assert_eq!(w.state.closed, closed, "{at}");
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn moving_a_shared_pinned_tab_into_a_regular_group_keeps_its_split_in_another_window() {
+    for mate in ["two", "app"] {
+        let (mut w, f) = folder(2, true);
+        let [front, other] = [&f.all[0], &f.all[1]];
+        let app = w.open_tab(other, &site("app"));
+        w.act(Action::PinTabs {
+            tabs: vec![app],
+            pin: Some(TabPin::TILE),
+        });
+        let group = regular_group(&mut w, front);
+        let regular_key = key_of(&w, &group);
+        show_elsewhere(&mut w, front, other, "one");
+        focus(&mut w, other);
+        let panes = [mate, "one"].map(|name| row_of(&w, other, &site(name)));
+        split_tabs(&mut w, panes.to_vec(), Orientation::Horizontal);
+        focus(&mut w, front);
+        let split = splits_in(&w, other);
+        assert_eq!(split, [panes.to_vec()], "{mate}");
+        let before = pages(&w, &f.pair());
+        let closed = w.state.closed.clone();
+        let tabs = vec![row_of(&w, front, &site("one"))];
+        w.act(Action::AddToGroup { group, tabs });
+        assert_eq!(splits_in(&w, other), split, "{mate}");
+        let moved = row_of(&w, front, &site("one"));
+        let group = w.state.group_of(moved.as_str()).map(|g| g.pin_key());
+        assert_eq!(group, Some(regular_key.as_str()), "{mate}");
+        assert_eq!(pages(&w, &f.pair()), before, "{mate}");
+        assert_eq!(w.state.closed, closed, "{mate}");
+        check_invariants(&w.state);
+    }
+}
+
 #[test]
 fn taking_a_tab_out_of_a_nested_shared_pinned_group_leaves_it_in_the_outer_one() {
     let (mut w, f) = folder(3, true);
@@ -434,6 +517,13 @@ fn taking_out_a_blank_copy_gives_it_the_address_another_window_kept() {
     check_invariants(&w.state);
 }
 
+fn take_out(w: &mut World, tabs: Vec<TabId>, into: Option<GroupId>) {
+    w.act(match into {
+        Some(group) => Action::AddToGroup { group, tabs },
+        None => Action::RemoveFromGroups { tabs },
+    });
+}
+
 fn rest_at(w: &mut World, id: &TabId, url: &str, opened: bool) {
     let tab = tab_mut(w, id);
     tab.url = url.to_owned();
@@ -450,15 +540,18 @@ fn taking_a_tab_out_keeps_every_address_its_copies_opened() {
         (true, true, true, vec![&mine, &theirs], vec![]),
         (false, true, true, vec![&theirs], vec![]),
     ];
-    for (from, (opened, shown, live, open, recorded)) in
-        (0..3).flat_map(|from| cases.iter().map(move |case| (from, case)))
+    for (n, (opened, shown, live, open, recorded)) in
+        (0..6).flat_map(|n| cases.iter().map(move |case| (n, case)))
     {
-        let at = format!("from window {from}: opened={opened} shown={shown} live={live}");
+        let (from, joins) = (n % 3, n >= 3);
+        let at = format!("from {from}: joins={joins} opened={opened} shown={shown} live={live}");
         let (mut w, f) = folder(3, true);
         for win in &f.all {
             w.open_tab(win, &site("start"));
         }
         let [source, third, other] = [0, 1, 2].map(|n| &f.all[(from + n) % 3]);
+        let into = joins.then(|| regular_group(&mut w, source));
+        let joined_key = into.as_ref().map(|group| key_of(&w, group));
         if *shown {
             for win in [third, other] {
                 let tab = row_of(&w, win, &one);
@@ -474,12 +567,19 @@ fn taking_a_tab_out_keeps_every_address_its_copies_opened() {
         }
         rest_at(&mut w, &tab, if *opened { &mine } else { &one }, *opened);
         w.state.refresh_frozen_count();
-        w.act(Action::RemoveFromGroups { tabs: vec![tab] });
+        take_out(&mut w, vec![tab], into);
         for win in &f.all {
             let mut loose = w.order(win);
             loose.retain(|id| !w.state.in_pinned_container(id.as_str()));
+            loose.retain(|id| {
+                let url = &w.state.tabs[id].url;
+                !url.is_empty() && ![site("start"), site("other")].contains(url)
+            });
+            for id in &loose {
+                let group = w.state.group_of(id.as_str()).map(|g| g.pin_key());
+                assert_eq!(group, joined_key.as_deref(), "{at}: {win}");
+            }
             let mut urls: Vec<&String> = loose.iter().map(|id| &w.state.tabs[id].url).collect();
-            urls.retain(|url| !url.is_empty() && **url != site("start"));
             urls.sort();
             assert_eq!(&urls, open, "{at}: {win}");
         }
@@ -494,29 +594,32 @@ fn taking_a_tab_out_keeps_every_address_its_copies_opened() {
 
 #[test]
 fn taking_out_a_live_folder_item_lists_no_ordinary_copy_of_it() {
-    let (mut w, f) = folder(3, true);
-    let live_item = Some(LiveItem {
-        folder_id: "folder".into(),
-        item_id: "item".into(),
-        completed: false,
-    });
-    w.act(Action::SetTabLiveItem {
-        tab: f.one.clone(),
-        live_item,
-        home: None,
-    });
-    let tabs = vec![f.one.clone()];
-    w.act(Action::RemoveFromGroups { tabs });
-    let rows = f.all.iter().map(|win| {
-        let mut rows = w.order(win);
-        rows.retain(|id| w.state.tabs[id].url == site("one"));
-        rows
-    });
-    assert_eq!(
-        rows.collect::<Vec<_>>(),
-        [vec![f.one.clone()], vec![], vec![]]
-    );
-    check_invariants(&w.state);
+    for joins in [false, true] {
+        let (mut w, f) = folder(3, true);
+        let into = joins.then(|| regular_group(&mut w, &f.all[0]));
+        let live_item = Some(LiveItem {
+            folder_id: "folder".into(),
+            item_id: "item".into(),
+            completed: false,
+        });
+        w.act(Action::SetTabLiveItem {
+            tab: f.one.clone(),
+            live_item,
+            home: None,
+        });
+        take_out(&mut w, vec![f.one.clone()], into);
+        let rows = f.all.iter().map(|win| {
+            let mut rows = w.order(win);
+            rows.retain(|id| w.state.tabs[id].url == site("one"));
+            rows
+        });
+        assert_eq!(
+            rows.collect::<Vec<_>>(),
+            [vec![f.one.clone()], vec![], vec![]],
+            "joins={joins}"
+        );
+        check_invariants(&w.state);
+    }
 }
 
 #[test]
