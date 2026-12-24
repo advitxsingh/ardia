@@ -7,7 +7,7 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
-final class PageServer {
+private final class PageServer {
   static let pages = [
     "/untitled": "<p>Untitled",
     "/titled": "<title>Article</title><p>Titled",
