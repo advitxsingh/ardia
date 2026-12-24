@@ -126,7 +126,7 @@ mod macos {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-        if path == "/stop-unreached" {
+        if path.starts_with("/stop-unreached") {
             let deadline = Instant::now() + Duration::from_secs(30);
             while UNREACHED_WAITS.load(std::sync::atomic::Ordering::SeqCst)
                 && Instant::now() < deadline
@@ -1986,6 +1986,165 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&crashed.tab);
     }
 
+    fn a_page_reached_by_a_history_move_is_the_one_the_list_is_on(
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) {
+        use std::sync::atomic::Ordering::SeqCst;
+        type Step = fn(&TabId);
+        let here = |name: &str| format!("{base}/stop-{name}");
+        let there = |name: &str| format!("http://localhost:{}/stop-{name}", server.port);
+        let hash = "const l = document.createElement('a'); l.href = '#s'; document.body.append(l); l.click(); true";
+        let push = "history.pushState(1, '', '?pushed'); true";
+        let page_back = "history.back(); true";
+        let between = vec![here("a"), there("unreached"), here("b")];
+        let ahead = vec![here("a"), here("b"), there("unreached")];
+        let two = vec![
+            here("a"),
+            there("unreached"),
+            there("unreached-second"),
+            here("b"),
+        ];
+        let (back, forward): (Step, Step) = (page::go_back, page::go_forward);
+        for (name, what, visits, steps, code, moved, arrives, list, behind) in [
+            (
+                "arrive-back-hash",
+                "a # link clicked during Back",
+                &between,
+                vec![(back, "/stop-unreached")],
+                hash,
+                "location.hash === '#s'",
+                "/stop-unreached",
+                "a [unreached] b#s",
+                "/stop-a",
+            ),
+            (
+                "arrive-forward-hash",
+                "a # link clicked during Forward",
+                &ahead,
+                vec![(forward, "/stop-unreached")],
+                hash,
+                "location.hash === '#s'",
+                "/stop-unreached",
+                "a b [unreached] b#s",
+                "/stop-b",
+            ),
+            (
+                "arrive-twice-hash",
+                "a # link clicked after Back pressed twice",
+                &two,
+                vec![(back, "/stop-unreached-second"), (back, "/stop-unreached")],
+                hash,
+                "location.hash === '#s'",
+                "/stop-unreached",
+                "a [unreached] b#s",
+                "/stop-a",
+            ),
+            (
+                "arrive-back-push",
+                "an address the page sets during Back",
+                &between,
+                vec![(back, "/stop-unreached")],
+                push,
+                "location.search === '?pushed'",
+                "/stop-unreached",
+                "a [unreached] b?pushed",
+                "/stop-a",
+            ),
+            (
+                "arrive-page-back",
+                "the page's own Back during Forward",
+                &ahead,
+                vec![(forward, "/stop-unreached")],
+                page_back,
+                "",
+                "/stop-b",
+                "a [b] unreached",
+                "/stop-a",
+            ),
+            (
+                "arrive-untouched",
+                "Back that nothing interrupts",
+                &between,
+                vec![(back, "/stop-unreached")],
+                "true",
+                "true",
+                "/stop-unreached",
+                "a [unreached] b",
+                "/stop-a",
+            ),
+        ] {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let tab = TabId::new(name);
+            UNREACHED_WAITS.store(false, SeqCst);
+            let mut ready = page::open(spec(&tab, String::new(), &seen)).is_some();
+            if let Some(web) = page::web_of(&tab) {
+                unsafe {
+                    let preferences = web.configuration().preferences();
+                    let _: () = msg_send![&*preferences, _setUsesPageCache: false];
+                }
+            }
+            for url in visits {
+                ready &= settles_after(&tab, || page::load(&tab, url));
+            }
+            if name.contains("forward") || name == "arrive-page-back" {
+                ready &= settles_after(&tab, || page::go_back(&tab));
+            }
+            UNREACHED_WAITS.store(true, SeqCst);
+            for (step, path) in steps {
+                if let Ok(mut requests) = server.requests.lock() {
+                    requests.remove(path);
+                }
+                step(&tab);
+                ready &= wait(10, || requested(server, path));
+                pump(Duration::from_millis(50));
+            }
+            let told_before = seen.lock().map_or(0, |events| events.len());
+            let settled = settles_after(&tab, || {
+                services::run(&tab, None, code, None);
+                if !moved.is_empty() {
+                    let asks = format!("post(\"result\", JSON.stringify(!!({moved})))");
+                    ready &= wait(5, || evaluated_on(&tab, &asks).as_deref() == Some("true"));
+                }
+                UNREACHED_WAITS.store(false, SeqCst);
+            });
+            let right = wait(3, || trail(&tab) == list);
+            let committed: Vec<_> = seen
+                .lock()
+                .map(|events| {
+                    events[told_before..]
+                        .iter()
+                        .filter_map(|(_, event)| match event {
+                            WebKitEvent::Committed { url, .. } => Some(url.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let at = services::page_url(&tab).unwrap_or_default();
+            let arrived = trail(&tab);
+            run.check(
+                &format!("{what} leaves the history list on the page that arrives"),
+                ready && settled && at.ends_with(arrives) && right,
+            );
+            run.check(
+                &format!("the page that arrives after {what} is reported by its own address"),
+                committed.len() == 1 && committed[0].ends_with(arrives),
+            );
+            let went = settles_after(&tab, || page::go_back(&tab));
+            let next = services::page_url(&tab).unwrap_or_default();
+            run.check(
+                &format!("the next Back after {what} opens the page behind the one that arrived"),
+                ready && went && next.ends_with(behind),
+            );
+            eprintln!(
+                "ARRIVE {name}: ready {ready} settled {settled} at {at:?} list {arrived:?} committed {committed:?} next Back {next:?}"
+            );
+            page::close(&tab);
+        }
+    }
+
     fn theme_removals_resample_the_page(run: &mut Run, base: &str) {
         let seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let tab = TabId::new("native-theme-removals");
@@ -3834,6 +3993,7 @@ true"#,
         }
 
         a_stopped_history_move_leaves_the_list_on_the_shown_page(&mut run, &base, &server);
+        a_page_reached_by_a_history_move_is_the_one_the_list_is_on(&mut run, &base, &server);
         theme_removals_resample_the_page(&mut run, &base);
         an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
         a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
