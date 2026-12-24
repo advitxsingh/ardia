@@ -91,7 +91,8 @@ isn't heard (#13833).
 
 Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only
 its site. A blanked address stays blank when that download ends, so Retry on it only says to download the file again from its
-page (#15935).
+page (#15935). The store remembers the cleared start times until Ardia quits, so Delete All before or after the clear
+doesn't bring an address back (#15946).
 
 ## System entry points
 

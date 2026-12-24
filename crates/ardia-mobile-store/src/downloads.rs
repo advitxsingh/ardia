@@ -4,7 +4,10 @@ use ardia_omnibox::safety::{LONGEST_URL, clean_file_name, is_clean_id};
 use ardia_omnibox::url::site_origin;
 
 use crate::error::{StoreError, StoreResult};
+use crate::now_ms;
 
+pub(crate) const CLEARED_STARTS_TABLE: &str =
+    "CREATE TEMP TABLE cleared_starts (from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL) STRICT";
 pub const KEPT_FAILED_DOWNLOADS: u32 = 20;
 const LONGEST_MIME: usize = 255;
 const LONGEST_FAILURE: usize = 64;
@@ -97,9 +100,10 @@ pub fn put(tx: &Transaction<'_>, record: &DownloadRecord) -> StoreResult<Downloa
     }
     let address_was_cleared: bool = tx
         .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM downloads WHERE id = ?1 AND source_url = '')",
+            "SELECT EXISTS (SELECT 1 FROM downloads WHERE id = ?1 AND source_url = '') \
+             OR EXISTS (SELECT 1 FROM temp.cleared_starts WHERE from_ms <= ?2 AND to_ms > ?2)",
         )?
-        .query_row(params![record.id], |row| row.get(0))?;
+        .query_row(params![record.id, record.started_ms], |row| row.get(0))?;
     let source_url = if address_was_cleared {
         String::new()
     } else if record.state == DownloadState::Finished {
@@ -183,7 +187,17 @@ pub fn interrupt_running(tx: &Transaction<'_>, now_ms: i64) -> StoreResult<u64> 
     Ok(u64::try_from(changed).unwrap_or(0))
 }
 
+fn remember_cleared_starts(tx: &Transaction<'_>, from_ms: i64, to_ms: i64) -> StoreResult<()> {
+    let after_now = now_ms().saturating_add(1);
+    tx.execute(
+        "INSERT INTO temp.cleared_starts (from_ms, to_ms) VALUES (?1, ?2)",
+        params![from_ms, to_ms.min(after_now)],
+    )?;
+    Ok(())
+}
+
 pub fn clear_addresses(tx: &Transaction<'_>) -> StoreResult<u64> {
+    remember_cleared_starts(tx, i64::MIN, i64::MAX)?;
     let changed = tx.execute(
         "UPDATE downloads SET source_url = '' WHERE source_url <> ''",
         [],
@@ -192,6 +206,7 @@ pub fn clear_addresses(tx: &Transaction<'_>) -> StoreResult<u64> {
 }
 
 pub fn clear_addresses_in(tx: &Transaction<'_>, from_ms: i64, to_ms: i64) -> StoreResult<u64> {
+    remember_cleared_starts(tx, from_ms, to_ms)?;
     let changed = tx.execute(
         "UPDATE downloads SET source_url = '' \
          WHERE source_url <> '' AND started_ms >= ?1 AND started_ms < ?2",

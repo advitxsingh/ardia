@@ -5,6 +5,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags};
 
+use crate::downloads::CLEARED_STARTS_TABLE;
 use crate::error::{StoreError, StoreResult};
 use crate::schema::{self, Migrated};
 use crate::writer::Writer;
@@ -57,6 +58,7 @@ pub(crate) fn open_writer(path: &Path) -> StoreResult<(Connection, Migrated)> {
         .and_then(|mut conn| {
             configure(&conn, false)?;
             let migrated = schema::migrate(&mut conn)?;
+            conn.execute_batch(CLEARED_STARTS_TABLE)?;
             Ok((conn, migrated))
         });
     opened.map_err(|error| classify_open_failure(path, error))

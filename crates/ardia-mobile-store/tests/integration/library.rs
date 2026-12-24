@@ -8,6 +8,7 @@ use ardia_mobile_store::downloads::{
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitCursor, VisitInput, day_start};
 use ardia_mobile_store::{
     AutoArchiveInterval, OpenRequest, Store, StoreEvent, TabAction, TabOrigin, TabPatch, TabSpaces,
+    now_ms,
 };
 use parking_lot::Mutex;
 
@@ -497,6 +498,50 @@ fn a_download_that_ends_after_a_clear_does_not_bring_its_address_back() {
     put_as(&store, "d1", 1, DownloadState::Finished, SECRET);
     put_as(&store, "d2", 2, DownloadState::Failed, SECRET);
     assert_eq!(addresses(&store), ["", ""]);
+}
+
+#[test]
+fn a_cleared_download_stays_blank_when_its_row_is_removed_before_or_after_the_clear() {
+    let downloads = [
+        ("d0", 9, DownloadState::Failed),
+        ("d1", 10, DownloadState::Finished),
+        ("d2", 11, DownloadState::Failed),
+        ("d3", 12, DownloadState::Cancelled),
+    ];
+    for (clears_all, removes_first) in [(true, true), (true, false), (false, true), (false, false)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = watched_store(dir.path());
+        for (id, started_ms, _) in downloads {
+            put_as(&store, id, started_ms, DownloadState::Running, SECRET);
+        }
+        let remove_all = || {
+            let ids = Vec::from(downloads.map(|(id, _, _)| id.to_owned()));
+            assert_eq!(store.remove_downloads(ids).unwrap(), 4);
+        };
+        if removes_first {
+            remove_all();
+        }
+        if clears_all {
+            store.clear_history().unwrap();
+        } else {
+            store.delete_history_range(10, i64::MAX).unwrap();
+        }
+        if !removes_first {
+            remove_all();
+        }
+        for (id, started_ms, ended) in downloads {
+            put_as(&store, id, started_ms, ended, SECRET);
+        }
+        let after_the_clear = now_ms() + HOUR;
+        put_as(&store, "d4", after_the_clear, DownloadState::Failed, SECRET);
+        let before_the_range = if clears_all { "" } else { SECRET };
+        assert_eq!(
+            addresses(&store),
+            [before_the_range, "", "", "", SECRET],
+            "clears all: {clears_all}, removes first: {removes_first}"
+        );
+    }
 }
 
 #[test]
