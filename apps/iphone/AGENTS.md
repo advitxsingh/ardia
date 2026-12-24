@@ -214,6 +214,8 @@ UI
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
+- The front card of a stack sits right of the centre on purpose, to leave room for the pile on its left. A card on its
+  own is centred over the bar. Place cards with `DeckModel.placed(_:)`, which glides between the two (#16106).
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
 - SwiftUI builds a sheet or cover twice when it opens as search closes, so its `onDisappear` must not end shared work
