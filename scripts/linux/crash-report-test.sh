@@ -158,19 +158,35 @@ USER = pwd.getpwnam(options.account)
 BUILD_ID = re.compile(r"[0-9a-f]{40}")
 OFFSET = re.compile(r"0x[0-9a-f]{1,13}")
 OPEN_PAGE = """
-import json, socket, sys
+import itertools, json, socket, sys, time
+end = time.monotonic() + 30
 control = socket.socket(socket.AF_UNIX)
-control.settimeout(20)
+control.settimeout(10)
 control.connect(sys.argv[1])
 replies = control.makefile()
-for number, (method, params) in enumerate([("hello", {"protocol": 4}), ("new_tab", {"url": sys.argv[2]})], 1):
+numbers = itertools.count(1)
+def ask(method, params):
+    number = next(numbers)
     control.sendall((json.dumps({"id": number, "method": method, "params": params}) + "\\n").encode())
     while True:
         reply = json.loads(replies.readline())
         if reply.get("id") == number:
-            break
-    if reply.get("error"):
-        sys.exit(1)
+            return reply.get("error"), reply.get("result")
+def wait_until(method, params, ready):
+    while time.monotonic() < end:
+        error, result = ask(method, params)
+        if error and method == "debug.windows" and error.get("code") == "unknown_method":
+            return
+        if error and "Ardia didn't answer in time" not in error.get("message", ""):
+            sys.exit(1)
+        if not error and ready(result):
+            return
+        time.sleep(0.1)
+    sys.exit(3)
+wait_until("hello", {"protocol": 4}, lambda hello: True)
+wait_until("debug.windows", {}, lambda seen: any(row["category"] == "main" and row["first_frame_drawn"] for row in seen["windows"]))
+error, _ = ask("new_tab", {"url": sys.argv[2]})
+sys.exit(1 if error else 0)
 """
 
 DAILY_COUNT = {"event", "uuid", "distinct_id", "$lib", "$lib_version", "$app_name", "$app_version", "$os", "os_major", "arch", "channel", "$environment",
@@ -475,6 +491,8 @@ class Lab:
             address = f"http://127.0.0.1:{self.receiver.port}/{self.receiver.token}"
             opened = subprocess.run(["python3", "-c", OPEN_PAGE, control, address], env={"PATH": "/usr/bin:/bin"}, cwd=self.home, timeout=60, check=False,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, user=USER.pw_uid, group=USER.pw_gid, extra_groups=[])
+            if opened.returncode == 3:
+                raise Blocked("the app didn't answer and draw its first frame in time")
             if opened.returncode:
                 raise Blocked("the app refused to open the test page")
             wait_for(lambda: self.receiver.asked, options.patience, "the app didn't ask for the test page")

@@ -9,6 +9,7 @@ import { basename, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { CONTROL_PROTOCOL, RUN_MARKER, SOCKET_NAME, checkLayout, launchCommand, resolveAppLayout, seedSession, tryConnectUnix, unpackPackage, watchProcessFamily } from "./smoke-gpui.mjs";
+import { waitForFirstFrame } from "./smoke-start.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
 
 const USAGE = `usage: node scripts/linux/drm-check.mjs (--app DIR | --package FILE) --out DIR [options]
@@ -20,9 +21,9 @@ Proves a packaged Linux GPUI Ardia plays Widevine video the way a new user gets 
      with _platform_specific/linux_x64/libwidevinecdm.so.
   2. Quits over ArdiaControl.sock and launches Ardia again on the same data folder, since Chromium loads
      a CDM that arrived while it ran only after a restart.
-  3. Serves widevine-check.html (beside this script) on loopback and opens it with new_tab. The page plays
-     Shaka's Widevine stream "Angel One" (cwip-shaka-proxy licence) muted, and titles itself "drm: pass ..."
-     once a licence arrived and currentTime advanced 5 s, or "drm: fail ..." with the error.
+  3. Waits for the first frame, then serves widevine-check.html (beside this script) on loopback and opens
+     it with new_tab. The page plays Shaka's Widevine stream "Angel One" (cwip-shaka-proxy licence) muted,
+     and titles itself "drm: pass ..." once a licence arrived and currentTime advanced 5 s, or "drm: fail ..." with the error.
   4. Quits, and requires a clean exit.
 It needs the network: Google's component update and licence servers, storage.googleapis.com and
 cdn.jsdelivr.net. It writes drm-check.md, results.json and each launch's logs to --out.
@@ -248,6 +249,8 @@ export async function runCheck(options, { page = PAGE } = {}) {
 
     const relaunched = Date.now();
     run = await launch("play", []);
+    const firstFrame = await waitForFirstFrame({ request: run.request, launchedAt: relaunched, alive: () => run.alive("its first frame") });
+    results.push(...firstFrame.lines);
     server = await startPageServer(page);
     const opened = await run.request("new_tab", { url: server.url });
     if (!opened?.tab) throw new Error(`new_tab returned ${JSON.stringify(opened)}`);
