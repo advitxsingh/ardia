@@ -280,7 +280,9 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const cachesWorkflow = readFileSync(join(REPO, ".github/workflows/caches.yml"), "utf8");
   for (const suite of suites.filter((entry) => entry.targetCache)) {
     assert.equal(targetArg(suite), `target/kani/${suite.targetCache}`, `${suite.name} targetDir matches targetCache`);
-    assert.ok(cachesWorkflow.includes(`--newest-only kani-target-v1-Linux-X64-${suite.targetCache}-`), `caches.yml retains ${suite.targetCache}`);
+  }
+  for (const prefix of ["kani-tool-v1-", "kani-cargo-v1-", "kani-target-v1-"]) {
+    assert.ok(cachesWorkflow.includes(`--drop-prefix ${prefix}`), `caches.yml drops ${prefix}`);
   }
 });
 
