@@ -7,9 +7,11 @@ use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 mod cleared;
+mod kept_copy;
 mod whole_closes;
 
 pub use cleared::ClearedTabs;
+pub use kept_copy::KeptCopy;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
@@ -419,6 +421,12 @@ pub struct ClosedGroup {
         deserialize_with = "json::lenient"
     )]
     pub nested: Vec<NestedGroupSnapshot>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "json::lenient"
+    )]
+    pub kept: Vec<KeptCopy>,
     #[serde(default, deserialize_with = "json::lenient")]
     pub window_id: WindowId,
     #[serde(default, deserialize_with = "json::lenient")]

@@ -462,6 +462,7 @@ impl Tx<'_> {
                 tab_ids: Some(engine_ids),
                 closed_tab_ids: g.tab_ids.clone(),
                 nested,
+                kept: Vec::new(),
                 window_id: g.window_id.clone(),
                 index: self
                     .s
@@ -593,13 +594,6 @@ impl Tx<'_> {
         if made.is_empty() {
             return Err(ActionError::Invalid("the group had no tabs"));
         }
-        self.out.reopened_tabs.extend(
-            entry
-                .closed_tab_ids
-                .iter()
-                .cloned()
-                .zip(made.iter().cloned()),
-        );
         let mut groups = (*self.s.groups).clone();
         let mut restore_token = TabGroup::chromium_id_restorer(&groups, &entry.extra);
         let gid = TabGroup::reopened_id(&groups, &entry.group.id, self.ids);
@@ -706,6 +700,7 @@ impl Tx<'_> {
             w.tab_ids = rest;
         }
         self.reorder_window(&window);
+        self.take_back_kept(entry, &gid, &mut made);
         if let Some(shown) = after_reopen(
             &made,
             None,
@@ -714,9 +709,15 @@ impl Tx<'_> {
         )
         .cloned()
         {
-            self.activate(&shown);
             self.reopened_into_emptied(&shown);
+            self.show_after_close(&window, &shown);
+            if let Some(active) = self.s.windows[&window].active_tab() {
+                made[0] = active.clone();
+            }
         }
+        self.out.tab = made.last().cloned();
+        let closed = entry.closed_tab_ids.iter().cloned();
+        self.out.reopened_tabs.extend(closed.zip(made));
         self.out.group = Some(gid.clone());
         Ok(gid)
     }

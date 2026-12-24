@@ -1,5 +1,5 @@
 use crate::common::{World, check_invariants, lost_for_good, reloaded};
-use ardia_state::actions::{Action, GroupPatch, PageUpdate};
+use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate};
 use ardia_state::closed::MAX_CLOSED_TABS;
 use ardia_state::ids::{GroupId, IdGen, TabId, WindowId};
 use ardia_state::model::{TabPin, restore_id};
@@ -119,6 +119,63 @@ impl Copies {
                 .collect(),
             tabs,
         )
+    }
+
+    fn kept_by(keeper: usize, count: usize, nested: bool) -> (Copies, TabId) {
+        let mut c = Copies::of(1);
+        let first = c.windows[0].clone();
+        let mut kept = c.visit(0, X);
+        let group = c.group(0).expect("a group");
+        let own = NewTab {
+            url: Some(Y.into()),
+            group: Some(group.clone()),
+            background: true,
+            ..NewTab::default()
+        };
+        let new = Action::NewTab {
+            window: first.clone(),
+            tab: own,
+        };
+        let own = c.w.act(new).tab.expect("a tab");
+        if nested {
+            c.w.act(Action::NewNestedGroup { parent: group });
+            let tab = c.w.active(&first);
+            let input = Z.into();
+            c.w.act(Action::Navigate { tab, input });
+        }
+        let start = c.w.order(&first).pop().expect("a tab");
+        c.w.act(Action::ActivateTab { tab: start });
+        c.w.act(Action::SleepTabs { tabs: vec![own] });
+        for _ in 1..count {
+            let window = c.w.open();
+            c.windows.push(window);
+        }
+        if keeper > 0 {
+            let start = c.w.active(&c.windows[keeper]);
+            let tab = c.tab(keeper);
+            c.w.act(Action::ActivateTab { tab });
+            kept = c.w.active(&c.windows[keeper]);
+            c.w.act(Action::ActivateTab { tab: start });
+        }
+        assert!(c.w.state.tabs[&kept].page.has_page());
+        (c, kept)
+    }
+
+    fn homes(&self, tabs: &[TabId]) -> Vec<String> {
+        let homes = tabs.iter().map(|t| self.w.state.tabs[t].pin_home());
+        let mut homes: Vec<_> = homes.map(str::to_owned).collect();
+        homes.sort();
+        homes
+    }
+
+    fn listed_groups(&self, window: &WindowId) -> Vec<(bool, Vec<String>)> {
+        let groups = self.w.state.groups.values();
+        let mut listed: Vec<_> = groups
+            .filter(|g| g.window_id == *window)
+            .map(|g| (g.pinned, self.homes(&g.tab_ids)))
+            .collect();
+        listed.sort();
+        listed
     }
 
     fn reopen(&mut self) {
@@ -516,5 +573,143 @@ fn forgetting_a_page_leaves_no_entry_for_its_copies() {
         c.act(Action::ForgetTabs { tabs });
         assert_eq!(c.recorded(), recorded(&[], kept), "{pages:?}");
         assert!(c.w.state.groups.is_empty(), "{pages:?}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Meanwhile {
+    Nothing,
+    NestedGroup,
+    TabsShared,
+    Renamed,
+    Shown,
+    Navigated,
+    JoinedByATab,
+    MovedOut,
+    ClosingWindowGone,
+    AnotherPageClosed,
+}
+
+fn restored_once(at: Meanwhile, keeper: usize, count: usize, delete: bool, restart: bool) {
+    const OTHER: &str = "https://other.example/";
+    let name = format!("{at:?}, kept in {keeper} of {count}, {delete}, restart {restart}");
+    let (mut c, kept) = Copies::kept_by(keeper, count, at == Meanwhile::NestedGroup);
+    if at == Meanwhile::TabsShared {
+        c.w.set_setting("shareTabsAcrossWindows", true);
+    }
+    let closing = usize::from(keeper == 0);
+    if at == Meanwhile::AnotherPageClosed {
+        c.sleep(keeper);
+        c.go(closing, Z);
+        c.sleep(closing);
+        c.go(keeper, X);
+    }
+    let group = c.group(closing).expect("a group");
+    c.act(if delete {
+        Action::DeleteGroup { group }
+    } else {
+        Action::CloseGroup { group }
+    });
+    if restart {
+        c.w.state = reloaded(&c.w.state, c.w.now);
+    }
+    let window = c.windows[keeper].clone();
+    let group =
+        c.w.state
+            .group_of(kept.as_str())
+            .expect("a group")
+            .id
+            .clone();
+    match at {
+        Meanwhile::Nothing
+        | Meanwhile::NestedGroup
+        | Meanwhile::TabsShared
+        | Meanwhile::AnotherPageClosed => {}
+        Meanwhile::Renamed => {
+            let patch = GroupPatch {
+                name: Some("Later".into()),
+                ..GroupPatch::default()
+            };
+            c.w.act(Action::UpdateGroup { group, patch });
+        }
+        Meanwhile::Shown => {
+            c.w.act(Action::ActivateTab { tab: kept.clone() });
+        }
+        Meanwhile::Navigated => {
+            let (tab, input) = (kept.clone(), Z.into());
+            c.w.act(Action::Navigate { tab, input });
+            c.go(keeper, Z);
+        }
+        Meanwhile::JoinedByATab => {
+            let tabs = vec![c.w.open_tab(&window, OTHER)];
+            c.w.act(Action::AddToGroup { group, tabs });
+        }
+        Meanwhile::MovedOut => {
+            let tabs = vec![kept.clone()];
+            c.w.act(Action::RemoveFromGroups { tabs });
+        }
+        Meanwhile::ClosingWindowGone => {
+            let window = c.windows[closing].clone();
+            c.w.act(Action::CloseWindow { window });
+        }
+    }
+    let closed = &c.w.state.closed;
+    let entry = closed.groups.iter().chain(&closed.deleted_groups).next();
+    let id = entry.expect("the closed group").id.clone();
+    c.act(Action::RestoreClosed {
+        id,
+        window: Some(window.clone()),
+    });
+    let s = &c.w.state;
+    let owned = |urls: &[&str]| urls.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
+    for shown in s.windows.keys() {
+        let mut expected = vec![(true, owned(&[X, Y]))];
+        if at == Meanwhile::NestedGroup {
+            expected = vec![(true, owned(&[X, Y, Z])), (true, owned(&[Z]))];
+        } else if at == Meanwhile::JoinedByATab && *shown == window {
+            expected.insert(0, (false, owned(&[OTHER])));
+        }
+        assert_eq!(c.listed_groups(shown), expected, "{name}: {shown}");
+    }
+    let page = if at == Meanwhile::Navigated { Z } else { X };
+    assert_eq!(s.tabs[&kept].url, page, "{name}");
+    let own = [Z]
+        .into_iter()
+        .filter(|_| at == Meanwhile::AnotherPageClosed);
+    for url in own.chain([Y]) {
+        assert!(s.tabs.values().any(|t| t.url == url), "{name}: lost {url}");
+    }
+    let apart = [Meanwhile::MovedOut, Meanwhile::AnotherPageClosed].contains(&at);
+    assert_eq!(s.in_pinned_container(kept.as_str()), !apart, "{name}");
+    let loaded = !restart || at == Meanwhile::Navigated;
+    assert_eq!(s.tabs[&kept].page.has_page(), loaded, "{name}");
+    let pages = s.tabs.values().filter(|t| t.page.has_page());
+    let mut pages: Vec<_> = pages.map(|t| &t.url).filter(|u| !u.is_empty()).collect();
+    let all = pages.len();
+    pages.sort();
+    pages.dedup();
+    assert_eq!(pages.len(), all, "{name}: a page is loaded twice");
+    assert_eq!(c.recorded(), recorded(&[], &[]), "{name}");
+}
+
+#[test]
+fn a_restored_pinned_group_takes_back_the_tab_another_window_kept() {
+    let cases = [
+        Meanwhile::Nothing,
+        Meanwhile::NestedGroup,
+        Meanwhile::TabsShared,
+        Meanwhile::Renamed,
+        Meanwhile::Shown,
+        Meanwhile::Navigated,
+        Meanwhile::JoinedByATab,
+        Meanwhile::MovedOut,
+        Meanwhile::ClosingWindowGone,
+        Meanwhile::AnotherPageClosed,
+    ];
+    for at in cases {
+        for state in 0..16 {
+            let (keeper, count) = (state % 2, 2 + state / 2 % 2);
+            restored_once(at, keeper, count, state & 4 != 0, state & 8 != 0);
+        }
     }
 }
