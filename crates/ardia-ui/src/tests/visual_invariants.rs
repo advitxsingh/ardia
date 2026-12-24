@@ -443,6 +443,7 @@ fn seed_downloads_for_all_profiles(host: &MockUiHost) {
                 staging: None,
                 start_time: None,
                 file: None,
+                tab: None,
                 extra: Default::default(),
             }),
         });
@@ -981,6 +982,50 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
         "Chrome / narrow sidebar layout violations:\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn settings_preview_pages_and_tab_marks_stay_visible_across_profile_themes() {
+    let marks = |ink: &str| serde_json::json!({"rowSelected": ink, "iconDisabled": ink});
+    let near_window = serde_json::json!({"light": marks("#EEE8D5"), "dark": marks("#2A2A2A")});
+    let near_page = serde_json::json!({"light": marks("#FFFFFF"), "dark": marks("#111111")});
+    for file in [serde_json::json!({}), near_window, near_page] {
+        let parsed = ardia_theme::theme_file::parse_theme_file("custom.json", &file.to_string());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        let _theme = ardia_theme::theme_file::base_theme_here(parsed.roles);
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let presets = ProfileColor::ALL.into_iter().map(|color| (color, None));
+            let customs = [0x007AFF, 0x141F4D, 0x000000, 0xFFFFFF, 0xF8F8F8]
+                .map(|hex| (ProfileColor::Neutral, Some(custom_theme(hex, mode))));
+            for (color, custom) in customs.into_iter().chain(presets) {
+                let theme =
+                    Theme::for_profile(color, custom.as_ref(), dark, LookSource::Utility, true);
+                let app = Look::gallery(theme, None);
+                let preview = crate::settings::mini_window::Look::settings(&app.p);
+                let window = hsla_to_rgba(preview.window);
+                let page = hsla_to_rgba(preview.page).over(window);
+                let contrast = |role: &str, ink, ground, minimum| {
+                    let ratio = effective_contrast(ink, ground);
+                    assert!(
+                        ratio >= minimum,
+                        "{file} {mode} {color:?} {custom:?} {role} contrast {ratio} on {ground:?}"
+                    );
+                };
+                contrast("page", page, window, 1.1);
+                for ground in [window, page] {
+                    for (role, mark, minimum) in [
+                        ("accent", preview.accent.unwrap(), LARGE_UI_CONTRAST),
+                        ("bar", preview.bar, 1.15),
+                        ("closed", preview.closed.unwrap(), 1.9),
+                    ] {
+                        contrast(role, hsla_to_rgba(mark), ground, minimum);
+                    }
+                }
+                assert_eq!((preview.window.s, preview.page.s), (0., 0.));
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -1544,6 +1589,62 @@ fn the_find_bars_no_results_text_reads_on_its_tinted_bar() {
                     NORMAL_TEXT_CONTRAST,
                 ) {
                     violations.push(err);
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn appearance_card_tab_bars_stay_visible_on_every_window_tint() {
+    use crate::settings::mini_window::mode_look;
+    use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
+    const VISIBLE_BAR: f32 = 1.15;
+    let preset = |color, dark| Theme::preset(ardia_theme::ThemeFamily::Preset(color), dark);
+    let selected_is_tint = |dark| {
+        let tint = preset(ProfileColor::Plum, dark).window_tint[0];
+        serde_json::json!({"rowSelected": tint.to_hex()})
+    };
+    let file = serde_json::json!({
+        "light": selected_is_tint(false),
+        "dark": selected_is_tint(true),
+    });
+    let parsed = parse_theme_file("custom.json", &file.to_string());
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let mut violations = Vec::new();
+    for roles in [None, parsed.roles] {
+        let source = if roles.is_some() { "file" } else { "stock" };
+        let _base = base_theme_here(roles);
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let presets =
+                ProfileColor::ALL.map(|color| (format!("{color:?}"), preset(color, dark)));
+            let customs = [
+                0x000000, 0xFFFFFF, 0x606060, 0x808080, 0xA0A0A0, 0xFF00FF, 0xFFEE00, 0x007AFF,
+            ]
+            .into_iter()
+            .flat_map(|hex| {
+                [false, true].map(|adapt| {
+                    let custom = custom_theme(hex, mode);
+                    let color = ProfileColor::Neutral;
+                    (
+                        format!("#{hex:06X} adapt={adapt}"),
+                        Theme::custom(&custom, color, dark, LookSource::Utility, adapt),
+                    )
+                })
+            });
+            for (name, theme) in presets.into_iter().chain(customs) {
+                let look = mode_look(&theme);
+                let window = hsla_to_rgba(look.window);
+                let ratio = effective_contrast(hsla_to_rgba(look.bar), window);
+                if ratio < VISIBLE_BAR {
+                    violations.push(format!("{source} {mode} {name}: bar contrast {ratio:.3}"));
+                }
+                let selected = theme.sidebar_ink().roles.row_selected;
+                if effective_contrast(selected, theme.window_tint[0]) >= VISIBLE_BAR {
+                    let own = crate::primitives::theme_bridge::hsla(selected);
+                    assert_eq!(look.bar, own, "{source} {mode} {name}");
                 }
             }
         }

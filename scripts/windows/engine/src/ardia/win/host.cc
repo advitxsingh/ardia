@@ -41,8 +41,10 @@
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/win/current_module.h"
 #include "base/win/windows_version.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
 #include "chrome/browser/browser_process.h"
@@ -62,10 +64,12 @@
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/common/pref_names.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_entry.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/navigation_controller.h"
@@ -568,6 +572,18 @@ void HostNotesOfferInserted() {
   Host::Get()->OfferInserted();
 }
 
+void CALLBACK MoveLoopStarting(HWINEVENTHOOK hook,
+                               DWORD event,
+                               HWND window,
+                               LONG object,
+                               LONG child,
+                               DWORD thread,
+                               DWORD time) {
+  if (base::CurrentThread::Get()->ApplicationTasksAllowedInNativeNestedLoop()) {
+    base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop wake;
+  }
+}
+
 }
 
 void Host::Start() {
@@ -584,6 +600,10 @@ void Host::Start() {
   g_ardia_win_prompt_window = &PromptWindow;
   g_ardia_win_open_as_offer = &HostOpensAsOffer;
   g_ardia_win_offer_inserted = &HostNotesOfferInserted;
+  move_loop_hook_ = ::SetWinEventHook(
+      EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART, CURRENT_MODULE(),
+      &MoveLoopStarting, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
+      WINEVENT_INCONTEXT);
   g_ardia_linux_unhandled_key = [](
       content::WebContents* contents,
       const input::NativeWebKeyboardEvent& event) {
@@ -624,6 +644,10 @@ void Host::Start() {
 }
 
 void Host::Stop() {
+  if (move_loop_hook_) {
+    ::UnhookWinEvent(move_loop_hook_);
+    move_loop_hook_ = nullptr;
+  }
   g_ardia_linux_unhandled_key = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
   while (!parents_.empty()) {
@@ -1636,6 +1660,7 @@ bool Host::Fits(const Hosted& hosted, HWND parent,
 }
 
 Browser* Host::NewPage(HWND parent, Profile* profile) {
+  profile->GetPrefs()->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
   Browser* browser = core_.CreateHostedBrowser(profile, nullptr);
   if (!browser) {
     return nullptr;

@@ -9,6 +9,10 @@ use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
 
 use super::SyncEngine;
 use crate::coordinator::AppCoordinator;
+use crate::shared_folders::SharedFolders;
+
+mod folders;
+pub(crate) use folders::start_shared_folders;
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
 
@@ -306,8 +310,7 @@ fn warm(coordinator: &AppCoordinator) {
                 engine.prepare();
                 folder_watch.start(&engine);
             });
-            let shared =
-                crate::shared_folders::SharedFolders::new(&data_dir, scratch, store, me.clone());
+            let shared = SharedFolders::new(&data_dir, scratch, store, me.clone());
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
                 "sync_cold_init_ms",
@@ -337,11 +340,7 @@ fn answer_waiters(coordinator: &AppCoordinator, engine: Option<Arc<SyncEngine>>)
     }
 }
 
-fn install(
-    coordinator: &AppCoordinator,
-    engine: Arc<SyncEngine>,
-    shared: Arc<crate::shared_folders::SharedFolders>,
-) {
+fn install(coordinator: &AppCoordinator, engine: Arc<SyncEngine>, shared: Arc<SharedFolders>) {
     let (known, closed) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.building = false;
@@ -368,14 +367,13 @@ fn install(
     let held = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_engine = Some(engine.clone());
-        bridge.shared_folders = Some(shared.clone());
         std::mem::take(&mut bridge.sync_init.choices)
     };
     for choice in held {
         apply_choice(&engine, choice);
     }
     super::recovery_kit::remove_temporary_kits_in_background();
-    shared.start();
+    start_shared_folders(coordinator, shared);
     watch_store(coordinator, &engine);
     engine.start_loop();
     coordinator.signal.emit(HostTopics::SYNC);
@@ -406,12 +404,13 @@ pub fn shutdown_saving_choices_by(
     }
     let built_in_time =
         cold_start_finished_by(cold_start.as_deref(), choices_by.min(deadline), false).finished;
-    let (mut choices_saved, mut unretried_error) = {
+    let mut choices_saved = {
         let _serial = drain_save.lock();
         let held = take_choices(coordinator);
         let saved = save_choices_then(coordinator, held, true);
+        let first = at_quit::ChoiceSaves::first(&saved);
         restore_choices(coordinator, saved.remaining);
-        (saved.ok, saved.unretried_error)
+        first
     };
     super::folder_watch::SyncFolderWatch::stop(folder_watcher);
     let cold_start_settled = if built_in_time {
@@ -422,18 +421,17 @@ pub fn shutdown_saving_choices_by(
             let _serial = drain_save.lock();
             let pending = take_choices(coordinator);
             let saved = save_choices_then(coordinator, pending, true);
+            choices_saved = choices_saved.then(&saved);
             restore_choices(coordinator, saved.remaining);
-            unretried_error |= saved.unretried_error;
-            choices_saved = !unretried_error && saved.ok;
         }
         late
     };
     let folders =
         shared_folders(coordinator).map_or(Settled::DONE, |shared| shared.stop_by(deadline));
     let engine = running(coordinator).map_or(Settled::DONE, |engine| engine.shutdown_by(deadline));
-    let tried_again_later =
-        !unretried_error && !coordinator.bridge.lock().sync_init.choices.is_empty();
-    Settled::of(true, choices_saved || tried_again_later)
+    let came_back = !coordinator.bridge.lock().sync_init.choices.is_empty();
+    choices_saved
+        .settled(came_back)
         .and(cold_start_settled)
         .and(folders)
         .and(engine)
@@ -473,9 +471,7 @@ fn cold_start_finished_by(
     }
 }
 
-pub fn shared_folders(
-    coordinator: &AppCoordinator,
-) -> Option<Arc<crate::shared_folders::SharedFolders>> {
+pub fn shared_folders(coordinator: &AppCoordinator) -> Option<Arc<SharedFolders>> {
     coordinator.bridge.lock().shared_folders.clone()
 }
 
@@ -487,7 +483,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
             .read(ardia_state::BrowserState::tab_diff_snapshot),
     );
     let weak = Arc::downgrade(engine);
-    let shared = shared_folders(coordinator).map(|s| Arc::downgrade(&s));
     let topics = Topics::TABS
         | Topics::BOOKMARKS
         | Topics::SETTINGS
@@ -500,14 +495,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
         coordinator
             .store
             .subscribe(ardia_state::Interest::Topics(topics), move |update| {
-                if let Some(shared) = shared.as_ref().and_then(std::sync::Weak::upgrade)
-                    && update
-                        .changes
-                        .topics
-                        .intersects(Topics::TABS | Topics::GROUPS | Topics::WINDOWS | Topics::FOCUS)
-                {
-                    shared.note_store_change();
-                }
                 let Some(engine) = weak.upgrade() else { return };
                 let next = update.state.tab_diff_snapshot();
                 let prev = std::mem::replace(&mut *previous.lock(), next);
@@ -529,6 +516,20 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
                 }
             });
     std::mem::forget(subscription);
+}
+
+pub(crate) fn open_tabs_sync(coordinator: &AppCoordinator) -> impl Fn(&ProfileId) -> bool {
+    let status = status(coordinator);
+    let runs = running(coordinator).is_some();
+    let unread = !runs && (!status.loaded || !status.enabled && !status.errors.is_empty());
+    let failed = !status.enabled && status.engine.state != ardia_ui::sync_api::SyncState::Off;
+    let chosen = status.data_types.get("tabs").copied();
+    let tabs = status.enabled && chosen.unwrap_or(status.joining);
+    move |profile| {
+        let mut links = status.profiles.iter();
+        let link = links.find(|link| link.profile_id == *profile);
+        unread || failed || tabs && link.map_or(status.joining, |link| link.enabled)
+    }
 }
 
 pub fn status(coordinator: &AppCoordinator) -> SyncStatus {
@@ -638,10 +639,7 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
         SyncAnswer::Failed("Sync isn’t available in this build.".to_owned()),
         move |engine| {
             super::actions::run(
-                &super::actions::ActionContext {
-                    engine: engine.clone(),
-                    app,
-                },
+                &super::actions::ActionContext::new(engine.clone(), app),
                 action,
             )
         },
@@ -814,6 +812,63 @@ mod deferred_choice_tests {
             })
             .unwrap();
         assert_eq!(history.strong_count(), 0);
+    }
+
+    #[test]
+    fn the_running_engine_says_whether_open_tabs_sync_before_the_settings_were_opened() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "open-tabs",
+        )));
+        let started_in = |data: &Path| {
+            let engine = SyncEngine::with_parts(
+                data,
+                true,
+                store.clone(),
+                None,
+                Box::new(FileKeyStore::new(data)),
+                Arc::new(ardia_sync::vault::PlainFolders),
+                "open-tabs".into(),
+                Default::default(),
+            );
+            engine.prepare();
+            engine
+        };
+        let engine = started_in(data.path());
+        let app = AppCoordinator::new(
+            store.clone(),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig::default(),
+        );
+        let profile = store.snapshot().last_active_profile();
+        assert!(!status(&app).loaded);
+        assert!(open_tabs_sync(&app)(&profile), "nothing is known yet");
+        app.bridge.lock().sync_engine = Some(engine.clone());
+        assert!(!status(&app).loaded);
+        assert!(!open_tabs_sync(&app)(&profile), "sync was never turned on");
+        engine.turn_on(folder.path().to_str().unwrap()).unwrap();
+        engine.run_cycle_now(false, false);
+        assert!(open_tabs_sync(&app)(&profile), "sync is on");
+        let away = folder.path().with_extension("away");
+        std::fs::rename(folder.path(), &away).unwrap();
+        engine.run_cycle_now(false, false);
+        let state = status(&app).engine.state;
+        assert_ne!(state, ardia_ui::sync_api::SyncState::Updated);
+        assert!(open_tabs_sync(&app)(&profile), "the folder is away");
+        std::fs::rename(&away, folder.path()).unwrap();
+        engine.stop_checked(false).unwrap();
+        assert!(!open_tabs_sync(&app)(&profile), "sync was turned off");
+        let broken = tempfile::tempdir().unwrap();
+        std::fs::write(broken.path().join("sync.json"), b"{\"v\":1,\"enab").unwrap();
+        app.bridge.lock().sync_engine = Some(started_in(broken.path()));
+        let state = status(&app).engine.state;
+        assert_eq!(state, ardia_ui::sync_api::SyncState::Stalled);
+        assert!(
+            open_tabs_sync(&app)(&profile),
+            "the saved choice can't be read"
+        );
     }
 
     #[test]

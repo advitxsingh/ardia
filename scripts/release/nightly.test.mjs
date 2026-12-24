@@ -27,8 +27,8 @@ function world(changes = {}) {
   const w = {
     main: MAIN, head: MAIN, mainVersion: V5, mainBuild: 171, published: [V4], pulls: [], runs: [], gpui: { id: 5, status: "completed", sha: MAIN },
     keys: "published", artifacts: [{ id: 900, expired: false }], jobs: [{ name: "build", conclusion: "success" }], plan: [{ status: 0, stdout: "", stderr: "" }],
-    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", onMain: "", items: {}, queued: 3, issue: "open", shallow: "false", hidden: [], deploys: [{ id: 70, status: "completed", conclusion: "success", sha: MAIN }], siteJob: "success", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
-    assets: { [V4]: filesOf(V4), [V5]: filesOf(V5) }, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, ...changes,
+    cask: V5, pins: V5, feed: V5, page: 200, bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500 }, bumpBody: "Closes #3", notesBody: "", writers: {}, onMain: "", items: {}, queued: 3, issue: "open", shallow: "false", hidden: [], deploys: [{ id: 70, status: "completed", conclusion: "success", sha: MAIN }], siteJob: "success", feeds: {}, arch: [{ id: 95, status: "completed", conclusion: "success" }],
+    assets: { [V4]: filesOf(V4), [V5]: filesOf(V5) }, dirty: "", changedFiles: "", preflight: { status: 0, stderr: "" }, exits: {}, github: () => null, lane: { mode: "normal" }, ...changes,
     files: { "version.env": versionEnv(V5, 171), [NOTES]: "---\ndate: 2026-12-22\nheadline: Fine.\n---\n\n## Fixed\n\n- **It works.**\n", ...changes.files },
   };
   const writes = [];
@@ -36,6 +36,7 @@ function world(changes = {}) {
   const said = [];
   const sleeps = [];
   const plans = [];
+  const holds = [];
   const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
   const lines = (list) => ok(list.map((entry) => JSON.stringify(entry)).join("\n"));
   const answer = (line) => {
@@ -46,6 +47,8 @@ function world(changes = {}) {
     if (line.includes("/pulls?state=open")) return lines(w.pulls.map((pull) => ({ title: "", ...pull })));
     if (line.includes("/pulls/12 ")) return lines([{ body: w.bumpBody }]);
     if (line.includes("/pulls/13 ")) return lines([{ body: w.notesBody }]);
+    const [, pull, commits] = /\/pulls\/(\d+)(\/commits\S*)? /.exec(line) ?? [];
+    if (pull) return commits ? lines([]) : w.writers[pull] ? lines([{ title: "A fix", body: "", ...w.writers[pull] }]) : { status: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
     if (/\/issues\/\d+ --jq \{state\}$/.test(line)) return lines([{ state: w.issue }]);
     if (line.includes("/actions/runs?status=queued")) return lines([w.queued]);
     if (line.includes("workflows/deploy.yml/runs")) return lines(w.deploys);
@@ -87,6 +90,8 @@ function world(changes = {}) {
       if (line === `git log --format=%s ${MAIN}`) return ok(`Nightly ${V5} (#12)\n${w.onMain}`);
       if (line === `git show ${MAIN}:version.env`) return ok(versionEnv(w.mainVersion, w.mainBuild));
       if (line === `git show ${OLD}:version.env`) return ok(versionEnv(w.oldVersion ?? V5, 171));
+      if (line === `git show ${MAIN}:.github/TEAM.td`) return ok("maintainer\nowner\n");
+      if (line === `git show ${MAIN}:.github/OWNER.td`) return ok("owner\n");
       if (line.startsWith("engine/engine-key.sh --platform ")) return ok(`key-${argv[2]}\n`);
       if (line.startsWith("git show ") && line.endsWith(".tsv")) return ok(`${w.keys === "published" ? `key-macos\tengine\tsha\nkey-linux\tengine\tsha` : "older\tengine\tsha"}\n`);
       if (line.endsWith("windows/engine/prebuilt.json")) return ok(JSON.stringify({ key: "key-win" }));
@@ -109,6 +114,19 @@ function world(changes = {}) {
       return { status: w.page, text: "" };
     },
     sleep: async (ms) => void sleeps.push(ms),
+    now: () => Date.parse("2026-12-23T03:00:00Z"),
+    lane: {
+      look() {
+        if (w.lane instanceof Error) throw w.lane;
+        return { lane: w.lane, at: "seen" };
+      },
+      write(lane, seen) {
+        assert.equal(seen, "seen");
+        holds.push(lane);
+        if (w.laneRefuses) throw new Error("git push failed: rejected\nmore");
+        w.lane = lane;
+      },
+    },
     say: (text) => said.push(text),
     today: () => "2026-12-23",
     exists: (path) => path in w.files,
@@ -118,7 +136,7 @@ function world(changes = {}) {
       w.files[path] = text;
     },
   };
-  return { w, io, writes, reads, sleeps, plans, run: async (...argv) => ({ code: await nightly(argv, io), text: said.splice(0).join("\n") }) };
+  return { w, io, writes, reads, sleeps, plans, holds, run: async (...argv) => ({ code: await nightly(argv, io), text: said.splice(0).join("\n") }) };
 }
 
 const fresh = { mainVersion: V4, mainBuild: 170, files: { "version.env": versionEnv(V4, 170) }, cask: V4, pins: V4, feed: V4 };
@@ -132,6 +150,7 @@ const redPlan = (error) => [{ status: 1, stdout: `::error::${error}\n`, stderr: 
 
 const bench = (fields) => ({ bench: { user: "barreloflube", builds: 0, free: 66, load: 1.2, minutes: 500, ...fields } });
 const out = { published: [V4, V5], runs: [publishRun()] };
+const ownHold = { mode: "release", reason: `Nightly ${V5}, Release run 77`, until: "2026-12-23T03:40:00.000Z" };
 const STATES = {
   "nobody is logged in at the bench Mac": [{ ...fresh, ...bench({ user: "root" }) }, 0, /problem +bench Mac +the speed gate can't run yet: nobody is logged in at mini's screen\n[\s\S]*next +notes and bump/, [V5]],
   "the bench Mac isn't ready while the bump PR waits": [{ ...fresh, bench: null, pulls: [{ number: 12, ref: `release/prep-${V5}` }] }, 75, /problem +bench Mac .*mini doesn't answer over ssh/],
@@ -139,6 +158,7 @@ const STATES = {
   "the bump PR names a fix that isn't on main": [{ bumpBody: "The notes include #40 and #41.\n\nCloses #3\n\n<!-- bot -->\n#99", onMain: "Shared tabs (#40)", items: { 41: {}, 99: {} } }, 1, /blocked +notes +they describe work that isn't on main: #41 \(A fix\)\. Merge it/],
   "the notes credit a PR that merged elsewhere": [{ files: { [NOTES]: "- **It works.** Thanks, [@a](https://github.com/ardia-browser/ardia/pull/50).\n" }, items: { 50: { state: "closed", merged: true } } }, 1, /blocked +notes .*#50/],
   "the notes name an issue, a taken over PR and a merged one": [{ bumpBody: "See #60, #61 and #62.", onMain: "Done (#62)", items: { 60: { pull: false }, 61: { state: "closed" } } }, 0, /done +notes +no PR .* missing from main \(3 named, 1 items: check the others by hand\)[\s\S]*next +dry run/],
+  "the notes thank the person who carried a PR over": [{ files: { [NOTES]: "- **It works.** Thanks, [@maintainer](https://github.com/ardia-browser/ardia/pull/70).\n" }, onMain: "A fix (#70)", writers: { 70: { login: "maintainer", body: "Continues #71." }, 71: { login: "newcomer" } } }, 1, /blocked +notes +they leave out who wrote a change: #70 thanks @maintainer, but it continues #71: thank @newcomer/],
   "engines missing": [{ ...fresh, keys: "missing" }, 75, /waiting +engines .*prebuilt-engines\.tsv.*Engine CI.*\n +later +notes and bump, bump PR, notes, main's checks/, [V5]],
   "an engine-tables PR is open": [{ ...fresh, pulls: [{ number: 9, ref: "engine-tables/abc" }] }, 75, /waiting +engines +PR #9 .*by hand.*Land queue/, [V5]],
   "the bump can be written": [fresh, 0, /next +notes and bump[\s\S]*owner's word[\s\S]*Next: \S+nightly\.mjs 0\.2\.53-nightly\.5 --go/, [V5]],
@@ -191,8 +211,9 @@ const STATES = {
 for (const [name, [changes, code, text, args = []]] of Object.entries(STATES)) {
   test(`status says what comes next and writes nothing: ${name}`, async () => {
     for (const argv of [args, ["status", ...args]]) {
-      const { run, writes, reads } = world(changes);
+      const { run, writes, reads, holds } = world({ ...changes, lane: ownHold });
       const result = await run(...argv);
+      assert.deepEqual(holds, []);
       assert.match(result.text, text);
       assert.equal(result.code, code, result.text);
       assert.deepEqual(writes, []);
@@ -202,11 +223,11 @@ for (const [name, [changes, code, text, args = []]] of Object.entries(STATES)) {
 
   test(`--go and --publish write nothing while waiting or stopped, and never take each other's step: ${name}`, async () => {
     for (const flag of ["--go", "--publish"]) {
-      const { run, writes } = world(changes);
+      const { run, writes, holds } = world(changes);
       const [publishing, finished] = [name === "the nightly can be published", name === "everything is done"];
       if (code === 0 && !finished && publishing === (flag === "--publish")) continue;
       const result = await run(V5, flag);
-      assert.deepEqual(writes, [], `${flag}: ${result.text}`);
+      assert.deepEqual([...writes, ...holds], [], `${flag}: ${result.text}`);
       if (code === 0 && !finished) assert.match(result.text, /Nothing was done: the next step is .*, which needs --/, flag);
       else assert.match(result.text, text, flag);
       assert.equal(result.code, code === 0 && !finished ? 1 : code, result.text);
@@ -226,6 +247,24 @@ test("--go writes the bump, a plugin row and a notes skeleton on a new branch, t
   const again = await run("--go");
   assert.equal(again.code, 1);
   assert.match(again.text, /still the skeleton/);
+  assert.deepEqual(writes, []);
+});
+
+test("thanks a person has checked no longer stop a nightly, and the output names them", async () => {
+  const carried = (number) => `Thanks, [@maintainer](https://github.com/ardia-browser/ardia/pull/${number}).`;
+  const { run, writes } = world({
+    files: { [NOTES]: `- **It works.** ${carried(70)}\n- **So does this.** ${carried(80)}\n` },
+    onMain: "A fix (#70)\nAnother (#80)",
+    writers: { 70: { login: "maintainer", body: "Continues #71." }, 71: { login: "newcomer" }, 80: { login: "maintainer", body: "Continues #81." }, 81: { login: "someone" } },
+  });
+  const one = await run(V5, "--credit-checked", "70");
+  assert.equal(one.code, 1);
+  assert.match(one.text, /blocked +notes +they leave out who wrote a change: #80 thanks @maintainer.*Thanks checked by a person: #70\n/);
+  assert.doesNotMatch(one.text, /newcomer/);
+  const both = await run(V5, "--credit-checked", "70", "--credit-checked", "80");
+  assert.equal(both.code, 0, both.text);
+  assert.match(both.text, /done +notes .*Thanks checked by a person: #70, #80\n/);
+  assert.match(both.text, new RegExp(`Next: scripts/release/nightly\\.mjs ${V5} --credit-checked 70 --credit-checked 80 --go`));
   assert.deepEqual(writes, []);
 });
 
@@ -288,6 +327,53 @@ test("a dispatch counts only once its run is listed, and a refusal that started 
     assert.equal(answer.code, code, answer.text);
     assert.match(answer.text, text);
     assert.equal(writes.length, 1);
+  }
+});
+
+test("a build that really starts holds CI, dry run and publish alike, and a refused one doesn't", async () => {
+  const until = "2026-12-23T04:00:00.000Z";
+  const reason = `Nightly ${V5}, Release run 200`;
+  const ready = { runs: [dryRun()], files: { [GATE]: passed() } };
+  for (const [changes, flag] of [[{}, "--go"], [ready, "--publish"]]) {
+    const { run, holds } = world(changes);
+    const { code, text } = await run(V5, flag);
+    assert.equal(code, 0, text);
+    assert.deepEqual(holds, [{ mode: "release", reason, until }]);
+    assert.ok(text.indexOf("Release run 200 started") < text.indexOf("Other agents' checks on CI wait for this build"), text);
+    await run(V5, flag);
+    await run();
+    assert.equal(holds.length, 1, "looking again sets nothing");
+  }
+  for (const changes of [{ exits: { gh: 1 } }, { starts: false }, { starts: { sha: OLD } }]) {
+    const { run, holds } = world(changes);
+    assert.equal((await run("--go")).code, 1);
+    assert.deepEqual(holds, []);
+  }
+});
+
+test("the first --go after a build gives CI back, also when the build failed", async () => {
+  for (const [changes, code] of [[{ runs: [dryRun()] }, 0], [{ runs: [dryRun({ conclusion: "failure" })] }, 1]]) {
+    const { run, holds } = world({ ...changes, lane: ownHold });
+    const { code: exit, text } = await run("--go");
+    assert.equal(exit, code, text);
+    assert.deepEqual(holds, [{ mode: "normal" }]);
+  }
+});
+
+test("a switch that fails changes no step, exit code or command of a release", async () => {
+  const ready = { runs: [dryRun()], files: { [GATE]: passed() } };
+  for (const [changes, flag] of [[{}, "--go"], [ready, "--publish"], [{ runs: [dryRun()] }, "--go"]]) {
+    const plain = world(changes);
+    const expected = await plain.run(V5, flag);
+    for (const broken of [{ lane: new Error("no network") }, { lane: { mode: "normal", unread: "no network" } }, { laneRefuses: true, lane: ownHold }]) {
+      const { run, writes } = world({ ...changes, ...broken });
+      const { code, text } = await run(V5, flag);
+      assert.equal(code, expected.code, text);
+      assert.deepEqual(writes, plain.writes);
+      const about = (line) => /CI/.test(line) && /hold|held|wait/.test(line) && !line.startsWith("  ");
+      assert.deepEqual(text.split("\n").filter((line) => !about(line)), expected.text.split("\n").filter((line) => !about(line)));
+      assert.match(text, /^(CI isn't held for this build, which goes on as usual|The hold on CI is left as it is, and ends by itself): .*(no network|rejected)$/m);
+    }
   }
 });
 
@@ -364,7 +450,7 @@ test("after publishing, --go updates the tap, then opens the downloads PR", asyn
 });
 
 test("only the nightly on main or the next one is taken, and a stable goes to the release skill", async () => {
-  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--publish"], ["--issue", "x"], ["--force"]]) {
+  for (const argv of [["0.2.53"], ["0.2.53", "--go"], ["nonsense"], ["status", "--go"], ["--go", "--publish"], ["--publish"], ["--issue", "x"], ["--credit-checked", "x"], ["--force"]]) {
     const { run, writes, reads } = world();
     assert.equal((await run(...argv)).code, 64, argv.join(" "));
     assert.deepEqual([...writes, ...reads], []);
