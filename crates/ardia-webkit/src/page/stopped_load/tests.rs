@@ -8,6 +8,7 @@ enum Event {
     Flush { still_loading: bool },
     Committed,
     Finished { still_loading: bool },
+    NewerSent,
     Settled,
 }
 
@@ -39,40 +40,57 @@ fn seen(load: StoppedLoad) -> Seen {
     }
 }
 
-fn position(events: &[Event], wanted: Event) -> Option<usize> {
-    events.iter().position(|event| *event == wanted)
-}
-
 fn expected(history: &[Event]) -> Seen {
     let Some(start) = history.iter().rposition(|event| *event == Event::Started) else {
         return Seen::default();
     };
-    let mut current = Seen::default();
-    for (commits, part) in history[start + 1..]
+    let mut parts = history[start + 1..]
         .split(|event| *event == Event::Committed)
         .enumerate()
-    {
+        .peekable();
+    let mut current = Seen::default();
+    while let Some((commits, part)) = parts.next() {
         let committed = commits > 0;
-        let filled = position(part, Event::ProgressFilled).unwrap_or(part.len());
-        let lost = if committed {
-            position(part, LEFTOVER)
+        let lets_go = if committed {
+            LEFTOVER
         } else {
-            position(&part[filled..], STILL).map(|at| filled + at)
+            Event::ProgressFilled
         };
-        let before_lost = &part[..lost.unwrap_or(part.len())];
-        if part.contains(&Event::Settled)
-            || before_lost.contains(&ENDED)
-            || (committed && before_lost.contains(&FINISHED))
-        {
+        let let_go = part
+            .iter()
+            .position(|event| *event == lets_go)
+            .unwrap_or(part.len());
+        let since_newer = |at: usize| {
+            part[..at]
+                .iter()
+                .rposition(|event| *event == Event::NewerSent)
+                .map_or(0, |newer| newer + 1)
+        };
+        let dropped_by = |at: usize| {
+            (since_newer(at).max(let_go)..at)
+                .any(|at| part[at] == STILL || (committed && at == let_go))
+        };
+        let over = part.iter().enumerate().any(|(at, event)| match *event {
+            Event::Settled => true,
+            ENDED => !dropped_by(at),
+            FINISHED | Event::NewerSent => committed && at < let_go,
+            _ => false,
+        });
+        let outlived_by_newer = part
+            .iter()
+            .rfind(|event| matches!(event, Event::NewerSent | Event::Stop { .. }))
+            == Some(&Event::NewerSent);
+        if over || (parts.peek().is_some() && outlived_by_newer) {
             return Seen::default();
         }
+        let dropped = dropped_by(part.len());
         current = Seen {
-            dropped: lost.is_some(),
+            dropped,
             owes_stop: !committed
-                && filled < part.len()
-                && lost.is_none()
-                && part[..filled].contains(&STILL),
-            shows_committed: committed || lost.is_some(),
+                && let_go < part.len()
+                && !dropped
+                && (since_newer(part.len())..let_go).any(|at| part[at] == STILL),
+            shows_committed: dropped || (committed && let_go == part.len()),
         };
     }
     current
@@ -98,6 +116,7 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, walked: &mut u
         Event::Committed,
         LEFTOVER,
         FINISHED,
+        Event::NewerSent,
         Event::Settled,
     ] {
         let mut next = load;
@@ -117,6 +136,11 @@ fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, walked: &mut u
             LEFTOVER if load.dropped() => continue,
             Event::Finished { still_loading } => {
                 next.finished(still_loading);
+                event
+            }
+            Event::NewerSent => {
+                assert_eq!(next.replaced(), load.shows_committed(), "{history:?}");
+                assert_eq!(seen(next), Seen::default(), "{history:?}");
                 event
             }
             Event::Settled => {
@@ -147,4 +171,18 @@ fn every_order_of_events_ends_only_a_load_webkit_let_go_of_without_saying_so() {
     let mut walked = 0;
     walk(StoppedLoad::default(), &mut Vec::new(), 7, &mut walked);
     assert!(walked > 1_000_000, "walked only {walked} histories");
+}
+
+#[test]
+fn a_dropped_load_that_shows_again_after_a_refused_newer_one_is_dropped_again() {
+    let mut load = StoppedLoad::default();
+    load.started();
+    load.progress_filled();
+    load.stop_pressed();
+    assert!(load.stop_sent(true));
+    assert!(load.replaced());
+    assert!(!load.dropped() && !load.owes_stop());
+    load.stop_pressed();
+    assert!(load.stop_sent(true));
+    assert!(load.dropped());
 }

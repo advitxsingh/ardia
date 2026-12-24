@@ -12,19 +12,24 @@ enum Stage {
 pub struct StoppedLoad {
     stage: Stage,
     stopped: bool,
+    newer_sent: bool,
 }
 
 impl StoppedLoad {
     pub fn started(&mut self) {
         *self = Self {
             stage: Stage::Provisional,
-            stopped: false,
+            ..Self::default()
         };
     }
 
     pub fn committed(&mut self) {
         if self.stage != Stage::Idle {
-            self.stage = Stage::Committed;
+            self.stage = if self.newer_sent {
+                Stage::Idle
+            } else {
+                Stage::Committed
+            };
         }
     }
 
@@ -42,6 +47,18 @@ impl StoppedLoad {
         std::mem::take(self).dropped()
     }
 
+    pub fn replaced(&mut self) -> bool {
+        let showed_committed = self.shows_committed();
+        self.stage = match self.stage {
+            Stage::Committed => Stage::Idle,
+            Stage::Dropped => Stage::HandedOver,
+            stage => stage,
+        };
+        self.stopped = false;
+        self.newer_sent = true;
+        showed_committed
+    }
+
     pub fn progress_filled(&mut self) -> bool {
         if self.stage == Stage::Provisional {
             self.stage = Stage::HandedOver;
@@ -55,6 +72,7 @@ impl StoppedLoad {
 
     pub fn stop_pressed(&mut self) {
         self.stopped = self.stage != Stage::Idle;
+        self.newer_sent = false;
     }
 
     pub fn stop_sent(&mut self, still_loading: bool) -> bool {

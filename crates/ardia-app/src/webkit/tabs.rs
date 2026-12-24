@@ -2379,6 +2379,42 @@ mod tests {
     use ardia_state::windows::WindowKind;
 
     #[test]
+    fn a_webkit_tab_stopped_before_its_first_page_keeps_its_address() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let site = "https://slow.example/inbox";
+        let app = confirming_app();
+        let tab = app
+            .dispatch_quietly(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .tab
+            .unwrap();
+        app.dispatch_quietly(Action::Navigate {
+            tab: tab.clone(),
+            input: site.into(),
+        });
+        let current = || app.store().snapshot().tabs[&tab].clone();
+        for loading in [true, false] {
+            let told = WebKitNavigation {
+                url: if loading { site.into() } else { String::new() },
+                loading,
+                ..Default::default()
+            };
+            let (update, _) = app.webkit_navigation_update(&tab, &current(), &told);
+            app.dispatch_quietly(Action::UpdatePage {
+                tab: tab.clone(),
+                update,
+            });
+            assert_eq!(current().url, site);
+            assert_eq!(current().live.loading, loading);
+        }
+    }
+
+    #[test]
     fn a_webkit_home_settles_without_a_redirect_and_retires_on_the_first_link() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let home = "https://home.example/";

@@ -168,6 +168,16 @@ pub(super) fn decide_navigation(
     preferences: &WKWebpagePreferences,
     handler: &block2::DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
+    if refuse_stopped_load(delegate, action) {
+        if let Some(url) = main_frame_url(action) {
+            sent_by_browser(delegate, &url);
+        }
+        handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(preferences)));
+        if still_loading(web) {
+            stop_load(delegate, web);
+        }
+        return;
+    }
     let bound = delegate.ivars().tab.borrow().is_some();
     if let Some(url) = main_frame_url(action)
         && parks_until_adopted(&url, bound)
