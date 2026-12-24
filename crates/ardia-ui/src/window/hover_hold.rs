@@ -172,7 +172,7 @@ impl ToolbarPopoverTrigger {
         });
         self.bounds.set(Some(bounds));
         if changed && self.tracks_open_popover {
-            window.request_animation_frame();
+            crate::window::root_wake::wake_next_frame(window);
         }
     }
 

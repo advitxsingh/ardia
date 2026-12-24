@@ -268,8 +268,11 @@ fn both_native_popovers_follow_the_interface_style(cx: &mut TestAppContext) {
 }
 
 fn anchor_of(browser: &Browser) -> gpui::Bounds<gpui::Pixels> {
-    let all = shown(browser);
-    let anchor = &all[0]["anchor"];
+    anchor_in(&shown(browser)[0])
+}
+
+fn anchor_in(panel: &serde_json::Value) -> gpui::Bounds<gpui::Pixels> {
+    let anchor = &panel["anchor"];
     let value = |index: usize| gpui::px(anchor[index].as_f64().expect("anchor") as f32);
     gpui::Bounds::new(
         gpui::point(value(0), value(1)),
@@ -326,6 +329,64 @@ fn a_toolbar_address_bar_anchors_the_native_popover_on_its_button(cx: &mut TestA
     let button = browser.drawn(cx, "url-site-controls");
     toggle_site_controls(&browser, cx);
     assert_close(anchor_of(&browser), button);
+}
+
+fn last_anchor(browser: &Browser) -> gpui::Bounds<gpui::Pixels> {
+    let sent = browser
+        .host
+        .calls()
+        .into_iter()
+        .rev()
+        .find_map(|call| match call {
+            HostCall::ShowPopover(json) | HostCall::UpdatePopover(json) => {
+                serde_json::from_str::<serde_json::Value>(&json).ok()
+            }
+            _ => None,
+        })
+        .expect("a native popover");
+    anchor_in(&sent)
+}
+
+#[gpui::test]
+fn an_open_native_popover_follows_its_toolbar_button_when_it_moves(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let settle = |browser: &Browser, cx: &mut TestAppContext| {
+        for _ in 0..30 {
+            super::ambient_frames::step(browser, cx, super::support::FRAME);
+        }
+    };
+    let browser = open_with_visible_buttons(cx, "toolbar", 1.0);
+    browser.click(cx, "url-site-controls");
+    settle(&browser, cx);
+    assert_eq!(popover(&browser), Some(Popover::SiteControls));
+    let before = browser.drawn(cx, "url-site-controls");
+    assert_close(last_anchor(&browser), before);
+
+    browser.host.set_media_access(
+        &browser.active(),
+        crate::host_data::MediaCapture {
+            camera: true,
+            microphone: false,
+            screen: false,
+        },
+    );
+    settle(&browser, cx);
+    let after = browser.drawn(cx, "url-site-controls");
+    assert!(
+        before.left() - after.left() > gpui::px(2.0),
+        "the camera button moves Site Controls: {before:?} {after:?}"
+    );
+    assert_close(last_anchor(&browser), after);
+
+    let roots = browser.view(cx, |view| view.root_renders());
+    settle(&browser, cx);
+    assert_eq!(
+        browser.view(cx, |view| view.root_renders()),
+        roots,
+        "a button at rest leaves the browser window spliced"
+    );
+    assert_eq!(shown(&browser).len(), 1);
+    assert_eq!(closes(&browser), 0);
 }
 
 #[gpui::test]

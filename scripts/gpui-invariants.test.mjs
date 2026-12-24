@@ -6041,6 +6041,7 @@ test("the browser window root is spliced around nested views and every nested wr
   const nestedWriters = [
     [`${ui}/sidebar/hover_card.rs`, "interrupt_deferred", /PENDING_LEAVES\.with\([^;]*\);\s*crate::window::root_wake::touch\(window_key\);/],
     [`${ui}/window/viewports.rs`, "build", /if fresh \{\s*window\.request_animation_frame\(\);\s*crate::window::root_wake::wake_next_frame\(window\);/],
+    [`${ui}/window/hover_hold.rs`, "measure", /if changed && self\.tracks_open_popover \{\s*crate::window::root_wake::wake_next_frame\(window\);/],
   ];
   for (const [path, name, wakes] of nestedWriters) {
     assert.match(functionBody(production(read(path)), name) ?? "", wakes, `${path} ${name} wakes the root it changes`);
