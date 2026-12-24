@@ -84,6 +84,15 @@ class DownloadConfirmationTest {
     }
 
     @Test
+    fun onlyADownloadThatSendsAFormSaysSo() {
+        val plain = download("https://a.example/export")
+        val form = PostedForm("month=1".toByteArray(), "text/plain", "https://a.example", "https://a.example/")
+        assertNull(DownloadWords.summary(plain).note)
+        assertNull(DownloadWords.summary(plain.copy(wasPosted = true)).note)
+        assertEquals(DownloadWords.SENDS_FORM_AGAIN, DownloadWords.summary(plain.copy(form = form)).note)
+    }
+
+    @Test
     fun leavingIncognitoForgetsItsWaitingDownloads() {
         val queue = PendingDownloads()
         queue.offer(download("https://private.example/a", isPrivate = true))

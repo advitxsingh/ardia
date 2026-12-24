@@ -2,6 +2,8 @@ package com.ardia.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -9,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import com.ardia.android.browse.Browser
 import com.ardia.android.theme.MaterialType
@@ -19,7 +22,7 @@ import com.ardia.design.Spacing
 import java.net.URI
 import java.util.Locale
 
-data class DownloadSummary(val fileName: String, val host: String, val size: String?) {
+data class DownloadSummary(val fileName: String, val host: String, val size: String?, val note: String? = null) {
     val detail: String get() = listOfNotNull("From $host", size).joinToString(" · ")
 }
 
@@ -27,11 +30,12 @@ object DownloadWords {
     const val LONGEST_NAME = 120
     const val FALLBACK_NAME = "download"
     const val UNKNOWN_HOST = "this page"
+    const val SENDS_FORM_AGAIN = "Ardia has to send the form again to get this file. If it places an order or makes a payment, that could happen twice."
     private const val LONGEST_EXTENSION = 10
     private val units = listOf("kB", "MB", "GB", "TB")
 
     fun summary(download: PageDownload, locale: Locale = Locale.getDefault()): DownloadSummary =
-        DownloadSummary(fileName(download.fileName), host(download.url, download.referer), size(download.contentLength, locale))
+        DownloadSummary(fileName(download.fileName), host(download.url, download.referer), size(download.contentLength, locale), SENDS_FORM_AGAIN.takeIf { download.form != null })
 
     fun fileName(raw: String?): String {
         val leaf = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\')
@@ -96,9 +100,10 @@ fun DownloadConfirmDialog(summary: DownloadSummary, onDownload: () -> Unit, onCa
         icon = { Symbol(ArdiaSymbols.arrowDownCircleFill, tint = scheme.primary) },
         title = { Text("Download File?", style = MaterialType.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.hairline)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Spacing.hairline)) {
                 Text(summary.fileName, style = MaterialType.titleSmall, color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(summary.detail, style = MaterialType.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                summary.note?.let { Text(it, style = MaterialType.bodyMedium, color = scheme.onSurfaceVariant) }
             }
         },
         confirmButton = { TextButton(onClick = onDownload) { Text("Download") } },

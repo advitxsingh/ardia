@@ -118,6 +118,28 @@ class DownloadRulesTest {
     }
 
     @Test
+    fun aPostedDownloadWithoutItsFormFailsWhenTheSiteRefusesItOrAnswersWithAPage() {
+        var closed = 0
+        fun answer(status: Int, type: String, download: PageDownload): Any {
+            val transport = DownloadTransport { _, _, _ -> DownloadResponse(status, mapOf("Content-Type" to listOf(type)), ByteArrayInputStream(ByteArray(0))) { closed += 1 } }
+            return try {
+                DownloadRules.fetchFor(download, { null }, { true }, transport, DownloadCall()).second.status
+            } catch (error: DownloadRefused) {
+                error.failure
+            }
+        }
+        val linked = normal("https://shop.example/export").copy(mimeType = "text/csv")
+        val posted = linked.copy(wasPosted = true)
+        assertEquals(DownloadFailure.FormNotSent, answer(405, "text/plain", posted))
+        assertEquals(DownloadFailure.FormNotSent, answer(200, "text/html; charset=utf-8", posted))
+        assertEquals(2, closed)
+        assertEquals(200, answer(200, "text/csv", posted))
+        assertEquals(200, answer(200, "text/html", posted.copy(mimeType = "text/html")))
+        assertEquals(DownloadFailure.Server, answer(405, "text/plain", linked))
+        assertEquals(200, answer(200, "text/html", linked))
+    }
+
+    @Test
     fun aFormCarriesCookiesOnlyWhenItsFrameAndItsPageAreSameSiteWithTheHop() {
         val export = "https://bank.example/export"
         fun cookie(origin: String, page: String) = posts(origin, page, export to (200 to null)).single().second["Cookie"]

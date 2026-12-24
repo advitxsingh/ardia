@@ -10,7 +10,7 @@ class PostedForm(val body: ByteArray, val contentType: String, val origin: Strin
 }
 
 internal class PageForms(private val later: (Long, Runnable) -> Unit) {
-    private class Frame(val key: Any, val origin: String?, val url: String, val send: (String) -> Unit)
+    private class Frame(val key: Any, val origin: String?, val number: Int, val url: String, val send: (String) -> Unit)
 
     private class Ask(val frame: Frame, val page: String, val boundary: String, val answer: (PostedForm?) -> Unit)
 
@@ -35,9 +35,9 @@ internal class PageForms(private val later: (Long, Runnable) -> Unit) {
         val origin = PageMadeDownloads.webOrigin(sourceOrigin)
         val parts = text.substring(PREFIX.length).split(' ', limit = 4)
         when (parts[0]) {
-            "posts" -> parts.getOrNull(1)?.takeIf { parts.size == 2 && it.length <= MAX_URL_CHARS && BrowserUrl.isWeb(it) }?.let { url ->
+            "posts" -> parts.getOrNull(2)?.takeIf { parts.size == 3 && it.length <= MAX_URL_CHARS && BrowserUrl.isWeb(it) }?.let { url ->
                 frames.remove(key)
-                frames[key] = Frame(key, origin, url, send)
+                frames[key] = Frame(key, origin, parts[1].toIntOrNull() ?: return true, url, send)
                 if (frames.size > MOST_FRAMES) frames.remove(frames.keys.first())
             }
             "bye" -> frames.remove(key)
@@ -54,6 +54,8 @@ internal class PageForms(private val later: (Long, Runnable) -> Unit) {
         return true
     }
 
+    fun wasPosted(url: String): Boolean = synchronized(posted) { BrowserUrl.withoutFragment(url) in posted }
+
     fun formFor(url: String, page: String?, answer: (PostedForm?) -> Unit) {
         val address = BrowserUrl.withoutFragment(url)
         val wasPosted = synchronized(posted) { posted.remove(address) }
@@ -64,7 +66,7 @@ internal class PageForms(private val later: (Long, Runnable) -> Unit) {
         asks[token] = Ask(frame, page.orEmpty(), boundary, answer)
         frames.remove(frame.key)
         later(ANSWER_MILLIS, Runnable { asks.remove(token)?.answer?.invoke(null) })
-        runCatching { frame.send("${PREFIX}ask $token $address $boundary") }
+        runCatching { frame.send("${PREFIX}ask $token ${frame.number} $boundary") }
     }
 
     fun reset() {
@@ -101,85 +103,93 @@ internal class PageForms(private val later: (Long, Runnable) -> Unit) {
   const say = (text) => { try { bridge.postMessage(prefix + text); } catch (error) {} };
   const lines = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
   const quoted = (name) => '"' + name.replace(/\r/g, "%0D").replace(/\n/g, "%0A").replace(/"/g, "%22") + '"';
-  const nativeSubmit = HTMLFormElement.prototype.submit;
-  const apply = Reflect.apply;
+  const address = (url) => url.split("#")[0];
   const submitted = new WeakMap();
-  let submitting = null;
+  const doubts = [];
   let last = null;
-  const copy = (data) => [...data].map(([name, value]) => typeof value === "string" ? [name, value] : [name, value.name, value.size]);
-  const settle = (post, exact) => {
-    if (!post.data) return;
-    try {
-      const entries = copy(post.data);
-      if (exact || JSON.stringify(entries) === JSON.stringify(post.seen)) post.entries = entries;
-    } catch (error) {}
-    post.data = null;
+  let number = 0;
+  const copy = (data) => {
+    let left = $MAX_BODY_CHARS;
+    for (const [name, value] of data) if ((left -= name.length + (value.length ?? value.name.length) + 1) < 0) return null;
+    return [...data].map(([name, value]) => typeof value === "string" ? [name, value] : [name, value.name, value.size]);
+  };
+  const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
+  const settle = () => {
+    if (last && last.data) {
+      const entries = copy(last.data);
+      if (same(entries, last.seen)) last.entries = entries;
+      last.data = null;
+    }
+    for (const { post, data } of doubts.splice(0)) if (data && !same(copy(data), post.entries)) post.unsure = true;
+  };
+  const doubt = (form, url, data) => {
+    if (form !== last.form && address(url) !== last.url) return;
+    doubts.push({ post: last, form, data: address(url) === last.url && data });
+    setTimeout(settle, 0);
   };
   const encode = (post, boundary) => {
     const plain = post.entries.map(([name, value]) => [lines(name), lines(value)]);
     if (!/^\s*utf/i.test(post.charset) && /[^\x00-\x7f]/.test(plain.join())) return null;
     if (post.type === "application/x-www-form-urlencoded") return new URLSearchParams(plain).toString();
-    if (post.type !== "multipart/form-data" || plain.join().includes(boundary)) return null;
-    if (post.entries.some(([, value, size]) => size !== undefined && (value || size))) return null;
+    const uploads = post.entries.some(([, value, size]) => size !== undefined && (value || size));
+    if (post.type !== "multipart/form-data" || uploads || plain.join().includes(boundary)) return null;
     const part = ([name, value], at) => "--" + boundary + "\r\nContent-Disposition: form-data; name=" + quoted(name) +
       (post.entries[at].length < 3 ? "\r\n\r\n" + value : '; filename=""\r\nContent-Type: application/octet-stream\r\n\r\n') + "\r\n";
     return plain.map(part).join("") + "--" + boundary + "--\r\n";
   };
-  HTMLFormElement.prototype.submit = ({
-    submit() {
-      const outer = submitting;
-      const own = { form: this, post: null };
-      submitting = own;
-      try {
-        return apply(nativeSubmit, this, arguments);
-      } finally {
-        submitting = outer;
-        if (own.post) settle(own.post, true);
-        else last = null;
-      }
-    },
-  }).submit;
+  const afterOthers = (type, event, run, done) => {
+    const late = (heard) => { if (heard === event) run(); };
+    addEventListener(type, late);
+    setTimeout(() => { removeEventListener(type, late); done(); }, 0);
+  };
   addEventListener("submit", (event) => {
     if (!event.isTrusted) return;
     const form = event.target;
     submitted.set(form, event);
-    setTimeout(() => { if (submitted.get(form) === event) submitted.delete(form); }, 0);
+    afterOthers("submit", event, () => { if (!form.isConnected) submitted.delete(form); }, () => submitted.delete(form));
   }, true);
   addEventListener("formdata", (event) => {
     if (!event.isTrusted) return;
     try {
       const form = event.target;
-      const byScript = submitting && submitting.form === form && !submitting.post;
-      const submit = byScript ? null : submitted.get(form);
-      if (!byScript && !(submit && submit.eventPhase === 0 && !submit.defaultPrevented)) return;
-      const post = { data: event.formData };
-      if (byScript) submitting.post = post;
-      else submitted.delete(form);
+      const submit = submitted.get(form);
+      if (!submit || submit.eventPhase !== 0 || submit.defaultPrevented || !form.isConnected) {
+        if (last && read(form, "method") === "post") doubt(form, read(form, "action"), event.formData);
+        return;
+      }
+      submitted.delete(form);
+      settle();
       const before = last;
       last = null;
-      const by = submit && submit.submitter;
+      const by = submit.submitter;
       if (((by && by.formMethod) || read(form, "method")) !== "post") return;
-      post.url = (by && by.hasAttribute("formaction") ? by.formAction : read(form, "action")).split("#")[0];
+      const post = { form, event, data: event.formData, number: ++number };
+      post.url = address(by && by.hasAttribute("formaction") ? by.formAction : read(form, "action"));
       post.type = (by && by.formEnctype) || read(form, "enctype");
       post.target = by && by.hasAttribute("formtarget") ? by.formTarget : read(form, "target");
       post.charset = read(form, "acceptCharset") || document.characterSet;
-      post.unsure = Boolean(before && before.url === post.url && (before.unsure || before.target !== post.target));
+      post.unsure = Boolean(before && before.url === post.url && (before.unsure || before.target !== post.target || before.event.eventPhase !== 0));
       last = post;
-      addEventListener("formdata", (later) => { if (later === event) post.seen = copy(post.data); }, { once: true });
-      setTimeout(() => settle(post), 0);
-      say("posts " + post.url);
+      afterOthers("formdata", event, () => { post.seen = copy(event.formData); }, settle);
+      say("posts " + number + " " + post.url);
     } catch (error) {}
   }, true);
+  if (window.navigation) navigation.addEventListener("navigate", (event) => {
+    if (!last || !event.formData) return;
+    const rebuilt = doubts.map((one) => one.form).lastIndexOf(last.form);
+    if (rebuilt >= 0) doubts.splice(rebuilt, 1);
+    else doubt(null, event.destination.url, event.formData);
+  });
   bridge.addEventListener("message", (event) => {
     const data = typeof event.data === "string" ? event.data : "";
     if (!data.startsWith(prefix + "ask ")) return;
-    const [, token, url, boundary] = data.split(" ");
+    const [, token, asked, boundary] = data.split(" ");
     let answer = "";
     try {
-      if (last && last.url === url) {
+      settle();
+      if (last && String(last.number) === asked) {
         const post = last;
         last = null;
-        settle(post);
         const body = post.entries && !post.unsure ? encode(post, boundary) : null;
         if (body !== null && body.length <= $MAX_BODY_CHARS) answer = " " + post.type + " " + body;
       }

@@ -56,6 +56,7 @@ class DownloadNoticesTest {
         assertEquals(emptyList<NoticeAction>(), DownloadNotices.failed(pdf, "report.pdf", DownloadFailure.NoSpace).actions)
         assertEquals(emptyList<NoticeAction>(), DownloadNotices.failed(secret, "secret.pdf", DownloadFailure.Network).actions)
         assertEquals(emptyList<NoticeAction>(), DownloadNotices.failed(blob, "export.csv", DownloadFailure.Network).actions)
+        assertEquals(emptyList<NoticeAction>(), DownloadNotices.failed(pdf, "report.pdf", DownloadFailure.FormNotSent).actions)
         assertEquals(NoticeTap.OpenApp, server.tap)
     }
 

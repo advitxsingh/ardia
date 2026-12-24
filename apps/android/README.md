@@ -92,6 +92,8 @@ A GET that a form's POST redirects to carries the same cookies as any other down
 another site. Any site can already start that download with a link, and the GET does not repeat the form. A POST
 never carries cookies across sites (`DownloadRules.isSameSite`, #15314).
 
+A form a script sends with `form.submit()` isn't sent again, because seeing it for certain means replacing a page function (#15456).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.

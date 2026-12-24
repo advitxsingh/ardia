@@ -16,6 +16,7 @@ enum class DownloadFailure {
     Storage,
     NoSpace,
     PrivateSessionEnded,
+    FormNotSent,
 }
 
 fun interface DownloadCookies {
@@ -100,6 +101,7 @@ class DownloadRefused(val failure: DownloadFailure) : Exception(failure.name)
 object DownloadRules {
     const val MAX_REDIRECTS = 10
     const val FALLBACK_NAME = "Download"
+    const val FORM_NOT_SENT = "This file comes from a form that Ardia couldn’t send again."
     const val SPACE_RESERVE_BYTES = 200L * 1024 * 1024
     const val SPACE_CHECK_BYTES = 4L * 1024 * 1024
     private const val COPY_BUFFER_BYTES = 64 * 1024
@@ -107,6 +109,7 @@ object DownloadRules {
     private const val OPAQUE_ORIGIN = "null"
     private val redirectStatuses = setOf(301, 302, 303, 307, 308)
     private val formKeepingStatuses = setOf(307, 308)
+    private val htmlTypes = setOf("text/html", "application/xhtml+xml")
     private val binaryTypes = setOf("application/octet-stream", "binary/octet-stream", "application/force-download", "application/x-download", "application/download")
     private val forbiddenNameCharacters = "/\\:*?\"<>|"
 
@@ -183,11 +186,8 @@ object DownloadRules {
             if (!isSessionLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
             val posted = posting
             val response = try {
-                if (posted == null) {
-                    transport.open(current, headersFor(current, userAgent, referer, cookies), call)
-                } else {
-                    transport.post(current, postHeaders(current, userAgent, referer, cookies, posted, sender), posted.body, call)
-                }
+                if (posted == null) transport.open(current, headersFor(current, userAgent, referer, cookies), call)
+                else transport.post(current, postHeaders(current, userAgent, referer, cookies, posted, sender), posted.body, call)
             } catch (error: DownloadRefused) {
                 throw error
             } catch (error: DownloadCancelled) {
@@ -212,6 +212,21 @@ object DownloadRules {
             if (left != sender && left != PageMadeDownloads.webOrigin(next)) sender = OPAQUE_ORIGIN
             current = next
         }
+    }
+
+    fun fetchFor(download: PageDownload, cookies: (String) -> String?, isSessionLive: () -> Boolean, transport: DownloadTransport, call: DownloadCall): Pair<String, DownloadResponse> {
+        val lacksItsForm = download.wasPosted && download.form == null
+        val answer = try {
+            fetch(download.url, download.userAgent, download.referer, cookies, isSessionLive, transport, call, download.form)
+        } catch (error: DownloadRefused) {
+            throw if (lacksItsForm && error.failure == DownloadFailure.Server) DownloadRefused(DownloadFailure.FormNotSent) else error
+        }
+        val isHtml = PageMadeDownloads.cleanMimeType(answer.second.header("content-type")) in htmlTypes
+        if (lacksItsForm && isHtml && PageMadeDownloads.cleanMimeType(download.mimeType) !in htmlTypes) {
+            answer.second.close()
+            throw DownloadRefused(DownloadFailure.FormNotSent)
+        }
+        return answer
     }
 
     fun copy(

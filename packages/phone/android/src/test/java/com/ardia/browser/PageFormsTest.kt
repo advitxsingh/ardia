@@ -4,6 +4,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -22,7 +23,7 @@ class PageFormsTest {
 
     private fun ask(): String {
         forms.requested(target, "POST")
-        say("posts $target")
+        say("posts 1 $target")
         forms.formFor(target, "https://shop.example/") { answers += it }
         return told.last().split(' ')[1]
     }
@@ -58,7 +59,7 @@ class PageFormsTest {
     @Test
     fun aLaterGetToTheSameAddressIsNotAPost() {
         forms.requested(target, "POST")
-        say("posts $target")
+        say("posts 1 $target")
         forms.requested("$target#top", "GET")
         forms.formFor(target, null) { answers += it }
         assertEquals(listOf(null), answers)
@@ -72,6 +73,8 @@ class PageFormsTest {
         for ((_, value) in hostile) {
             say(value)
             say("posts $value")
+            say("posts 1 $value")
+            say("posts $value $target")
             say("form $value $urlencoded x")
             val token = ask()
             say("form $token $value x")
@@ -87,7 +90,7 @@ class PageFormsTest {
     @Test
     fun aFrameWithAnOpaqueOriginIsNeverAsked() {
         forms.requested(target, "POST")
-        say("posts $target", origin = "null")
+        say("posts 1 $target", origin = "null")
         forms.formFor(target, null) { answers += it }
         assertEquals(listOf(null), answers)
         assertTrue(told.isEmpty())
@@ -97,8 +100,8 @@ class PageFormsTest {
     fun anAddressTwoFramesPostedToGetsNoForm() {
         for (origin in listOf("https://shop.example", "null")) {
             forms.requested(target, "POST")
-            say("posts $target")
-            say("posts $target", frame = "ad", origin = origin)
+            say("posts 1 $target")
+            say("posts 1 $target", frame = "ad", origin = origin)
             forms.formFor(target, null) { answers += it }
             assertNull(answers.last())
             assertTrue(told.isEmpty())
@@ -109,13 +112,24 @@ class PageFormsTest {
     }
 
     @Test
+    fun theFrameIsAskedForTheFormItNamedLast() {
+        forms.requested(target, "POST")
+        assertTrue(forms.wasPosted("$target#top"))
+        say("posts 1 $target")
+        say("posts 7 $target")
+        forms.formFor(target, null) { answers += it }
+        assertEquals("7", told.single().split(' ')[2])
+        assertFalse(forms.wasPosted(target))
+    }
+
+    @Test
     fun equalMultipartFormsCompareEqualAndEachAddressHasItsOwnBoundary() {
         repeat(2) { say("form ${ask()} multipart/form-data same") }
         assertEquals(answers[0], answers[1])
         val boundary = told.last().split(' ')[3]
         assertEquals("multipart/form-data; boundary=$boundary", answers[0]!!.contentType)
         forms.requested("$target/2", "POST")
-        say("posts $target/2")
+        say("posts 1 $target/2")
         forms.formFor("$target/2", null) { answers += it }
         assertNotEquals(boundary, told.last().split(' ')[3])
     }
@@ -132,7 +146,6 @@ class PageFormsTest {
             assertEquals(output, 0, process.exitValue())
             val seen = JSONObject(output.trim().lines().last())
             assertEquals("$urlencoded a=1%0D%0A2&caf%C3%A9=x+%26+y&go=1", seen.getString("clicked"))
-            assertEquals("$urlencoded a=1", seen.getString("scripted"))
             assertEquals("$urlencoded a=1", seen.getString("overridden"))
             assertEquals("", seen.getString("plainText"))
             assertEquals("", seen.getString("overriddenToGet"))
@@ -140,12 +153,17 @@ class PageFormsTest {
             assertEquals("", seen.getString("withFile"))
             assertEquals("", seen.getString("afterLeaving"))
             assertEquals("", seen.getString("askedTwice"))
-            for (name in listOf("editedThenBuilt", "otherBuilt", "otherBuiltAfterSubmit", "builtInHandler", "keptAndEdited", "editedByLastListener")) {
+            for (name in listOf("disabledAfterwards", "sameBuiltAgain", "builtInHandler", "keptAndEdited", "editedByLastListener")) {
                 val edit = if (name == "editedByLastListener") "&x=9" else ""
                 assertEquals(name, "$urlencoded month=1$edit", seen.getString(name))
             }
-            for (name in listOf("onlyBuilt", "editedBeforeTheCopy", "twoTargets")) assertEquals(name, "", seen.getString(name))
-            assertEquals("[true,\"TypeError\",[1,2]]", seen.getJSONArray("wrapper").toString())
+            for (name in listOf(
+                "scripted", "scriptedAfterClick", "cancelled", "untrustedSubmit", "untrustedFormdata", "editedThenBuilt", "otherBuilt", "onlyBuilt", "editedBeforeTheCopy",
+                "twoTargets", "nested", "removedByHandler", "hiddenForm", "olderNumber", "tooBig",
+            )) assertEquals(name, "", seen.getString(name))
+            assertTrue(seen.getBoolean("submitUntouched"))
+            assertEquals(0, seen.getInt("listenersLeft"))
+            assertEquals(2, seen.getInt("mostRead"))
             val edge = "--edge"
             assertEquals(
                 "multipart/form-data $edge\r\nContent-Disposition: form-data; name=\"a%22%0D%0Ab\"\r\n\r\n1\r\n2\r\n" +
@@ -164,23 +182,23 @@ const posted = [];
 const heard = [];
 let listeners = [];
 let timers = [];
-let received = null;
+let navigated = null;
+let shown = "0";
 const fields = new WeakMap();
 class HTMLFormElement {
-  submit(...given) {
-    if (!fields.has(this)) throw new TypeError("Illegal invocation");
-    received = given;
-    build(this);
-    return received;
-  }
+  isConnected = true;
+  submit() { build(this); }
 }
+const nativeSubmit = HTMLFormElement.prototype.submit;
 for (const name of ["method", "action", "enctype", "acceptCharset", "target"]) Object.defineProperty(HTMLFormElement.prototype, name, { get() { return fields.get(this)[name]; } });
 const listen = (type, run, options) => listeners.push({ type, run, capture: options === true, once: Boolean(options && options.once) });
 const context = {
   ardiaPage: { postMessage: (text) => posted.push(text), addEventListener: (type, listener) => heard.push(listener) },
   document: { characterSet: "UTF-8" },
   addEventListener: listen,
+  removeEventListener: (type, run) => { listeners = listeners.filter((one) => one.run !== run); },
   setTimeout: (run) => timers.push(run),
+  navigation: { addEventListener: (type, run) => { navigated = run; } },
   HTMLFormElement, URLSearchParams,
 };
 context.window = context;
@@ -197,7 +215,7 @@ const fire = (event) => {
     event.eventPhase = capture ? 1 : 3;
     for (const listener of listeners.filter((one) => one.type === event.type && one.capture === capture)) {
       if (listener.once) listeners = listeners.filter((one) => one !== listener);
-      listener.run(event);
+      if (!event.stopped) listener.run(event);
     }
   }
   event.eventPhase = 0;
@@ -208,17 +226,21 @@ const build = (target) => {
   fire({ type: "formdata", isTrusted: true, target, formData });
   return formData;
 };
+const navigate = (formData) => navigated({ formData, destination: { url } });
 const tasks = () => { for (const run of timers.splice(0)) run(); };
-const click = (target, submitter = null, handler = () => {}) => {
-  const event = { type: "submit", isTrusted: true, target, submitter, defaultPrevented: false };
+const press = (target, submitter, handler = () => {}, isTrusted = true) => {
   listen("submit", handler, { once: true });
-  fire(event);
+  fire({ type: "submit", isTrusted, target, submitter, defaultPrevented: false });
+};
+const click = (target, submitter = null, handler) => {
+  press(target, submitter, handler);
   return build(target);
 };
-const ask = () => {
+const ask = (which) => {
   tasks();
+  shown = which || (posted.filter((text) => text.startsWith("ardiaForm:posts ")).pop() || "- " + shown).split(" ")[1];
   posted.length = 0;
-  heard.forEach((listener) => listener({ data: "ardiaForm:ask tok " + url + " edge" }));
+  heard.forEach((listener) => listener({ data: "ardiaForm:ask tok " + shown + " edge" }));
   return posted[0].slice("ardiaForm:form tok".length).slice(1);
 };
 const button = (given) => ({ formMethod: "", formEnctype: "", formAction: "https://a.example/page", hasAttribute: (name) => name in given, ...given });
@@ -231,17 +253,17 @@ form({ entries: a }).submit();
 seen.scripted = ask();
 click(form({ method: "get", action: "https://a.example/other", enctype: "multipart/form-data", entries: a }), button({ formaction: "", formAction: url, formMethod: "post", formEnctype: "application/x-www-form-urlencoded" }));
 seen.overridden = ask();
-form({ enctype: "text/plain" }).submit();
+click(form({ enctype: "text/plain" }));
 seen.plainText = ask();
 click(form({}), button({ formMethod: "get" }));
 seen.overriddenToGet = ask();
-form({ method: "get" }).submit();
+click(form({ method: "get" }));
 seen.plainGet = ask();
-form({ enctype: "multipart/form-data", entries: [["a\"\nb", "1\r2"], ["none", new File([], "")]] }).submit();
+click(form({ enctype: "multipart/form-data", entries: [["a\"\nb", "1\r2"], ["none", new File([], "")]] }));
 seen.multipart = ask();
-form({ enctype: "multipart/form-data", entries: [["file", new File(["x"], "x.txt")]] }).submit();
+click(form({ enctype: "multipart/form-data", entries: [["file", new File(["x"], "x.txt")]] }));
 seen.withFile = ask();
-form({}).submit();
+click(form({}));
 fire({ type: "pagehide" });
 seen.afterLeaving = ask();
 const other = form({ entries: [["action", "delete-all"]] });
@@ -252,12 +274,24 @@ tasks();
 edit("UNSENT");
 build(edited);
 seen.editedThenBuilt = ask();
+edit("1");
+click(edited, button({}));
+tasks();
+edit("RESET");
+navigate(build(edited));
+seen.disabledAfterwards = ask();
 click(form({}));
 build(other);
 seen.otherBuilt = ask();
-form({}).submit();
-build(other);
-seen.otherBuiltAfterSubmit = ask();
+click(form({}));
+tasks();
+other.submit();
+seen.scriptedAfterClick = ask();
+click(form({}));
+tasks();
+build(form({}));
+seen.sameBuiltAgain = ask();
+edit("UNSENT");
 click(edited, null, () => { build(edited); edit("1"); });
 seen.builtInHandler = ask();
 const kept = click(form({}));
@@ -267,17 +301,54 @@ seen.keptAndEdited = ask();
 click(form({})).append("late", "1");
 seen.editedBeforeTheCopy = ask();
 listen("formdata", (event) => event.formData.append("x", "9"), { once: true });
-form({}).submit();
+click(form({}));
 seen.editedByLastListener = ask();
 build(edited);
 seen.onlyBuilt = ask();
+click(form({}), null, (event) => { event.defaultPrevented = true; });
+seen.cancelled = ask();
+const untrusted = form({});
+press(untrusted, null, undefined, false);
+build(untrusted);
+seen.untrustedSubmit = ask();
+press(edited, null);
+fire({ type: "formdata", isTrusted: false, target: edited, formData: new FormData() });
+seen.untrustedFormdata = ask();
 click(form({ target: "one" }));
 click(form({ target: "two" }));
 seen.twoTargets = ask();
-let refused = "";
-try { HTMLFormElement.prototype.submit.call({}); } catch (error) { refused = error.name; }
-const answer = form({}).submit(1, 2);
-seen.wrapper = [answer === received, refused, answer];
+listen("formdata", () => click(other), { once: true });
+click(form({}));
+seen.nested = ask();
+const removed = form({});
+press(removed, null, () => { removed.isConnected = false; });
+removed.isConnected = true;
+build(removed);
+seen.removedByHandler = ask();
+click(form({}));
+tasks();
+const hidden = new FormData();
+hidden.append("new", "1");
+navigate(hidden);
+seen.hiddenForm = ask();
+click(form({}));
+click(form({}));
+seen.olderNumber = ask(String(shown * 1 + 1));
+ask();
+let mostRead = 0;
+const big = { * [Symbol.iterator]() { for (let index = 1; index <= 3; index++) { mostRead = Math.max(mostRead, index); yield ["file", "x".repeat(300000)]; } } };
+press(edited, null);
+fire({ type: "formdata", isTrusted: true, target: edited, formData: big });
+seen.tooBig = ask();
+seen.mostRead = mostRead;
+const before = listeners.length;
+press(form({}), null, (event) => { event.stopped = true; });
+press(edited, null);
+listen("formdata", (event) => { event.stopped = true; }, { once: true });
+build(edited);
+tasks();
+seen.listenersLeft = listeners.length - before;
+seen.submitUntouched = HTMLFormElement.prototype.submit === nativeSubmit;
 console.log(JSON.stringify(seen));
 """.trimIndent()
 }

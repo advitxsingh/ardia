@@ -532,7 +532,7 @@ internal class WebViewPage(
     }
 
     override fun download(url: String, fileName: String?) {
-        emit(PageEvent.Download(pageDownload(url, webView?.settings?.userAgentString, null, null, -1, fileName)))
+        emitDownload(url, webView?.settings?.userAgentString, null, null, -1, fileName)
     }
 
     override suspend fun readableContent(): ReadableContent {
@@ -778,8 +778,10 @@ internal class WebViewPage(
         scriptlets.listening(listens)
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
             if (web === webView) coverNavigation.legacyDownload(url)
-            val download = pageDownload(url, userAgent, contentDisposition, mimeType, contentLength)
-            forms.formFor(url, lastCommittedUrl) { form -> emit(PageEvent.Download(download.copy(form = form))) }
+            val wasPosted = forms.wasPosted(url)
+            emitDownload(url, userAgent, contentDisposition, mimeType, contentLength) { event ->
+                forms.formFor(url, lastCommittedUrl) { form -> emit(PageEvent.Download(event.download.copy(form = form, wasPosted = wasPosted))) }
+            }
         }
         web.setFindListener { ordinal, count, isDone ->
             if (findQuery.isNotEmpty()) mutableFind.value = FindResult(findQuery, if (count == 0) -1 else ordinal, count, isDone)
@@ -1454,7 +1456,7 @@ internal class WebViewPage(
         }
     }
 
-    private fun pageDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, knownName: String? = null): PageDownload {
+    private fun emitDownload(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?, contentLength: Long, knownName: String? = null, deliver: (PageEvent.Download) -> Unit = ::emit) {
         val isBlob = PageMadeDownloads.isBlob(url)
         val isData = DataUrls.isData(url)
         val pageMade = isBlob || isData
@@ -1472,17 +1474,21 @@ internal class WebViewPage(
         } else {
             guessedName
         }
-        return PageDownload(
-            url = url,
-            fileName = fileName,
-            mimeType = mimeType?.ifBlank { null },
-            contentLength = contentLength,
-            userAgent = userAgent,
-            contentDisposition = announcedName?.let(PageMadeDownloads::dispositionFor) ?: contentDisposition,
-            source = if (isBlob) blobs.sourceFor(url) else null,
-            referer = mutableState.value.url?.takeIf(BrowserUrl::isWeb),
-            isPrivate = isPrivate,
-            privateSession = if (isPrivate) engine.currentPrivateSession() else null,
+        deliver(
+            PageEvent.Download(
+                PageDownload(
+                    url = url,
+                    fileName = fileName,
+                    mimeType = mimeType?.ifBlank { null },
+                    contentLength = contentLength,
+                    userAgent = userAgent,
+                    contentDisposition = announcedName?.let(PageMadeDownloads::dispositionFor) ?: contentDisposition,
+                    source = if (isBlob) blobs.sourceFor(url) else null,
+                    referer = mutableState.value.url?.takeIf(BrowserUrl::isWeb),
+                    isPrivate = isPrivate,
+                    privateSession = if (isPrivate) engine.currentPrivateSession() else null,
+                ),
+            ),
         )
     }
 

@@ -23,6 +23,7 @@ data class PageDownload(
     val privateSession: String? = null,
     val source: DownloadSource? = null,
     val form: PostedForm? = null,
+    val wasPosted: Boolean = false,
 )
 
 sealed interface PressTarget {

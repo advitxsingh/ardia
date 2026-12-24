@@ -4,8 +4,10 @@ import android.content.Context
 import com.ardia.android.core.CoreStore
 import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
+import com.ardia.browser.DownloadFailure
 import com.ardia.browser.DownloadOutcome
 import com.ardia.browser.DownloadProgress
+import com.ardia.browser.DownloadRules
 import com.ardia.browser.DownloadStart
 import com.ardia.browser.PageDownload
 import com.ardia.browser.PageEngine
@@ -36,6 +38,8 @@ class DownloadCenter internal constructor(
     private val countWindows = ConcurrentHashMap<Long, Long>()
     private val finishedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val finished = finishedFlow.asSharedFlow()
+    private val refusedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val refused = refusedFlow.asSharedFlow()
 
     val active: StateFlow<List<DownloadProgress>> = system.active
 
@@ -61,6 +65,7 @@ class DownloadCenter internal constructor(
                 val opened = countWindows.remove(identified.id)
                 if (!outcome.isPrivate) NativeTelemetry.countIn(if (outcome is DownloadOutcome.Finished) Counted.DownloadsSaved else Counted.DownloadsFailed, opened)
                 if (outcome is DownloadOutcome.Finished) finishedFlow.tryEmit(outcome.fileName)
+                if (outcome is DownloadOutcome.Failed && outcome.reason == DownloadFailure.FormNotSent) refusedFlow.tryEmit(DownloadRules.FORM_NOT_SENT)
             }
         }
         scope.launch {

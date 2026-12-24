@@ -1,6 +1,7 @@
 package com.ardia.phone
 
 import com.ardia.browser.DownloadFailure
+import com.ardia.browser.DownloadRules
 import java.util.Locale
 
 data class NoticeDownload(
@@ -52,6 +53,7 @@ object DownloadNotices {
         DownloadFailure.Unsupported to "Ardia can’t save this kind of link.",
         DownloadFailure.Storage to "Ardia couldn’t write it to Downloads.",
         DownloadFailure.NoSpace to "Your phone is out of space.",
+        DownloadFailure.FormNotSent to DownloadRules.FORM_NOT_SENT,
     )
 
     private val RETRYABLE = setOf(DownloadFailure.Network, DownloadFailure.Server, DownloadFailure.Storage)

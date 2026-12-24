@@ -613,7 +613,7 @@ object PhonePages {
                 )
             }
             is PageEvent.Download -> {
-                val download = event.download
+                val download = event.download.copy(form = null)
                 val started = downloads.start(download)
                 if (started is DownloadStart.Started) downloadNotices(app).started(started.id, download, id)
                 send(
@@ -692,6 +692,7 @@ object PhonePages {
         DownloadFailure.Storage -> "storage"
         DownloadFailure.NoSpace -> "noSpace"
         DownloadFailure.PrivateSessionEnded -> "privateSessionEnded"
+        DownloadFailure.FormNotSent -> "formNotSent"
     }
 
     private fun privatePagesUnavailable() =

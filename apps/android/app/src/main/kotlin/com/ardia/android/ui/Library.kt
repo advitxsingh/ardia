@@ -65,6 +65,8 @@ import com.ardia.android.browse.Browser
 import com.ardia.android.browse.LibrarySection
 import com.ardia.android.browse.rememberDownloadOpener
 import com.ardia.android.theme.MaterialType
+import com.ardia.browser.DownloadFailure
+import com.ardia.browser.DownloadRules
 import com.ardia.design.ArdiaSymbols
 import com.ardia.mobile.ArchiveCursor
 import com.ardia.mobile.Bookmark
@@ -265,6 +267,7 @@ fun ListItemRow(
     trailing: String? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    supportingLines: Int = 1,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -280,7 +283,7 @@ fun ListItemRow(
         Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { leading() }
         Column(Modifier.weight(1f)) {
             Text(headline, style = MaterialType.bodyLarge, color = scheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (supporting != null) Text(supporting, style = MaterialType.bodyMedium, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (supporting != null) Text(supporting, style = MaterialType.bodyMedium, color = scheme.onSurfaceVariant, maxLines = supportingLines, overflow = TextOverflow.Ellipsis)
         }
         if (trailing != null) Text(trailing, style = MaterialType.labelSmall, color = scheme.onSurfaceVariant)
         trailingContent?.invoke()
@@ -641,14 +644,16 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
         if (failed.isNotEmpty()) {
             item(key = "failed") { SectionHeader("Failed Downloads") }
             items(failed, key = { it.id }) { record ->
+                val lacksItsForm = record.failure == DownloadFailure.FormNotSent.name
                 ListItemRow(
                     leading = { Symbol(ArdiaSymbols.exclamationmarkTriangleFill, tint = scheme.error) },
                     headline = record.fileName,
-                    supporting = shownHost(record.sourceUrl),
+                    supporting = if (lacksItsForm) DownloadRules.FORM_NOT_SENT else shownHost(record.sourceUrl),
+                    supportingLines = if (lacksItsForm) Int.MAX_VALUE else 1,
                     onClick = { },
                     onLongClick = { scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } } },
                     trailingContent = {
-                        FilledTonalButton(onClick = {
+                        if (!lacksItsForm) FilledTonalButton(onClick = {
                             browser.openTab(record.sourceUrl, TabOrigin.TYPED, isPrivate = false, select = false)
                             scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } }
                         }) { Text("Retry") }

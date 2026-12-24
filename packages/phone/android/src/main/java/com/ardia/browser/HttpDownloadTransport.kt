@@ -39,11 +39,9 @@ class HttpDownloadTransport(private val timeoutMillis: Long = 30_000, private va
     @Volatile
     internal var afterCallCreated: (() -> Unit)? = null
 
-    override fun open(url: String, headers: Map<String, String>, call: DownloadCall): DownloadResponse =
-        send(Request.Builder().url(url).get(), headers, call)
+    override fun open(url: String, headers: Map<String, String>, call: DownloadCall): DownloadResponse = send(Request.Builder().url(url).get(), headers, call)
 
-    override fun post(url: String, headers: Map<String, String>, body: ByteArray, call: DownloadCall): DownloadResponse =
-        send(Request.Builder().url(url).post(body.toRequestBody()), headers, call)
+    override fun post(url: String, headers: Map<String, String>, body: ByteArray, call: DownloadCall): DownloadResponse = send(Request.Builder().url(url).post(body.toRequestBody()), headers, call)
 
     private fun send(prepared: Request.Builder, headers: Map<String, String>, call: DownloadCall): DownloadResponse {
         val scope = bind(call)
