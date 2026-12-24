@@ -68,8 +68,8 @@ internal object PageDragDecision {
     }
 
     fun settlePull(contentClaimed: Boolean, report: TouchScrollers.Report?, pageReports: Boolean, millisSinceSlop: Long): Settle = when {
-        contentClaimed || report?.canScrollUp == true -> Settle.Yield
-        report != null || !pageReports || millisSinceSlop >= REPORT_WAIT_MILLIS -> Settle.Claim
+        contentClaimed || report?.canScrollUp == true || report?.keepsPull == true -> Settle.Yield
+        report?.keepsPull == false || !pageReports || millisSinceSlop >= REPORT_WAIT_MILLIS -> Settle.Claim
         else -> Settle.Wait
     }
 
@@ -289,7 +289,10 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
             PageDragDecision.Settle.Wait -> return false
             PageDragDecision.Settle.Yield -> {
                 pending = null
-                lab { "pull left to the page after $waited ms: ${if (contentClaimed) "the page asked to keep it" else "a scroller under the finger can scroll up"}" }
+                lab {
+                    val why = if (contentClaimed) "the page asked to keep it" else if (report?.canScrollUp == true) "a scroller under the finger can scroll up" else "the page handles this drag itself"
+                    "pull left to the page after $waited ms: $why"
+                }
                 return false
             }
             PageDragDecision.Settle.Claim -> {

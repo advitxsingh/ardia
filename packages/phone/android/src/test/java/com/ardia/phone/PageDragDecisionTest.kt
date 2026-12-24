@@ -158,14 +158,14 @@ class PageDragDecisionTest {
 
     @Test
     fun thePageReportsTheScrollerUnderTheFingerAndAnOlderTouchsReportIsIgnored() {
-        assertEquals(TouchScrollers.Report(true, false, 7L), TouchScrollers.parse("touchScroller:100", 7L))
-        assertEquals(TouchScrollers.Report(false, false, 7L, canScrollUp = true), TouchScrollers.parse("touchScroller:001", 7L))
-        assertNull(TouchScrollers.parse("touchScroller:10", 7L))
-        assertNull(TouchScrollers.parse("touchScroller:1x0", 7L))
+        assertEquals(TouchScrollers.Report(true, false, 7L), TouchScrollers.parse("touchScroller:100-", 7L))
+        assertEquals(TouchScrollers.Report(false, false, 7L, canScrollUp = true), TouchScrollers.parse("touchScroller:001-", 7L))
+        assertEquals(TouchScrollers.Report(false, false, 7L, keepsPull = true), TouchScrollers.parse("touchScroller:0001", 7L))
+        for (malformed in listOf("100", "1x0-", "-00-", "000x", "0000", "000-1")) assertNull(malformed, TouchScrollers.parse("touchScroller:$malformed", 7L))
         assertNull(TouchScrollers.parse("nightShade", 7L))
         val key = Any()
         assertEquals(false, TouchScrollers.everReported(key))
-        TouchScrollers.report(key, "touchScroller:110", 100L)
+        TouchScrollers.report(key, "touchScroller:110-", 100L)
         assertEquals(true, TouchScrollers.everReported(key))
         assertEquals(true, TouchScrollers.since(key, 90L)?.canScrollLeft)
         assertNull(TouchScrollers.since(key, 120L))
@@ -173,8 +173,31 @@ class PageDragDecisionTest {
     }
 
     @Test
+    fun aLateAnswerAboutThePullBelongsToTheTouchItWasAskedAbout() {
+        val key = Any()
+        assertFalse(TouchScrollers.report(key, "touchKeepsPull:0", 90L))
+        assertFalse(TouchScrollers.everReported(key))
+        assertTrue(TouchScrollers.report(key, "touchScroller:100-", 100L))
+        assertNull(TouchScrollers.since(key, 95L)?.keepsPull)
+        assertTrue(TouchScrollers.report(key, "touchKeepsPull:0", 210L))
+        assertEquals(TouchScrollers.Report(true, false, 100L, keepsPull = false), TouchScrollers.since(key, 95L))
+        assertNull(TouchScrollers.since(key, 200L))
+        assertFalse(TouchScrollers.report(key, "touchKeepsPull:-", 220L))
+        assertTrue(TouchScrollers.report(key, "touchScroller:000-", 230L))
+        assertNull(TouchScrollers.since(key, 225L)?.keepsPull)
+        assertTrue(TouchScrollers.report(key, "touchKeepsPull:1", 240L))
+        assertEquals(true, TouchScrollers.since(key, 225L)?.keepsPull)
+    }
+
+    @Test
     fun aPullWaitsForThePageAndLeavesTheDragToAScrollerThatCanScrollUp() {
-        val atTop = TouchScrollers.Report(false, false, 0L, canScrollUp = false)
+        val atTop = TouchScrollers.Report(false, false, 0L, canScrollUp = false, keepsPull = false)
+        val undecided = TouchScrollers.Report(false, false, 0L)
+        val kept = TouchScrollers.Report(false, false, 0L, keepsPull = true)
+        assertEquals(PageDragDecision.Settle.Yield, PageDragDecision.settlePull(false, kept, true, 0L))
+        assertEquals(PageDragDecision.Settle.Yield, PageDragDecision.settlePull(false, kept, true, PageDragDecision.REPORT_WAIT_MILLIS))
+        assertEquals(PageDragDecision.Settle.Wait, PageDragDecision.settlePull(false, undecided, true, PageDragDecision.REPORT_WAIT_MILLIS - 1))
+        assertEquals(PageDragDecision.Settle.Claim, PageDragDecision.settlePull(false, undecided, true, PageDragDecision.REPORT_WAIT_MILLIS))
         val scrolledDown = TouchScrollers.Report(false, false, 0L, canScrollUp = true)
         assertEquals(PageDragDecision.Settle.Yield, PageDragDecision.settlePull(false, scrolledDown, true, 0L))
         assertEquals(PageDragDecision.Settle.Yield, PageDragDecision.settlePull(true, atTop, true, 0L))

@@ -4,9 +4,10 @@ import java.util.WeakHashMap
 
 object TouchScrollers {
     const val MESSAGE_PREFIX = "touchScroller:"
+    const val KEEPS_PULL_PREFIX = "touchKeepsPull:"
     const val INNER_SCROLL_PREFIX = "innerScroll:"
 
-    data class Report(val canScrollLeft: Boolean, val canScrollRight: Boolean, val atMillis: Long, val canScrollUp: Boolean = false)
+    data class Report(val canScrollLeft: Boolean, val canScrollRight: Boolean, val atMillis: Long, val canScrollUp: Boolean = false, val keepsPull: Boolean? = null)
 
     data class InnerScroll(val scroller: String, val offset: Double, val atEnd: Boolean)
 
@@ -14,8 +15,15 @@ object TouchScrollers {
 
     fun parse(message: String?, atMillis: Long): Report? {
         val flags = message?.takeIf { it.startsWith(MESSAGE_PREFIX) }?.removePrefix(MESSAGE_PREFIX) ?: return null
-        if (flags.length != 3 || flags.any { it != '0' && it != '1' }) return null
-        return Report(flags[0] == '1', flags[1] == '1', atMillis, flags[2] == '1')
+        if (flags.length != 4 || flags.take(3).any { it != '0' && it != '1' }) return null
+        if (flags[3] != '1' && flags[3] != '-') return null
+        return Report(flags[0] == '1', flags[1] == '1', atMillis, flags[2] == '1', if (flags[3] == '1') true else null)
+    }
+
+    fun parseKeepsPull(message: String?): Boolean? = when (message) {
+        KEEPS_PULL_PREFIX + "1" -> true
+        KEEPS_PULL_PREFIX + "0" -> false
+        else -> null
     }
 
     fun parseInnerScroll(message: String?): InnerScroll? {
@@ -29,8 +37,11 @@ object TouchScrollers {
     }
 
     fun report(view: Any, message: String?, atMillis: Long): Boolean {
-        val parsed = parse(message, atMillis) ?: return false
-        synchronized(reports) { reports[view] = parsed }
+        val keepsPull = parseKeepsPull(message)
+        synchronized(reports) {
+            val updated = if (keepsPull == null) parse(message, atMillis) else reports[view]?.copy(keepsPull = keepsPull)
+            reports[view] = updated ?: return false
+        }
         return true
     }
 
@@ -58,20 +69,45 @@ object TouchScrollers {
     if (watchShadowRoot) watchShadowRoot(rootNode);
     return rootNode.host;
   };
+  const pansUp = (touchAction) => /auto|manipulation|pan-y|pan-up/.test(touchAction);
+  let unanswered = null;
+  let answering = 0;
+  const forgetTouch = () => {
+    if (unanswered) unanswered.target.removeEventListener("touchmove", answerOnFirstMove, true);
+    unanswered = null;
+  };
+  const answerOnFirstMove = (move) => {
+    if (!unanswered) return;
+    const { down } = unanswered;
+    forgetTouch();
+    answering = setTimeout(() => {
+      const keeps = down.defaultPrevented || move.defaultPrevented;
+      try { ardiaPage.postMessage("$KEEPS_PULL_PREFIX" + (keeps ? "1" : "0")); } catch (error) {}
+    }, 0);
+  };
+  window.addEventListener("touchmove", answerOnFirstMove, { capture: true, passive: true });
   window.addEventListener("touchstart", (event) => {
+    clearTimeout(answering);
+    forgetTouch();
     if (event.touches.length !== 1) return;
     let left = false;
     let right = false;
     let up = false;
+    let keeps = false;
+    let insideScroller = false;
     const root = document.scrollingElement;
     const touched = event.composedPath()[0] || event.target;
     const start = touched && touched.nodeType === 1 ? touched : touched && touched.parentElement;
-    for (let node = start; node && node.nodeType === 1 && node !== root; node = parentAcrossShadow(node)) {
-      const room = node === document.documentElement || node === document.body ? 0 : node.scrollWidth - node.clientWidth;
+    for (let node = start; node && node.nodeType === 1; node = parentAcrossShadow(node)) {
+      const ofPage = node === document.documentElement || node === document.body;
+      const room = ofPage ? 0 : node.scrollWidth - node.clientWidth;
       const sideways = room > 1 && !(left && right);
-      const upward = !up && node.scrollTop > 1;
-      if (!sideways && !upward) continue;
+      const upward = !up && node !== root && node.scrollTop > 1;
       const style = getComputedStyle(node);
+      const boxed = style.width !== "auto" && !node.ownerSVGElement && !/^table-(row|column)/.test(style.display);
+      if (boxed && !insideScroller && !pansUp(style.touchAction)) keeps = true;
+      if (boxed && style.overscrollBehaviorY !== "auto" && (ofPage || !/visible|clip/.test(style.overflowY))) keeps = true;
+      if (boxed && scrolls(style.overflowY)) insideScroller = true;
       if (upward && scrolls(style.overflowY)) up = true;
       if (sideways && scrolls(style.overflowX)) {
         const fromStart = Math.abs(node.scrollLeft);
@@ -83,7 +119,10 @@ object TouchScrollers {
       }
       if (left && right && up) break;
     }
-    try { ardiaPage.postMessage("$MESSAGE_PREFIX" + (left ? "1" : "0") + (right ? "1" : "0") + (up ? "1" : "0")); } catch (error) {}
+    try { ardiaPage.postMessage("$MESSAGE_PREFIX" + (left ? "1" : "0") + (right ? "1" : "0") + (up ? "1" : "0") + (keeps ? "1" : "-")); } catch (error) {}
+    if (keeps || !start) return;
+    unanswered = { down: event, target: start };
+    start.addEventListener("touchmove", answerOnFirstMove, { capture: true, passive: true });
   }, { capture: true, passive: true });
   if (window !== window.top) return;
   const documentKey = Math.random().toString(36).slice(2, 10);
