@@ -533,6 +533,42 @@ fn a_browsed_pin_moved_after_a_relaunch_brings_its_page() {
     }
 }
 
+#[test]
+fn a_page_dropped_by_moving_a_windows_only_pin_is_in_recently_closed() {
+    for live in [false, true] {
+        let mut w = World::new();
+        let ids = [w.open(), w.open()];
+        let tab = w.open_tab(&ids[0], "https://one.com");
+        w.set_pin(&tab, Some(TabPin::Row));
+        browse_pins(&mut w);
+        let mut w = World::from_state(reloaded(&w.state, w.now));
+        w.ids = IdGen::with_launch("restored");
+        let mut rest = w.order(&ids[0]);
+        rest.retain(|t| *t != tab);
+        w.act(Action::ForgetTabs { tabs: rest });
+        let copy = copy_in(&w.state, &ids[1], &tab);
+        let tabs = Arc::make_mut(&mut w.state.tabs);
+        Arc::make_mut(tabs.get_mut(&copy).expect("a copy")).url = "https://one.com/other".into();
+        if live {
+            load(&mut w, &copy);
+        }
+        w.act(Action::MoveTab {
+            tab,
+            window: ids[1].clone(),
+            index: 0,
+        });
+        assert!(!w.state.windows.contains_key(&ids[0]), "live {live}");
+        let mut pages = ["https://one.com/away", "https://one.com/other"];
+        if live {
+            pages.reverse();
+        }
+        assert_eq!(w.active_url(&ids[1]), pages[0], "live {live}");
+        let closed: Vec<&str> = w.state.closed.snapshots().map(|t| t.url.as_str()).collect();
+        assert_eq!(closed, [pages[1]], "live {live}");
+        check_invariants(&w.state);
+    }
+}
+
 fn tab_at(w: &World, window: &WindowId, url: &str) -> TabId {
     tab_at_in(&w.state, window, url)
 }

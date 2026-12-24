@@ -126,7 +126,9 @@ impl Tx<'_> {
 
     pub(super) fn close_emptied(&mut self, source: Option<WindowId>) {
         if let Some(source) = source.filter(|w| self.s.windows.contains_key(w)) {
+            let before = self.s.clone();
             self.close_window(&source, false);
+            self.record_dropped_copies(&before, &before);
         }
     }
 
