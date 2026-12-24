@@ -748,7 +748,11 @@ impl AppCoordinator {
             };
             match engine.adopt_tab(engine_window, engine_tab) {
                 Ok(Adoption::Adopted) => {
-                    self.bridge.lock().set_tab_home(tab, target);
+                    {
+                        let mut bridge = self.bridge.lock();
+                        bridge.engine_active.retain(|_, shown| *shown != engine_tab);
+                        bridge.set_tab_home(tab, target);
+                    }
                     self.forget_page_views(engine_tab);
                 }
                 Ok(Adoption::Busy) => self.retry_busy_adoption(),
@@ -1363,13 +1367,8 @@ impl AppCoordinator {
             }
         }
         for tab in before.iter().filter(|tab| !shown_now.contains(tab)) {
-            let shown_elsewhere = self
-                .bridge
-                .lock()
-                .shown
-                .iter()
-                .any(|(other, tabs)| *other != window.id && tabs.contains(tab));
-            if shown_elsewhere {
+            let moved = state.tab(tab.as_str()).filter(|t| t.window_id != window.id);
+            if moved.is_some() && self.shown_or_mounted_everywhere(state).contains(tab) {
                 continue;
             }
             self.note_tab_left_screen(tab);
@@ -1904,16 +1903,7 @@ impl AppCoordinator {
             let wanted = chromium_profile_folder(&folder);
             let loaded = self
                 .shared_loaded_profile(&state, &wanted, engine.as_ref())
-                .or_else(|| {
-                    engine.default_profile().ok().filter(|id| {
-                        engine.profile_info(*id).is_ok_and(|info| {
-                            !info.destroyed
-                                && std::path::Path::new(&info.path)
-                                    .file_name()
-                                    .is_some_and(|name| name == wanted.as_str())
-                        })
-                    })
-                });
+                .or_else(|| engine_default_in(engine.as_ref(), &wanted));
             if let Some(id) = loaded {
                 {
                     let mut bridge = self.bridge.lock();
@@ -2960,6 +2950,7 @@ impl AppCoordinator {
                 self.bridge.lock().runtime_mut(&tab).engine.applied = Some(next);
             }
         }
+        self.tell_menu_sleeps_kept_awake();
     }
 }
 
@@ -3167,6 +3158,20 @@ fn changed_profile(
                         && profiles.engine_of(other) == Some(bound)
                 })
             }
+        })
+    })
+}
+
+pub(crate) fn engine_default_in(
+    engine: &dyn BrowserEngine,
+    folder: &str,
+) -> Option<EngineProfileId> {
+    engine.default_profile().ok().filter(|id| {
+        engine.profile_info(*id).is_ok_and(|info| {
+            !info.destroyed
+                && std::path::Path::new(&info.path)
+                    .file_name()
+                    .is_some_and(|name| name == folder)
         })
     })
 }
