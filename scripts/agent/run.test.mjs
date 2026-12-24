@@ -337,6 +337,42 @@ test("--host reports a Mac it can't reach and never falls back to CI", { skip: !
   assert.equal(logTail(ghLog, ghBefore), "");
 });
 
+test("a Mac whose build gate refuses gets nothing copied: --host says why, an auto run goes to CI, and whoever it lets in still runs", { skip: !canLock && "needs lockf or flock" }, () => {
+  const home = remoteMac("mini9");
+  const gate = join(home, ".config", "ardia", "build-gate");
+  const asked = join(home, "asked");
+  mkdirSync(dirname(gate), { recursive: true });
+  const answer = (body) => writeFileSync(gate, `#!/bin/sh\n[ "$1" = ask ] || exit 0\necho "$*" >>"${asked}"\n${body}\n`, { mode: 0o755 });
+  const start = (args, extra = {}) => spawnSync(runScript, args, { cwd: repo, env: env(extra), encoding: "utf8", timeout: 60_000 });
+  const uploads = (from) => logTail(sshLog, from).match(/git-receive-pack/g)?.length ?? 0;
+  try {
+    answer('[ "$2" = "a holder with a long name, 1" ] || { echo "held by holder until 19:55 (a measurement)"; exit 75; }');
+    let sshBefore = logSize(sshLog);
+    const refused = start(["--host", "mini9", "--as", "someone else; echo $HOME", "--", "echo", "NEVER"]);
+    assert.equal(refused.status, 75, refused.stderr);
+    assert.match(refused.stderr, /mini9 takes no new runs now, and nothing was copied there: held by holder until 19:55 \(a measurement\)/);
+    assert.doesNotMatch(refused.stdout, /NEVER/);
+    assert.equal(uploads(sshBefore), 0);
+    assert.equal(readFileSync(asked, "utf8"), "ask someone else; echo $HOME\n", "the name arrives whole, as the build gives it to the slot");
+    assert.deepEqual(remoteLeftovers(home), { worktrees: 1, refs: "", runs: "" });
+
+    sshBefore = logSize(sshLog);
+    const auto = start(["--", "echo", "NEVER"], { FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9" });
+    assert.equal(auto.status, 0, auto.stderr);
+    assert.match(auto.stderr, /held by holder until 19:55 \(a measurement\); sending it to CI/);
+    assert.equal(uploads(sshBefore), 0);
+
+    const holder = start(["--host", "mini9", "--as", "a holder with a long name, 1", "--", "echo", "RAN"]);
+    assert.equal(holder.status, 0, holder.stderr);
+    assert.match(holder.stdout, /RAN/);
+    answer("echo unknown command; exit 64");
+    assert.match(start(["--host", "mini9", "--", "echo", "RAN"]).stdout, /RAN/, "only 75 is a refusal, so a gate that doesn't know the question changes nothing");
+  } finally {
+    rmSync(gate, { force: true });
+    rmSync(asked, { force: true });
+  }
+});
+
 test("--host says so when it loses touch with the Mac after the push", { skip: !canLock && "needs lockf or flock" }, () => {
   remoteMac("mini9");
   const result = spawnSync(runScript, ["--host", "mini9", "--", "echo", "never"], { cwd: repo, env: env({ FAKE_SSH_DROP: "mini9" }), encoding: "utf8", timeout: 60_000 });

@@ -1572,16 +1572,30 @@ test("hosted input waits for events without fixed sleeps", () => {
     "wait for the modifier callback after GPUI takes focus");
 });
 
+const layoutNamedKeys = (source) =>
+  matches(source, /\bkeystroke\s*\.\s*key\s*(?:\.\s*as_str\s*\(\s*\)\s*)?[!=]=\s*("(?:\\.|[^"\\])")/g);
+
 test("hosted input never presses a key whose name depends on the Mac's keyboard layout", () => {
   const source = withoutComments(read("crates/ardia-app/tests/macos_harnesses/hosted_input.rs"));
-  const letters = matches(source, /\bkeystroke\s*\.\s*key\s*(?:\.\s*as_str\s*\(\s*\)\s*)?[!=]=\s*("(?:\\.|[^"\\])")/g);
-  assert.deepEqual(letters, [], "GPUI names letters from the host layout; compare with a named key such as space or enter");
+  assert.deepEqual(layoutNamedKeys(source), [], "GPUI names letters from the host layout; compare with a named key such as space or enter");
   const code = maskLiterals(source).replace(/\bfn\s+CGEventCreateKeyboardEvent\b/g, "");
   const presses = [...code.matchAll(/\bCGEventCreateKeyboardEvent\b(?:\s*\(\s*[^,]*,\s*([^,]*?)\s*,)?/g)].map((match) => match[1]);
   assert.deepEqual(presses, ["key as u16"],
     "the host layout translates a CGEvent's key code; press through key_event_with_modifiers with explicit characters");
   assert.deepEqual(matches(code, /\benum\s+FixedKey\s*\{([^}]*)\}/g).map((keys) => keys.replace(/\s+/g, "")), ["Tab=48,Control=59,"],
     "a FixedKey is one every layout has in the same place");
+});
+
+test("attached macOS tests never expect a key name that depends on the Mac's keyboard layout", () => {
+  const source = withoutComments(read("third_party/gpui/gpui_platform/tests/attached_macos.rs"));
+  const letters = rustFns(source).flatMap(({ name, body }) => {
+    const recorded = matches(body, /\bassert_eq!\s*\(([\s\S]*?)\);/g)
+      .filter((args) => /\b(?:offered|keys)\s*\.\s*borrow\s*\(/.test(args))
+      .flatMap((args) => matches(args, /("(?:\\.|[^"\\])*")/g).filter((literal) => /^"(?:\\.|[^"\\])"$/.test(literal)));
+    const pressed = matches(body, /\bkey_event\s*\(\s*[^,]*,\s*c("(?:[^"\\ ]|\\["'\\])")/gu);
+    return [...layoutNamedKeys(body), ...recorded, ...pressed].map((letter) => `${name}: ${letter}`);
+  });
+  assert.deepEqual(letters, [], "GPUI names letters from the host layout; press and expect a named key such as space or enter, or count the keys");
 });
 
 test("macOS harness pages never pace the steps a test waits on with a repeating page timer", () => {
@@ -1602,6 +1616,36 @@ test("a pending WebKit navigation waits for the request before sampling the docu
   const upload = functionBody(source, "uploads_reach_the_page");
   assert.match(upload, /\bwait\([^;]*\bserver\s*\.\s*pending\b[^;]*;[^]*?\bpage::committed_document\(tab\)[^]*?\bpage::stop\(tab\)/,
     "wait for the held request because isLoading can be true before it reaches the server");
+});
+
+test("every Stop on a WebKit page is kept until the load starts or goes through stop_load", () => {
+  const folder = `${webkit}/page/macos`;
+  const sources = Object.fromEntries(readdirSync(join(root, folder))
+    .filter((name) => name.endsWith(".rs") && name !== "tests.rs")
+    .map((name) => [name, maskLiterals(withoutComments(read(`${folder}/${name}`)))]));
+  const stops = Object.entries(sources).flatMap(([name, source]) => {
+    const fns = braceSpans(source, /\bfn\s+(\w+)\b/g);
+    return [...source.matchAll(/\bstopLoading\b/g)].map((call) => `${name}:${innermost(fns, call.index)?.name ?? "?"}`);
+  });
+  assert.deepEqual(stops.sort(), ["gate.rs:stop_load", "lifecycle.rs:retire"],
+    "WebKit forgets a Stop sent before a load starts or while a redirect changes process: go through commands::stop or gate::stop_load");
+  assert.match(functionBody(sources["commands.rs"], "stop"), /if\s*!hold_stop_until_start\([^)]*\)\s*\{\s*stop_load\(/,
+    "ask hold_stop_until_start before stop_load");
+  const passOn = functionBody(sources["gate.rs"], "pass_on_held_stop");
+  assert.match(passOn, /if stopped \{\s*stop_load\(/, "a kept Stop goes out through stop_load when its load starts");
+  assert.doesNotMatch(passOn, /\bfirst_load\b/,
+    "a held Stop must not drop a newer address still waiting for the content rules");
+  assert.match(functionBody(sources["gate.rs"], "note_sent"), /\bearly_stop\b[^;]*\.sent\([^]*\bStoppedLoad::replaced\b/,
+    "every load Ardia sends replaces the one a held Stop was meant for, and keeps an older load WebKit still has in mind");
+  assert.match(functionBody(sources["gate.rs"], "note_restoring"), /\bown_navigations\b[^;]*\.restoring\(\);[^]*\bearly_stop\b[^;]*\.restoring\(\)/,
+    "WebKit names no navigation for a restored load: mark it, so a Stop can wait for its start");
+  assert.match(functionBody(sources["delegate.rs"], "terminated"), /\bearly_stop\b[^;]*\.process_gone\(\)/,
+    "a crashed page takes its unstarted load with it: forget a Stop kept for that load");
+  assert.match(functionBody(sources["gate.rs"], "refuse_stopped_load"), /\bmain_frame_navigation\(action\)[^]*\bearly_stop\b[^;]*\.refuse\(/,
+    "match the question to the stopped load by WebKit's own navigation: it is nil for frames and new windows");
+  assert.match(functionBody(sources["navigation.rs"], "decide_navigation"),
+    /^\{\s*if refuse_stopped_load\(delegate, action\) \{\s*if let Some\(url\) = main_frame_url\(action\) \{\s*sent_by_browser\(delegate, &url\);\s*\}\s*handler\.call\(\(\s*WKNavigationActionPolicy::Cancel\b[^;]*;\s*if still_loading\(web\) \{\s*stop_load\(/,
+    "refuse a stopped load first of all, forget its address, so the page can't use it to skip the content rules, and stop an older load that is still running");
 });
 
 test("a new WebKit page sends its first request, restored or not, only through the content-rules gate", () => {
@@ -1739,7 +1783,7 @@ test("a Stop on a WebKit tab whose restored load hasn't started waits for that s
     return [...code.matchAll(call)].map((found) => innermost(fns, found.index)?.name);
   }).sort();
   assert.deepEqual(callers(/\bstopLoading\b/g), ["retire", "stop_load"], "stop a load through stop_load");
-  assert.deepEqual(callers(/(?<!\bfn )\bstop_load\(/g), ["flush", "pass_on_held_stop", "stop"],
+  assert.deepEqual(callers(/(?<!\bfn )\bstop_load\(/g), ["decide_navigation", "flush", "pass_on_held_stop", "stop"],
     "WebKit ignores stopLoading before a load starts: stop a tab through commands::stop");
   const body = (file, name) => functionBody(maskLiterals(production(read(`${folder}/${file}`))), name);
   assert.match(body("commands.rs", "stop"), /if\s*!hold_stop_until_start\([^)]*\)\s*\{\s*stop_load\(/,
@@ -5746,6 +5790,7 @@ test("GPUI tests look up PushButton bounds only through registered debug selecto
     const source = production(read(path));
     for (const id of matches(source, /\bPushButton::new\s*\(\s*"([^"]+)"/g)) buttons.add(id);
     for (const id of matches(source, /\.debug_selector\s*\(\s*(?:move\s*)?\|\|\s*"([^"]+)"/g)) selectors.add(id);
+    for (const id of matches(source, /\.selector\s*\(\s*"([^"]+)"/g)) selectors.add(id);
   }
   const missing = files(`${ui}/tests`, (path) => path.endsWith(".rs")).flatMap((path) =>
     matches(withoutComments(read(path)), /\.(?:bounds|drawn|click|click_with)\s*\(\s*cx\s*,\s*"([^"]+)"/g)
@@ -6116,9 +6161,25 @@ test("a summoned Little Ardia asks which app is in front, never whether Ardia is
   assert.doesNotMatch(summon, /app_active\(\)/);
 });
 
+test("a video in Picture in Picture never pulls the browser past a Little Ardia or a link on its way", () => {
+  const pip = production(read(`${app}/pip_activation/macos.rs`));
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(pip, "became_active"), /came_forward\(\)[^]*?settle_focus\(generation, came\)/);
+  assert.match(functionBody(pip, "came_forward"), /little_ardia_expected\(\)[^]*?activation_may_bring_a_link\(\)/);
+  assert.match(functionBody(pip, "settle_focus"), /came\.next\([^]*?browser_candidates\(/);
+  assert.match(functionBody(links, "little_ardia_expected"), /shortcut_at[^]*?little_link_expected/);
+  assert.match(functionBody(links, "will_become_active"), /let expected = little_ardia_expected\(\);/);
+});
+
 test("a summoned Little Ardia is brought to the Space being looked at before Ardia takes the front", () => {
   const summon = functionBody(production(read(`${app}/link_activation/mac/mod.rs`)), "activate_summoned");
   assert.match(summon, /bring_little_window_here\([^]*?activateIgnoringOtherApps/);
+});
+
+test("a summoned Little Ardia takes the keyboard when macOS gives it to a window on another display", () => {
+  const links = production(read(`${app}/link_activation/mac/mod.rs`));
+  assert.match(functionBody(links, "did_become_active"), /if summoned \{\s*show_hidden\(\);\s*give_opened_the_key\(\);\s*\}/);
+  assert.match(functionBody(links, "give_opened_the_key"), /order\.opened[^]*?let visible: bool = [^;]*isVisible\][^;]*;\s*let key: bool = [^;]*isKeyWindow\][^;]*;\s*if visible && !key \{[^}]*makeKeyWindow\]/);
 });
 
 test("the hosted keyboard check rejects each way a window can drop typing or lose the key window", () => {
@@ -6918,6 +6979,12 @@ test("the app, its launcher and its installer agree on which Windows errors are 
   const blocked = /BlockedByPolicy\(uint32_t error\)[\s\S]*?\n}/.exec(launcher)?.[0].match(/(?<=case )\w+/g) ?? [];
   assert.deepEqual(blocked.map((name) => new RegExp(`${name} = (\\d+);`).exec(launcher)?.[1]).sort(), app);
   assert.deepEqual(codes("scripts/windows/installer/Ardia.iss", /function IsAppControlBlock\([\s\S]*?\nend;/), app);
+});
+
+test("a Windows setup opened by hand asks for Ardia to be quit before anything else, and never closes a program by force", () => {
+  const setup = read("scripts/windows/installer/Ardia.iss");
+  assert.match(setup, /function PrepareToInstall\([\s\S]*?begin\s+Result := '';\s+if ArdiaLeftOpen then/);
+  assert.match(setup, /^CloseApplications=yes\s*$/m);
 });
 
 test("a message in a sheet is announced to screen readers, never only drawn", () => {

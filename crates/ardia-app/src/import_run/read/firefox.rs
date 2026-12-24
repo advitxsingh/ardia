@@ -5,9 +5,11 @@ pub(in crate::import_run) fn zen_session_failure(
     dir: &Path,
     problem: String,
 ) -> Option<Result<Vec<ImportedTab>, String>> {
-    let gone = problem == crate::import_readers::zen::NO_SESSION
-        || (dir.is_dir() && crate::import_readers::zen::session_files(dir).is_empty());
-    (!gone).then_some(Err(problem))
+    let nothing_saved = dir.is_dir()
+        && (problem == crate::import_readers::zen::NO_SESSION
+            || (crate::import_readers::zen::session_files(dir).is_empty()
+                && crate::import_readers::firefox::session_problem(dir).is_none()));
+    (!nothing_saved).then_some(Err(problem))
 }
 
 pub(super) fn read_firefox(
@@ -35,14 +37,19 @@ pub(super) fn read_firefox(
         .is_some_and(|d| d.sidebar == ardia_ui::host_data::ImportSidebar::Zen);
     let sidebar = (by_spaces(plan) || (zen_sidebar && wants(plan, "favorites"))).then(|| {
         let (dir, id) = (dir.to_path_buf(), profile.id.clone());
-        patience.part(&patience::SIDEBAR, move |_| zen::load(&dir, &id))
+        patience.part(&patience::SIDEBAR, move |_| {
+            zen::load(&dir, &id).map_err(|problem| zen_session_failure(&dir, problem))
+        })
     });
     let mut session_icons = Vec::new();
     match sidebar {
         Some(None) => {}
         Some(Some(Ok(sidebar))) if !sidebar.spaces.is_empty() => {
             if wants(plan, "favorites") {
-                read.favorites = Some(Ok(sidebar.essentials.clone()));
+                read.favorites = Some(match sidebar.newer_session_failure {
+                    Some(problem) if sidebar.essentials.is_empty() => Err(problem),
+                    _ => Ok(sidebar.essentials.clone()),
+                });
             }
             read.separate_essentials = Some(sidebar.separate_essentials);
             read.every_container = sidebar
@@ -57,22 +64,22 @@ pub(super) fn read_firefox(
                 Vec::new()
             }));
         }
-        sidebar if wants(plan, "tabs") => {
-            let unread = sidebar.flatten().and_then(Result::err);
-            let dir = dir.to_path_buf();
-            read.tabs = patience
-                .part(&patience::TABS, move |_| match unread {
-                    Some(problem) if !firefox_reads(&dir, "tabs") => {
-                        zen_session_failure(&dir, problem)
-                    }
-                    _ => if_present(
-                        || firefox_reads(&dir, "tabs"),
-                        || firefox::load_session(&dir).map(|session| session.tabs),
-                    ),
-                })
-                .flatten();
+        sidebar => {
+            if wants(plan, "tabs") {
+                read.tabs = patience.if_there(&patience::TABS, dir, firefox_reads, |dir, _| {
+                    firefox::load_session(dir).map(|session| session.tabs)
+                });
+            }
+            if let Some(Some(Err(Some(Err(problem))))) = sidebar {
+                if wants(plan, "favorites") {
+                    read.favorites = Some(Err(problem.clone()));
+                }
+                let tabs_already_failed = matches!(read.tabs, Some(Err(_)));
+                if by_spaces(plan) && !tabs_already_failed {
+                    read.spaces = Some(Err(problem));
+                }
+            }
         }
-        _ => {}
     }
     if wants(plan, "passwords") {
         read.passwords = patience.if_there(&patience::PASSWORDS, dir, firefox_reads, |dir, _| {

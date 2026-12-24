@@ -142,7 +142,8 @@ impl Computer {
     }
 
     fn open(&self) -> Arc<BrowserStore> {
-        let dir = DataDir::new(self.path("Ardia"));
+        let dir = DataDir::new(self.path("Ardia"))
+            .with_profile_folders(self.path("Chromium"), |folder| folder.to_owned());
         Arc::new(BrowserStore::open(dir, LoadOptions::default()).unwrap().0)
     }
 
@@ -325,6 +326,40 @@ fn a_kill_at_any_step_keeps_a_deleted_profile_whole_or_leaves_nothing_of_it() {
         }
         assert!(kept > 0 && gone > 0 && cases >= 12, "{kept} {gone} {cases}");
     }
+}
+
+#[test]
+fn a_leftover_deletion_waits_until_the_profiles_used_since_can_be_read() {
+    let _scope = ControlScope::isolated();
+    let computer = Computer::new(false);
+    let store = computer.open();
+    let used = serde_json::to_value(&*store.snapshot().profiles[&side()]).unwrap();
+    store
+        .dispatch(Action::DeleteProfile { profile: side() })
+        .unwrap();
+    assert!(store.flush(WAIT));
+    drop(store);
+    let noted = computer.path("Ardia/unlisted-profiles.json");
+    std::fs::create_dir(&noted).unwrap();
+    let start = || {
+        let life = Life::of(FOREVER);
+        let run = computer.launch(&life);
+        run.live(&computer, &life);
+        run.die();
+        assert!(computer.is_whole());
+        computer.saved()
+    };
+
+    let saved = start();
+    assert!(!saved.profiles.contains_key(&side()));
+    assert_eq!(saved.persisted.data_to_delete.len(), 1);
+
+    std::fs::remove_dir(&noted).unwrap();
+    let doc = json!({"version": 1, "profiles": {"side": used}});
+    std::fs::write(&noted, doc.to_string()).unwrap();
+    let saved = start();
+    assert!(saved.profiles.contains_key(&side()));
+    assert!(saved.persisted.data_to_delete.is_empty());
 }
 
 #[test]

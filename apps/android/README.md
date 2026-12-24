@@ -74,6 +74,15 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 
+## Interface styles
+
+Classic is laid out like the iPhone app and drawn with solid fills. Its bars are separate floating shapes with the page
+between them, where Material 3 joins the controls in one capsule. The buttons and their order are the same in both
+(#13308).
+
+Classic draws no shadows: bars, cards, menus and floating panels have a thin edge instead (#15211). Take a surface's
+shadow from `liftOf` or `Modifier.lifted`, which only raise it in Material 3.
+
 ## Address field
 
 The app never writes into the address field while someone types: text the keyboard didn't send restarts its connection,
