@@ -1,5 +1,6 @@
 use std::ffi::{CString, c_void};
 use std::io;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 
@@ -136,6 +137,7 @@ pub(super) fn decide_destination(
         accept: Box::new(accept),
         fallback,
         name: name_for_panel,
+        message: None,
     }) else {
         return;
     };
@@ -152,11 +154,19 @@ fn downloads_folder() -> PathBuf {
         .join("Downloads")
 }
 
-pub(super) fn ask_where(folder: PathBuf, name: String, done: Box<dyn FnOnce(Option<PathBuf>)>) {
+pub(super) fn ask_where(
+    folder: PathBuf,
+    name: String,
+    message: Option<&'static str>,
+    done: Box<dyn FnOnce(Option<PathBuf>)>,
+) {
     unsafe {
         let panel: Retained<AnyObject> = msg_send![objc2::class!(NSSavePanel), savePanel];
         let _: () = msg_send![&*panel, setDirectoryURL: &*file_url(&folder)];
         let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(&name)];
+        if let Some(message) = message {
+            let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(message)];
+        }
         let keep = panel.clone();
         let done = RefCell::new(Some(done));
         let carried = crate::counted::carried();
@@ -217,8 +227,29 @@ pub fn settle_staged(
     before_check: impl FnOnce(),
 ) -> io::Result<PathBuf> {
     let placed = place_result(file, final_path, replacing, before_check);
-    let _ = std::fs::remove_dir_all(staging);
+    if placed.is_ok() {
+        let _ = std::fs::remove_dir_all(staging);
+    }
     placed
+}
+
+pub(super) fn copy_staged(file: &Path, target: &Path, uuid: &str) -> io::Result<PathBuf> {
+    let staging = make_staging(target, uuid)?;
+    let copied = copy_whole(file, &staging);
+    if copied.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    copied.map(|()| staging)
+}
+
+fn copy_whole(file: &Path, folder: &Path) -> io::Result<()> {
+    let copy = folder.join(file.file_name().ok_or(io::ErrorKind::InvalidInput)?);
+    std::fs::copy(file, &copy)?;
+    let written = std::fs::File::open(&copy)?;
+    if unsafe { libc::fsync(written.as_raw_fd()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn place_numbered(from: &CString, final_path: &Path) -> io::Result<PathBuf> {

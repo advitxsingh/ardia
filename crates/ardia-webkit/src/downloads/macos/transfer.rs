@@ -1,9 +1,13 @@
+use std::io;
+use std::time::Duration;
+
 use objc2::Message as _;
 
 use super::{
-    AnyObject, Instant, NSString, NSURL, Phase, RcBlock, Retained, Weak, attach, detach,
-    drop_staging, failure_phase, file_failure, key_of, mark_downloaded, msg_send, report,
-    resume_host, same, settle_staged, with_item,
+    AnyObject, Destination, DownloadFailureReason, Instant, NSString, NSURL, PathBuf, Phase,
+    RcBlock, Retained, Weak, attach, background, copy_staged, detach, drop_staging, failure_phase,
+    file_failure, give_destination, identity, key_of, mark_downloaded, msg_send, park_destination,
+    report, resume_host, same, settle_staged, with_item,
 };
 use crate::downloads::{ResumeSource, ResumeStep, pause_settled, resume_source, resume_step};
 
@@ -12,46 +16,171 @@ pub(super) fn did_finish(download: &AnyObject) {
         return;
     };
     detach(&key);
-    let snapshot = with_item(&key, |item| {
-        (
-            item.staging_file(),
-            item.staging.clone(),
-            item.final_path.clone(),
+    settle(&key);
+}
+
+pub(super) fn settle(key: &str) {
+    let snapshot = with_item(key, |item| {
+        item.phase = Phase::Running;
+        item.resume_queued = false;
+        item.speed = 0.0;
+        Some((
+            item.staging.clone()?,
+            item.staging_file()?,
+            item.final_path.clone()?,
             item.replaces,
             item.url.clone(),
             item.referrer.clone(),
             item.private,
-        )
+        ))
     });
-    if let Some((Some(file), Some(staging), Some(final_path), replaces, url, referrer, private)) =
-        snapshot
-    {
-        mark_downloaded(&file, &url, referrer.as_deref(), private);
-        with_item(&key, |item| item.staging = None);
-        let placed = settle_staged(&staging, &file, &final_path, replaces, || {});
-        with_item(&key, |item| match &placed {
-            Ok(placed) => {
+    let Some(Some((staging, file, final_path, replaces, url, referrer, private))) = snapshot else {
+        leave_failed(key, None);
+        return;
+    };
+    mark_downloaded(&file, &url, referrer.as_deref(), private);
+    match settle_staged(&staging, &file, &final_path, replaces, || {}) {
+        Ok(placed) => {
+            with_item(key, |item| {
+                item.staging = None;
                 item.path = placed.to_string_lossy().into_owned();
                 item.filename = placed
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 item.phase = Phase::Finished;
-                if let Ok(meta) = std::fs::metadata(placed) {
+                if let Ok(meta) = std::fs::metadata(&placed) {
                     item.received = meta.len() as i64;
                     item.total = meta.len() as i64;
                 }
-            }
-            Err(error) => item.phase = Phase::Failed(file_failure(error)),
-        });
-        if let Ok(placed) = &placed {
-            mark_downloaded(placed, &url, referrer.as_deref(), private);
+            });
+            mark_downloaded(&placed, &url, referrer.as_deref(), private);
+            report(key);
         }
-    } else {
-        with_item(&key, |item| item.phase = Phase::Failed(None));
+        Err(error) if matches!(file.try_exists(), Ok(false)) => {
+            drop_staging(key);
+            leave_failed(key, file_failure(&error));
+        }
+        Err(error) if error.raw_os_error() == Some(libc::EXDEV) => {
+            copy_across(key, file, final_path);
+        }
+        Err(error) => ask_again(key, &error),
     }
-    drop_staging(&key);
-    report(&key);
+}
+
+fn leave_failed(key: &str, reason: Option<DownloadFailureReason>) {
+    with_item(key, |item| {
+        item.phase = Phase::Failed(reason);
+        item.staging = None;
+    });
+    report(key);
+}
+
+fn copy_across(key: &str, file: PathBuf, target: PathBuf) {
+    let Some(uuid) = with_item(key, |item| item.uuid.clone()) else {
+        return;
+    };
+    let owned = key.to_owned();
+    let token = crate::counted::token();
+    let started = crate::counted::thread_under("webkit-download-copy", token, move || {
+        let copied = copy_staged(&file, &target, &uuid);
+        let token = crate::counted::token();
+        crate::counted::main_queue::later_under(token, Duration::ZERO, move || {
+            copy_ended(&owned, copied);
+        });
+    });
+    if let Err(error) = started {
+        ask_again(key, &error);
+    }
+}
+
+pub(super) fn copy_ended(key: &str, copied: io::Result<PathBuf>) {
+    let staging = match copied {
+        Ok(staging) => staging,
+        Err(error) => {
+            ask_again(key, &error);
+            return;
+        }
+    };
+    let left = with_item(key, |item| {
+        if item.phase.is_done() {
+            return None;
+        }
+        let left = item.staging.replace(staging.clone());
+        if let Some(file) = item.staging_file() {
+            item.path = file.to_string_lossy().into_owned();
+        }
+        left
+    })
+    .flatten();
+    let _ = std::fs::remove_dir_all(left.as_ref().unwrap_or(&staging));
+    if left.is_some() {
+        settle(key);
+    }
+}
+
+fn ask_again(key: &str, error: &io::Error) {
+    let refused = with_item(key, |item| {
+        if item.phase.is_done() {
+            return None;
+        }
+        let target = item.final_path.as_ref()?;
+        let name = target.file_name()?.to_string_lossy().into_owned();
+        Some((target.parent()?.to_path_buf(), name))
+    });
+    let Some(Some((fallback, name))) = refused else {
+        return;
+    };
+    let reason = file_failure(error);
+    if background() {
+        leave_failed(key, reason);
+        return;
+    }
+    report(key);
+    let owned = key.to_owned();
+    let Some(parked) = park_destination(Destination {
+        accept: Box::new(move |target, answered| place_again(&owned, reason, target, answered)),
+        fallback,
+        name,
+        message: Some(refusal(reason)),
+    }) else {
+        return;
+    };
+    crate::counted::main_queue::later_under(crate::counted::token(), Duration::ZERO, move || {
+        give_destination(parked, None, true);
+    });
+}
+
+fn refusal(reason: Option<DownloadFailureReason>) -> &'static str {
+    use DownloadFailureReason::*;
+    match reason {
+        Some(AccessDenied) => "Ardia isn't allowed to save here. Choose another place.",
+        Some(DiskFull) => "The disk is full. Choose another place for the download.",
+        Some(PathTooLong) => "The download's name is too long. Choose a shorter one.",
+        _ => "The download couldn't be saved here. Choose another place.",
+    }
+}
+
+fn place_again(
+    key: &str,
+    reason: Option<DownloadFailureReason>,
+    target: Option<PathBuf>,
+    answered: bool,
+) {
+    if with_item(key, |item| item.phase.is_done()).unwrap_or(true) {
+        return;
+    }
+    match target {
+        Some(target) => {
+            with_item(key, |item| {
+                item.replaces = identity(&target);
+                item.final_path = Some(target);
+            });
+            settle(key);
+        }
+        None if answered => command("cancel", key),
+        None => leave_failed(key, reason),
+    }
 }
 
 pub(super) fn did_fail(download: &AnyObject, error: &AnyObject, resume: Option<&AnyObject>) {

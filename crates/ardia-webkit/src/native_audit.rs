@@ -305,6 +305,7 @@ fn message_sends(a: &mut Audit) {
     class!(a, c"NSSavePanel", "savePanel", () -> Got);
     inst!(a, c"NSSavePanel", "setDirectoryURL:", (&NSURL) -> ());
     inst!(a, c"NSSavePanel", "setNameFieldStringValue:", (&NSString) -> ());
+    inst!(a, c"NSSavePanel", "setMessage:", (&NSString) -> ());
     inst!(a, c"NSSavePanel", "URL", () -> *mut NSURL);
     inst!(a, c"NSSavePanel", "beginWithCompletionHandler:", (&block2::DynBlock<dyn Fn(isize)>) -> ());
     inst!(a, c"NSSavePanel", "setCanCreateDirectories:", (Bool) -> ());

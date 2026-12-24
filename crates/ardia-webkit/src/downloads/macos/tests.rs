@@ -87,6 +87,7 @@ fn a_download_destination_is_never_answered_off_the_main_thread_and_is_cancelled
             accept: Box::new(move |target, replacing| seen.borrow_mut().push((target, replacing))),
             fallback: PathBuf::from("/tmp"),
             name: "f.zip".into(),
+            message: None,
         }
     };
     let id = park_destination(waiting(&got)).unwrap();
@@ -310,4 +311,111 @@ fn a_confirmed_replace_overwrites_the_chosen_file() {
         place(&other, &target, None),
         Some(dir.path().join("a (2).txt"))
     );
+}
+
+fn refused_download(folder: &Path) -> (PathBuf, u64) {
+    let staging = folder.join(".ardia-download-s1");
+    std::fs::create_dir(&staging).unwrap();
+    let staged = staging.join("a.txt");
+    std::fs::write(&staged, "download").unwrap();
+    let item = Item {
+        uuid: "s1".into(),
+        download: None,
+        progress: None,
+        web: None,
+        url: "https://example.com/a.txt".into(),
+        referrer: None,
+        profile: String::new(),
+        private: false,
+        phase: Phase::Pausing,
+        filename: "a.txt".into(),
+        path: staged.to_string_lossy().into_owned(),
+        final_path: Some(folder.join("a".repeat(300))),
+        replaces: None,
+        staging: Some(staging),
+        received: 8,
+        total: 8,
+        speed: 1.0,
+        mime_type: String::new(),
+        resume_data: None,
+        resume_queued: true,
+        sampled_at: Instant::now(),
+        sampled_bytes: 0,
+        reported_at: None,
+        started: 0.0,
+    };
+    ITEMS.with(|items| items.borrow_mut().insert("s1".into(), item));
+    transfer::settle("s1");
+    assert_eq!(phase(), Phase::Running, "a refused move isn't finished");
+    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "download");
+    (staged, NEXT_DESTINATION.with(Cell::get))
+}
+
+fn phase() -> Phase {
+    with_item("s1", |item| item.phase).unwrap()
+}
+
+#[test]
+fn a_refused_download_is_saved_where_the_person_then_chooses() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, asked) = refused_download(dir.path());
+    transfer::command("pause", "s1");
+    transfer::command("resume", "s1");
+    finish_destination(asked, Some(dir.path().join("b.txt")), true);
+    assert_eq!(phase(), Phase::Finished);
+    assert_eq!(listing(dir.path()), ["b.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "download"
+    );
+}
+
+#[test]
+fn cancelling_a_refused_download_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, asked) = refused_download(dir.path());
+    finish_destination(asked, None, true);
+    assert_eq!(phase(), Phase::Cancelled);
+    assert!(listing(dir.path()).is_empty());
+
+    let (_, asked) = refused_download(dir.path());
+    transfer::command("cancel", "s1");
+    finish_destination(asked, Some(dir.path().join("late.txt")), true);
+    assert_eq!(phase(), Phase::Cancelled);
+    assert!(listing(dir.path()).is_empty());
+}
+
+#[test]
+fn quitting_while_a_refused_download_asks_keeps_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (staged, _) = refused_download(dir.path());
+    answer_waiting_destinations();
+    assert_eq!(
+        phase(),
+        Phase::Failed(Some(DownloadFailureReason::PathTooLong))
+    );
+    assert_eq!(
+        with_item("s1", |item| item.path.clone()).unwrap(),
+        staged.to_string_lossy()
+    );
+    assert_eq!(std::fs::read_to_string(&staged).unwrap(), "download");
+}
+
+#[test]
+fn a_download_copied_to_another_disk_leaves_its_first_folder_only_when_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (staged, _) = refused_download(dir.path());
+    let disk = dir.path().join("disk");
+    std::fs::create_dir(&disk).unwrap();
+    let target = disk.join("a.txt");
+    assert!(destination::copy_staged(&dir.path().join("gone"), &target, "s1").is_err());
+    assert!(listing(&disk).is_empty());
+    let copied = destination::copy_staged(&staged, &target, "s1");
+    assert!(staged.exists());
+    with_item("s1", |item| item.final_path = Some(target.clone()));
+    transfer::copy_ended("s1", copied);
+    assert_eq!(phase(), Phase::Finished);
+    assert_eq!(listing(&disk), ["a.txt"]);
+    assert_eq!(listing(dir.path()), ["disk"]);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "download");
 }
