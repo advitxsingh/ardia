@@ -125,6 +125,7 @@ class AndroidSync(
     private val receivedFlow = MutableSharedFlow<List<ReceivedTabNotice>>(extraBufferCapacity = 8)
     val received: SharedFlow<List<ReceivedTabNotice>> = receivedFlow.asSharedFlow()
 
+    private val pairingChanges = PairingChanges(scope)
     @Volatile
     private var session: SyncSession? = null
     @Volatile
@@ -142,6 +143,7 @@ class AndroidSync(
     private var lastCycleSucceeded = false
     private var starting: Job? = null
     private var startsHeld = false
+    private var driveBeganPaired = false
     private var retiring: Job? = null
     private var foregroundTimer: Job? = null
     private var events: Job? = null
@@ -247,7 +249,8 @@ class AndroidSync(
     suspend fun useFolder(treeUri: Uri): Boolean {
         if (!claimConnection(Connector.Folder)) return false
         try {
-            if (stateFlow.value.pairing == null) previousAppRefusal()?.let { return fail(it) }
+            val beganPaired = stateFlow.value.isEnabled
+            if (!beganPaired) previousAppRefusal()?.let { return fail(it) }
             val tree = treeUri.toString()
             val kept = io {
                 try {
@@ -263,7 +266,7 @@ class AndroidSync(
                 releaseUnless(tree)
                 return fail("Ardia can’t read this folder. Choose another.")
             }
-            return connect(SyncLocation.Folder(place))
+            return connect(SyncLocation.Folder(place), beganPaired)
         } finally {
             releaseConnection(Connector.Folder)
         }
@@ -279,6 +282,7 @@ class AndroidSync(
             return null
         }
         if (!claimConnection(Connector.Drive)) return null
+        driveBeganPaired = stateFlow.value.isEnabled
         var awaitsSignIn = false
         try {
             if (stateFlow.value.pairing == null) previousAppRefusal()?.let {
@@ -319,6 +323,7 @@ class AndroidSync(
 
     private suspend fun useDrive(result: AuthorizationResult): Boolean {
         if (connector != Connector.Drive && !claimConnection(Connector.Drive)) return false
+        val beganPaired = driveBeganPaired || stateFlow.value.isEnabled
         stateFlow.update { it.copy(problem = null) }
         try {
             val expected = stateFlow.value.pairing?.driveAccount
@@ -333,24 +338,28 @@ class AndroidSync(
             } catch (error: Exception) {
                 return fail("Google Drive sign-in couldn’t finish. Try again.")
             }
-            return connect(SyncLocation.Drive(account))
+            return connect(SyncLocation.Drive(account), beganPaired)
         } finally {
             releaseConnection(Connector.Drive)
         }
     }
 
-    private suspend fun connect(location: SyncLocation): Boolean {
+    private suspend fun connect(location: SyncLocation, beganPaired: Boolean): Boolean = pairingChanges.hold {
         startsHeld = true
         try {
             starting?.join()
-            return connectOnceStarted(location)
+            connectOnceStarted(location, beganPaired)
         } finally {
             startsHeld = false
         }
     }
 
-    private suspend fun connectOnceStarted(location: SyncLocation): Boolean {
+    private suspend fun connectOnceStarted(location: SyncLocation, beganPaired: Boolean): Boolean {
         val pairing = stateFlow.value.pairing
+        if (beganPaired && pairing == null) {
+            discard(location)
+            return false
+        }
         val current = session
         if (pairing != null) {
             when (val key = io { vault.read(pairing.deviceId) }) {
@@ -380,17 +389,17 @@ class AndroidSync(
 
     fun setDeviceName(name: String) {
         val clean = SyncPairing.cleanDeviceName(name)
-        val pairing = stateFlow.value.pairing ?: return
-        if (clean.isEmpty() || clean == pairing.deviceName) return
-        val updated = pairing.copy(deviceName = clean)
-        scope.launch {
-            if (io { pairingStore.save(updated) }) {
-                stateFlow.update { it.copy(pairing = updated) }
-                cycleNow()
-            } else {
-                fail("Ardia couldn’t save the new name. Try again.")
-            }
-        }
+        if (clean.isEmpty()) return
+        pairingChanges.launch(released = { renamed -> if (renamed == true) cycleNow() }) { rename(clean) }
+    }
+
+    private suspend fun rename(name: String): Boolean {
+        val pairing = stateFlow.value.pairing ?: return false
+        if (name == pairing.deviceName) return false
+        val updated = pairing.copy(deviceName = name)
+        if (!io { pairingStore.save(updated) }) return fail("Ardia couldn’t save the new name. Try again.")
+        stateFlow.update { it.copy(pairing = updated) }
+        return true
     }
 
     val canSend: Boolean get() = session != null
@@ -432,46 +441,47 @@ class AndroidSync(
         return lastCycleSucceeded
     }
 
-    suspend fun stop(): Boolean {
-        val pairing = stateFlow.value.pairing ?: return true
+    fun stop() {
+        val asked = stateFlow.value.pairing ?: return
+        if (stateFlow.value.stopping) return
         stateFlow.update { it.copy(stopping = true) }
-        try {
-            foregroundTimer?.cancel()
-            cancelCycle()
-            starting?.join()
-            cycleJob?.join()
-            disconnectLogins()
-            val current = session
-            var landed = false
-            if (current != null) {
-                folder?.resume()
-                val local = io { LocalBrowsingBuilder.build(store, deviceName, emptyList()) }
-                landed = try {
-                    current.stop(local)
-                } catch (error: CoreException) {
-                    Log.w(TAG, "sync.stop ${describe(error)}")
-                    false
-                }
-                if (!landed) runCatching { current.retire() }
+        cancelCycle()
+        pairingChanges.launch(released = { stateFlow.update { it.copy(stopping = false) } }) { leaveSync(asked) }
+    }
+
+    private suspend fun leaveSync(asked: SyncPairing) {
+        starting?.join()
+        cycleJob?.join()
+        val pairing = stateFlow.value.pairing ?: asked
+        foregroundTimer?.cancel()
+        disconnectLogins()
+        val current = session
+        var landed = false
+        if (current != null) {
+            folder?.resume()
+            val local = io { LocalBrowsingBuilder.build(store, deviceName, emptyList()) }
+            landed = try {
+                current.stop(local)
+            } catch (error: CoreException) {
+                Log.w(TAG, "sync.stop ${describe(error)}")
+                false
             }
-            io {
-                val pendingKept = !landed && !pairing.usesDrive && SyncStopping.record(pairing, directory)
-                if (!pendingKept) vault.delete(pairing.deviceId)
-                if (landed) SyncStopping.ghost(pairing.ghosts, directory)
-                pairingStore.remove()
-                if (!pendingKept) release(pairing.treeUri)
-                pairing.driveAccount?.let(drive::disconnect)
-            }
-            closeSession()
-            starting = null
-            pairingUnread = false
-            fetchedDue = emptyList()
-            stateFlow.value = SyncState(connecting = connector != null, phraseAdded = pendingEntropy != null)
-            SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
-            return true
-        } finally {
-            stateFlow.update { it.copy(stopping = false) }
+            if (!landed) runCatching { current.retire() }
         }
+        io {
+            val pendingKept = !landed && !pairing.usesDrive && SyncStopping.record(pairing, directory)
+            if (!pendingKept) vault.delete(pairing.deviceId)
+            if (landed) SyncStopping.ghost(pairing.ghosts, directory)
+            pairingStore.remove()
+            if (!pendingKept) release(pairing.treeUri)
+            pairing.driveAccount?.let(drive::disconnect)
+        }
+        closeSession()
+        starting = null
+        pairingUnread = false
+        fetchedDue = emptyList()
+        stateFlow.value = SyncState(connecting = connector != null, phraseAdded = pendingEntropy != null)
+        SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
     }
 
     private suspend fun performStart() {
@@ -933,7 +943,13 @@ class AndroidSync(
     }
 
     private suspend fun reconnect(location: SyncLocation, pairing: SyncPairing, entropy: ByteArray, restarting: Boolean = false): Boolean {
-        refusal(location, entropy, fresh = false)?.let { problem ->
+        val refused = refusal(location, entropy, fresh = false)
+        if (stateFlow.value.stopping) {
+            Arrays.fill(entropy, 0)
+            discard(location)
+            return false
+        }
+        refused?.let { problem ->
             Arrays.fill(entropy, 0)
             discard(location)
             return fail(problem)
