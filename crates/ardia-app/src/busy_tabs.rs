@@ -292,14 +292,14 @@ impl AppCoordinator {
     }
 
     fn page_asleep(&self, tab: &Tab) -> bool {
-        self.engine_tab(&tab.id).is_none()
-            || matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
+        matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
             || self.bridge.lock().runtime(&tab.id).asleep()
     }
 
     fn can_sleep_tab(&self, state: &BrowserState, tab: &Tab, shown: &HashSet<TabId>) -> bool {
         !tab.url.is_empty()
             && !self.page_asleep(tab)
+            && self.engine_tab(&tab.id).is_some()
             && !shown.contains(&tab.id)
             && state.tab(tab.id.as_str()).is_some()
     }
@@ -1091,9 +1091,7 @@ impl AppCoordinator {
                 continue;
             };
             match tried.iter().find(|(tab, _)| tab == id).map(|(_, o)| *o) {
-                Some(SleepOutcome::Asleep | SleepOutcome::Already) => {
-                    asleep.push(Self::tab_name(&state, id, tab));
-                }
+                Some(SleepOutcome::Asleep) => asleep.push(Self::tab_name(&state, id, tab)),
                 _ if self.page_asleep(tab) => asleep.push(Self::tab_name(&state, id, tab)),
                 Some(SleepOutcome::Kept(reason)) => awake.push((id.clone(), reason)),
                 _ if self.tab_in_use(tab) => awake.push((id.clone(), self.why_in_use(tab))),
@@ -1497,6 +1495,12 @@ mod tests {
             press_sleep("busy_tab_sleep_moot"),
             ["“Radio” stayed awake: Picture in Picture is open"],
             "no warned tab can sleep, and the closed one is left out"
+        );
+        world.app.unbind_tab(&tab);
+        world.app.bridge.lock().lifecycle.busy.heat.clear();
+        assert!(
+            press_sleep("busy_tab_sleep_moot")[0].starts_with("“Radio” stayed awake"),
+            "a page that left Chromium for WebKit still runs"
         );
         world.app.bridge.lock().lifecycle.busy.generation += 1;
         assert!(press_sleep("busy_tab_sleep_moot").is_empty());
