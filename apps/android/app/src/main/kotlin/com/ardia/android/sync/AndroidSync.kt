@@ -23,6 +23,7 @@ import com.ardia.mobile.OpenRequest
 import com.ardia.mobile.PhraseCheck
 import com.ardia.mobile.Received
 import com.ardia.mobile.ReceivedTab
+import com.ardia.mobile.RelayEnrollment
 import com.ardia.mobile.SyncAttention
 import com.ardia.mobile.SyncCode
 import com.ardia.mobile.SyncCycle
@@ -128,6 +129,7 @@ class AndroidSync(
     private val receivedFlow = MutableSharedFlow<List<ReceivedTabNotice>>(extraBufferCapacity = 8)
     val received: SharedFlow<List<ReceivedTabNotice>> = receivedFlow.asSharedFlow()
 
+    private val pairingChanges = PairingChanges(scope)
     @Volatile
     private var session: SyncSession? = null
     @Volatile
@@ -145,8 +147,9 @@ class AndroidSync(
     private var lastCycleSucceeded = false
     private var starting: Job? = null
     private var startsHeld = false
+    private var driveBeganPaired = false
     private var retiring: Job? = null
-    private var renaming: Job? = null
+    private var joining: Job? = null
     private var pendingApproval: Job? = null
     private var foregroundTimer: Job? = null
     private var isForeground = false
@@ -253,9 +256,9 @@ class AndroidSync(
     fun joinRelay(input: String) {
         val code = SyncLocation.Relay.code(input) ?: return
         val state = stateFlow.value
-        if (!loaded.value || state.isEnabled || state.connecting || state.stopping || state.phraseAdded) return
+        if (!loaded.value || state.isEnabled || state.connecting || state.stopping || state.phraseAdded || joining?.isActive == true) return
         stateFlow.update { it.copy(connecting = true, problem = null) }
-        scope.launch {
+        joining = scope.launch {
             try {
                 starting?.join()
                 if (stateFlow.value.isEnabled) return@launch
@@ -275,14 +278,7 @@ class AndroidSync(
                     pendingApproval = null
                     stateFlow.update { it.copy(waitingForApproval = false) }
                     if (!isActive) return@launch
-                    val pairing = SyncPairing.relay(enrollment.deviceId, deviceName)
-                    if (!io { saveRelay(pairing, enrollment.root, enrollment.signingSeed, localState) }) {
-                        fail(RELAY_SAVE_FAILED)
-                        return@launch
-                    }
-                    stateFlow.update { it.copy(pairing = pairing, health = SyncHealth.Connecting) }
-                    SyncJobs.update(app, wanted = true, flush = false)
-                    begin(pairing, enrollment.root, enrollment.signingSeed)
+                    holdPairing { finishJoining(enrollment, localState) }
                 } finally {
                     enrollment.root.fill(0)
                     enrollment.signingSeed.fill(0)
@@ -302,6 +298,15 @@ class AndroidSync(
                 stateFlow.update { it.copy(connecting = false, waitingForApproval = false) }
             }
         }
+    }
+
+    private suspend fun finishJoining(enrollment: RelayEnrollment, localState: LocalStore): Boolean {
+        val pairing = SyncPairing.relay(enrollment.deviceId, deviceName)
+        if (!io { saveRelay(pairing, enrollment.root, enrollment.signingSeed, localState) }) return fail(RELAY_SAVE_FAILED)
+        stateFlow.update { it.copy(pairing = pairing, health = SyncHealth.Connecting) }
+        SyncJobs.update(app, wanted = true, flush = false)
+        begin(pairing, enrollment.root, enrollment.signingSeed)
+        return true
     }
 
     fun cancelPairing() {
@@ -328,9 +333,10 @@ class AndroidSync(
 
     suspend fun useFolder(treeUri: Uri): Boolean {
         if (stateFlow.value.connecting || stateFlow.value.stopping || stateFlow.value.pairing?.usesRelay == true) return false
+        val beganPaired = stateFlow.value.isEnabled
         stateFlow.update { it.copy(connecting = true, problem = null) }
         try {
-            if (stateFlow.value.pairing == null) previousAppRefusal()?.let { return fail(it) }
+            if (!beganPaired) previousAppRefusal()?.let { return fail(it) }
             val tree = treeUri.toString()
             val kept = io {
                 try {
@@ -346,7 +352,7 @@ class AndroidSync(
                 releaseUnless(tree)
                 return fail("Ardia can’t read this folder. Choose another.")
             }
-            return connect(SyncLocation.Folder(place))
+            return connect(SyncLocation.Folder(place), beganPaired)
         } finally {
             stateFlow.update { it.copy(connecting = false) }
         }
@@ -366,6 +372,7 @@ class AndroidSync(
             fail(it)
             return null
         }
+        driveBeganPaired = stateFlow.value.isEnabled
         stateFlow.update { it.copy(connecting = true, problem = null) }
         return when (val step = drive.begin(activity)) {
             is DriveSignIn.Resolve -> step.intent
@@ -382,8 +389,8 @@ class AndroidSync(
     }
 
     suspend fun finishGoogleDrive(activity: Activity, data: Intent?): Boolean {
-        if (!stateFlow.value.connecting || stateFlow.value.stopping || stateFlow.value.pairing?.usesRelay == true) return false
-        if (stateFlow.value.pairing == null && !stateFlow.value.phraseAdded) return false
+        if (stateFlow.value.pairing?.usesRelay == true) return false
+        if (!driveBeganPaired && (!stateFlow.value.connecting || !stateFlow.value.phraseAdded)) return false
         val result = data?.let { drive.finish(activity, it) }
         if (result == null) {
             googleDriveCancelled()
@@ -397,6 +404,8 @@ class AndroidSync(
     }
 
     private suspend fun useDrive(result: AuthorizationResult): Boolean {
+        val beganPaired = driveBeganPaired || stateFlow.value.isEnabled
+        driveBeganPaired = false
         stateFlow.update { it.copy(connecting = true, problem = null) }
         try {
             val expected = stateFlow.value.pairing?.driveAccount
@@ -411,25 +420,27 @@ class AndroidSync(
             } catch (error: Exception) {
                 return fail("Google Drive sign-in couldn’t finish. Try again.")
             }
-            return connect(SyncLocation.Drive(account))
+            return connect(SyncLocation.Drive(account), beganPaired)
         } finally {
             stateFlow.update { it.copy(connecting = false) }
         }
     }
 
-    private suspend fun connect(location: SyncLocation.External): Boolean {
+    private suspend fun connect(location: SyncLocation.External, beganPaired: Boolean): Boolean = holdPairing { connectOnceStarted(location, beganPaired) }
+
+    private suspend fun <T> holdPairing(change: suspend () -> T): T = pairingChanges.hold {
         startsHeld = true
         try {
             starting?.join()
-            return connectOnceStarted(location)
+            change()
         } finally {
             startsHeld = false
         }
     }
 
-    private suspend fun connectOnceStarted(location: SyncLocation.External): Boolean {
+    private suspend fun connectOnceStarted(location: SyncLocation.External, beganPaired: Boolean): Boolean {
         val pairing = stateFlow.value.pairing
-        if (pairing?.usesRelay == true || stateFlow.value.stopping) {
+        if (pairing?.usesRelay == true || stateFlow.value.stopping || beganPaired && pairing == null) {
             discard(location)
             return false
         }
@@ -458,17 +469,17 @@ class AndroidSync(
 
     fun setDeviceName(name: String) {
         val clean = SyncPairing.cleanDeviceName(name)
-        val pairing = stateFlow.value.pairing ?: return
-        if (clean.isEmpty() || clean == pairing.deviceName || pairing.relayStop != null || stateFlow.value.stopping || renaming?.isActive == true) return
-        val updated = pairing.copy(deviceName = clean)
-        renaming = scope.launch {
-            if (io { pairingStore.save(updated) }) {
-                stateFlow.update { it.copy(pairing = updated) }
-                cycleNow()
-            } else {
-                fail("Ardia couldn’t save the new name. Try again.")
-            }
-        }
+        if (clean.isEmpty()) return
+        pairingChanges.launch(released = { renamed -> if (renamed == true) cycleNow() }) { rename(clean) }
+    }
+
+    private suspend fun rename(name: String): Boolean {
+        val pairing = stateFlow.value.pairing ?: return false
+        if (name == pairing.deviceName || pairing.relayStop != null) return false
+        val updated = pairing.copy(deviceName = name)
+        if (!io { pairingStore.save(updated) }) return fail("Ardia couldn’t save the new name. Try again.")
+        stateFlow.update { it.copy(pairing = updated) }
+        return true
     }
 
     val canSend: Boolean get() = session != null && !stateFlow.value.stopping
@@ -512,24 +523,19 @@ class AndroidSync(
     }
 
     fun stop(forgetRelayLocally: Boolean = false) {
-        val state = stateFlow.value
-        if (state.pairing == null || state.stopping || state.connecting || state.health == SyncHealth.Connecting) return
+        val asked = stateFlow.value.pairing ?: return
+        if (stateFlow.value.stopping) return
         stateFlow.update { it.copy(stopping = true) }
-        scope.launch {
-            try {
-                cancelCycle()
-                starting?.join()
-                cycleJob?.join()
-                renaming?.join()
-                stateFlow.value.pairing?.let {
-                    if (!forgetRelayLocally || (it == state.pairing && it.relayStop == RelayStop.PENDING)) {
-                        finishStop(it, forgetRelayLocally)
-                    }
-                }
-            } finally {
-                stateFlow.update { it.copy(stopping = false) }
-            }
-        }
+        cancelCycle()
+        pairingChanges.launch(released = { stateFlow.update { it.copy(stopping = false) } }) { leaveSync(asked, forgetRelayLocally) }
+    }
+
+    private suspend fun leaveSync(asked: SyncPairing, forgetRelayLocally: Boolean) {
+        starting?.join()
+        cycleJob?.join()
+        val pairing = stateFlow.value.pairing ?: asked
+        if (forgetRelayLocally && (pairing != asked || pairing.relayStop != RelayStop.PENDING)) return
+        finishStop(pairing, forgetRelayLocally)
     }
 
     private suspend fun finishStop(pairing: SyncPairing, forgetRelayLocally: Boolean = false) {
@@ -1096,7 +1102,13 @@ class AndroidSync(
     }
 
     private suspend fun reconnect(location: SyncLocation.External, pairing: SyncPairing, entropy: ByteArray, restarting: Boolean = false): Boolean {
-        refusal(location, entropy, fresh = false)?.let { problem ->
+        val refused = refusal(location, entropy, fresh = false)
+        if (stateFlow.value.stopping) {
+            Arrays.fill(entropy, 0)
+            discard(location)
+            return false
+        }
+        refused?.let { problem ->
             Arrays.fill(entropy, 0)
             discard(location)
             return fail(problem)

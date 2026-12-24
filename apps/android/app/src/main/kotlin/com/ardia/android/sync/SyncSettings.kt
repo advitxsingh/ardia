@@ -681,7 +681,7 @@ private fun PairedPage(sync: AndroidSync, state: SyncState, choose: () -> Unit, 
             SettingsButtonRow(
                 title = if (state.stopping) "Stopping…" else "Stop Syncing…",
                 destructive = true,
-                enabled = !state.stopping && !state.connecting && state.health != SyncHealth.Connecting,
+                enabled = !state.stopping,
                 busy = state.stopping,
                 leading = { SettingsIconBadge(ArdiaSymbols.stopCircleFill, SettingsBadgeTints.pink) },
                 onClick = { confirmStop = true },
