@@ -1764,6 +1764,9 @@ test("a WebKit history repair is refused before anything else decides, by its ow
     assert.match(body(file, name), /\bkept_address\s*\.\s*take\s*\(\)[^]*\bsend_kept_load\s*\(/,
       `${name} ends the repair, so it must send the request held for it`);
   }
+  const addresses = maskLiterals(production(read(`${folder}/navigation.rs`)));
+  assert.deepEqual([...addresses.matchAll(/(?<!\bfn )\bnext_url\(/g)].map((call) => innermost(braceSpans(addresses, /\bfn\s+(\w+)\b/g), call.index)?.name), ["snapshot"],
+    "only the address the tab reports may be the one still waiting: popups, permissions, logins and messages belong to the page on screen");
   assert.match(body("commands.rs", "stop"), /\bif\s+load_kept\s*\([^)]*\)\s*\{\s*delegate\s*\.\s*queue_navigation\s*\(\)\s*;\s*\}[^]*\bfirst_load\s*\.\s*disarm\s*\(/,
     "Stop drops a held request, and WebKit reports nothing for one it never got, so report the shown page again");
   assert.match(body("gate.rs", "repair_named_by"), /\bnavigation_of\s*\([^]*\bptr::eq\s*\(/,

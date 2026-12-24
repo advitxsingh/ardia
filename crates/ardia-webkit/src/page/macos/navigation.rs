@@ -457,16 +457,14 @@ pub(super) fn list_left_page(web: &WKWebView) -> bool {
         .is_some_and(|(shown, listed)| shown.absoluteString() != listed.absoluteString())
 }
 
-fn next_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+fn next_url(web: &WKWebView) -> Option<String> {
     let delegate = page_delegate(web).filter(|delegate| load_kept(delegate))?;
     let kept = delegate.ivars().kept_load.borrow();
-    kept.as_ref().and_then(|kept| kept.next.clone())
+    let next = kept.as_ref()?.next.as_ref()?.absoluteString()?;
+    Some(next.to_string())
 }
 
 pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
-    if let Some(next) = next_address(web) {
-        return Some(next);
-    }
     if load_dropped(web) || kept_address(web).is_some() {
         return committed_address(web).or_else(|| listed_address(web));
     }
@@ -505,7 +503,7 @@ pub(super) fn committed_url(web: &WKWebView) -> String {
 pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
     unsafe {
         WebKitNavigation {
-            url: current_url(web),
+            url: next_url(web).unwrap_or_else(|| current_url(web)),
             committed_url: committed_url(web),
             title: web.title().map(|t| t.to_string()).unwrap_or_default(),
             can_go_back: can_step(web, -1),

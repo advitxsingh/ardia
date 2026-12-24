@@ -1420,6 +1420,11 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         let stopped = StoppedMove::pending(server, "kept-stop", &between, page::go_back, |_| {});
         forget_requests();
         let stops = stops_sent_during(|| open_next(&stopped.tab));
+        run.check(
+            "the shown page keeps its own address while another waits for the history list",
+            services::page_loading(&stopped.tab)
+                && services::page_url(&stopped.tab).is_some_and(|url| url.ends_with("/stop-b")),
+        );
         page::stop(&stopped.tab);
         run.check(
             "Stop drops an address waiting for the history list",
@@ -1528,19 +1533,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         });
         let page_process: i32 = page::web_of(&crashed.tab)
             .map_or(0, |web| unsafe { msg_send![&*web, _webProcessIdentifier] });
+        let mut killed = false;
         let landed = crashed.lands_on(
             |tab| {
                 open_next(tab);
                 pump(Duration::from_millis(100));
-                unsafe { libc::kill(page_process, libc::SIGKILL) };
+                killed =
+                    page_process > 0 && unsafe { libc::kill(page_process, libc::SIGKILL) } == 0;
             },
             "/stop-next",
         );
         run.check(
             "an address waiting for the history list opens when the page's process dies",
-            page_process > 0
-                && landed
-                && any(&crashed.seen, |event| matches!(event, WebKitEvent::Crashed)),
+            killed && landed && any(&crashed.seen, |event| matches!(event, WebKitEvent::Crashed)),
         );
         page::close(&crashed.tab);
 
