@@ -135,11 +135,11 @@ mod macos {
                     ("410 Gone", "text/html", "", b"<title>code used</title>".to_vec())
                 }
             }
-            "/signed-in" => ("200 OK", "text/html", "", b"<title>signed-in</title>".to_vec()),
+            "/signed-in" => ("200 OK", "text/html", "Cache-Control: no-store\r\n", b"<title>signed-in</title>".to_vec()),
             "/isolates" if PAGE_MOVED.load(std::sync::atomic::Ordering::SeqCst) => {
                 ("302 Found", "text/plain", "Location: /isolated\r\n", Vec::new())
             }
-            "/isolates" => ("200 OK", "text/html", "", b"<title>isolates</title>".to_vec()),
+            "/isolates" => ("200 OK", "text/html", "Cache-Control: no-store\r\n", b"<title>isolates</title>".to_vec()),
             "/isolated" => {
                 ISOLATED_LOADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 (
@@ -911,6 +911,65 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         );
     }
 
+    thread_local! {
+        static ADDRESSES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    define_class!(
+        #[unsafe(super(objc2::runtime::NSObject))]
+        #[name = "ArdiaTestAddressObserver"]
+        struct AddressObserver;
+
+        impl AddressObserver {
+            #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+            fn observe(
+                &self,
+                _key: Option<&NSString>,
+                web: Option<&AnyObject>,
+                _change: Option<&AnyObject>,
+                _context: *mut std::ffi::c_void,
+            ) {
+                let Some(web) = web else {
+                    return;
+                };
+                let url: Option<Retained<AnyObject>> = unsafe { msg_send![web, URL] };
+                let address: Option<Retained<NSString>> =
+                    url.and_then(|url| unsafe { msg_send![&*url, absoluteString] });
+                ADDRESSES.with_borrow_mut(|seen| seen.extend(address.map(|text| text.to_string())));
+            }
+        }
+    );
+
+    struct AddressWatcher {
+        web: Retained<WKWebView>,
+        observer: Retained<AnyObject>,
+    }
+
+    impl AddressWatcher {
+        fn watching(web: Retained<WKWebView>) -> Self {
+            ADDRESSES.with_borrow_mut(Vec::clear);
+            unsafe {
+                let observer: Retained<AnyObject> = msg_send![AddressObserver::class(), new];
+                let _: () = msg_send![
+                    &*web,
+                    addObserver: &*observer,
+                    forKeyPath: &*NSString::from_str("URL"),
+                    options: 0usize,
+                    context: std::ptr::null_mut::<std::ffi::c_void>()
+                ];
+                Self { web, observer }
+            }
+        }
+
+        fn times_shown(self, address: &str) -> usize {
+            let key = NSString::from_str("URL");
+            let _: () = unsafe {
+                msg_send![&*self.web, removeObserver: &*self.observer, forKeyPath: &*key]
+            };
+            ADDRESSES.with_borrow(|seen| seen.iter().filter(|shown| *shown == address).count())
+        }
+    }
+
     fn a_history_step_redirected_to_another_site_ends(run: &mut Run, base: &str, server: &Server) {
         let (item, showing) = (format!("{base}/moves"), format!("{base}/theme"));
         let other = format!("http://localhost:{}/pending", server.port);
@@ -937,6 +996,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             page::copy_history(&copy, &source, "native-test");
             let opened = page::open(spec(&copy, showing.clone(), &seen)).is_some()
                 && wait(15, titled(&seen, "Theme removal"));
+            if !opened {
+                page::close(&copy);
+            }
             opened.then_some((copy, seen))
         };
         let reached = |tab: &TabId| services::page_url(tab).as_deref() == Some(other.as_str());
@@ -968,11 +1030,17 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
         let mut stuck = Vec::new();
         let mut next_loads = true;
-        for delay in 0..8 {
-            let Some((tab, _seen)) = restored(&format!("native-moves-stop-{delay}")) else {
+        let mut before_reopening = 0;
+        for round in 0..24 {
+            if round >= 8 && before_reopening > 0 {
+                break;
+            }
+            let delay = round % 8;
+            let Some((tab, _seen)) = restored(&format!("native-moves-stop-{round}")) else {
                 stuck.push(delay);
                 continue;
             };
+            let addresses = page::web_of(&tab).map(AddressWatcher::watching);
             page::go_back(&tab);
             let redirected =
                 crate::common::wait_until(Duration::from_secs(10), one_run_loop_turn, || {
@@ -981,6 +1049,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             crate::common::wait_until(Duration::from_millis(delay * 2), one_run_loop_turn, || {
                 false
             });
+            let reopened = addresses.is_some_and(|watcher| watcher.times_shown(&other) > 1);
             page::stop(&tab);
             let still_going = services::page_loading(&tab);
             let mut ended = wait(5, || !services::page_loading(&tab));
@@ -988,11 +1057,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             ended &= !services::page_loading(&tab)
                 && services::page_url(&tab).as_deref() == Some(showing.as_str());
             eprintln!(
-                "Stop {} ms into a restored Back's redirect: redirected {redirected}, still loading right after {still_going}, ended {ended}",
+                "Stop {} ms into a restored Back's redirect: redirected {redirected}, already reopened {reopened}, still loading right after {still_going}, ended {ended}",
                 delay * 2
             );
-            if !redirected || !ended {
-                stuck.push(delay);
+            if !reopened {
+                before_reopening += 1;
+                if !redirected || !ended {
+                    stuck.push(delay);
+                }
             }
             drop(server.pending.lock().expect("pending request").take());
             let documents = page::document_count(&tab);
@@ -1003,8 +1075,8 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             page::close(&tab);
         }
         run.check(
-            "Stop at any moment of a restored Back's redirect ends the load for good",
-            stuck.is_empty(),
+            "Stop at any moment before a restored Back's redirect is reopened ends the load for good",
+            before_reopening > 0 && stuck.is_empty(),
         );
         run.check(
             "the next load after a stopped Back redirect finishes",

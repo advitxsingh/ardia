@@ -213,11 +213,12 @@ fn every_order_of_events_ends_or_reopens_only_a_load_webkit_let_go_and_never_loa
 #[test]
 fn only_a_history_step_back_at_its_own_address_after_a_redirect_asks_the_page() {
     let other = "https://b.test/";
-    for (history, target, in_new_process, asks) in [
-        (true, other, false, true),
-        (true, other, true, false),
-        (false, other, false, false),
-        (true, ITEM, false, false),
+    for (history, target, repeatable, in_new_process, asks) in [
+        (true, other, true, false, true),
+        (true, other, false, false, true),
+        (true, other, true, true, false),
+        (false, other, true, false, false),
+        (true, ITEM, true, false, false),
     ] {
         let mut step = HistoryStep::default();
         step.allowed(Asked {
@@ -227,6 +228,7 @@ fn only_a_history_step_back_at_its_own_address_after_a_redirect_asks_the_page() 
         step.started();
         assert!(!step.returned_to(ITEM, 1));
         step.allowed(Asked {
+            repeatable,
             in_new_process,
             ..asked(target)
         });
@@ -234,6 +236,7 @@ fn only_a_history_step_back_at_its_own_address_after_a_redirect_asks_the_page() 
         assert_eq!(step.returned_to(ITEM, 3), asks);
         assert!(!step.returned_to(ITEM, 4));
         assert_eq!(step.still_returned(3), asks);
-        assert_eq!(step.take_redirect().is_some(), asks);
+        let redirect = step.take_redirect().map(|asked| asked.repeatable);
+        assert_eq!(redirect, asks.then_some(repeatable));
     }
 }
