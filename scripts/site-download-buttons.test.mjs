@@ -30,9 +30,10 @@ const look = ({ backgroundColor, boxShadow, color }) => {
 
 async function buttonLooks(arch) {
   const directory = mkdtempSync(join(tmpdir(), "ardia-download-buttons-"));
-  const end = dumpEnd();
-  const path = join(directory, "page.html");
-  writeFileSync(path, `<!doctype html><html data-look="ink" data-os="windows" data-arch="${arch}"><meta charset="utf-8">
+  try {
+    const end = dumpEnd();
+    const path = join(directory, "page.html");
+    writeFileSync(path, `<!doctype html><html data-look="ink" data-os="windows" data-arch="${arch}"><meta charset="utf-8">
 <link rel="stylesheet" href="${new URL("global.css", STYLES)}"><link rel="stylesheet" href="${new URL("theme.css", STYLES)}"><style>${pageCss}</style>
 <body><main>${windowsCard}</main><pre id="out"></pre><script>
 addEventListener("load", () => {
@@ -43,7 +44,6 @@ addEventListener("load", () => {
   ${end.script}
 });
 </script>`);
-  try {
     const profile = join(directory, "profile");
     const dom = await dumpDom(CHROMIUM, ["--headless", "--disable-gpu", ...QUIET_CHROME_FLAGS, `--user-data-dir=${profile}`, "--dump-dom", `file://${path}`], { marker: end.marker, profile });
     const [x64, arm64] = JSON.parse(/<pre id="out">(.*?)<\/pre>/.exec(dom)[1]).map(look);
