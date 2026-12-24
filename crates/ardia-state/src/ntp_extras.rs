@@ -517,7 +517,7 @@ pub fn inspect_release_notes(
     now: Millis,
 ) -> InspectedReleaseNotes {
     let read = read_versioned(dir, RELEASE_NOTES_DOC, "version", RELEASE_NOTES_VERSION);
-    if matches!(read, DocRead::Newer) {
+    if matches!(read, DocRead::Newer | DocRead::Unusable("unreadable")) {
         return InspectedReleaseNotes {
             doc: ReleaseNotesDoc {
                 last_version: String::new(),
@@ -827,7 +827,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
 
         let (root, dir) = temp();
-        std::fs::create_dir(root.join(RELEASE_NOTES_DOC)).expect("blocking dir");
+        let saved = ReleaseNotesDoc {
+            last_version: "0.2.50-nightly.2".into(),
+            pending: None,
+            version_tracked: true,
+        };
+        assert!(save_release_notes(&dir, &saved));
+        let marker = root.join(RELEASE_NOTES_DOC);
+        let hidden = root.join("hidden.json");
+        std::fs::rename(&marker, &hidden).expect("hide marker");
+        std::fs::create_dir(&marker).expect("blocking dir");
+        let unreadable = inspect_release_notes(&dir, "0.2.50-nightly.3", true, 100);
+        assert!(!unreadable.updated);
+        assert!(!unreadable.needs_save);
+        std::fs::remove_dir(&marker).expect("unblock marker");
+        std::fs::rename(&hidden, &marker).expect("restore marker");
+        assert_eq!(load_release_notes(&dir), Some(saved));
+        let readable = inspect_release_notes(&dir, "0.2.50-nightly.3", true, 100);
+        assert!(readable.updated && readable.needs_save);
+
+        assert!(dir.fence().close(std::time::Duration::from_secs(1)));
         let unwritable = load_ntp_extras_with_update(&dir, "0.2.50-nightly.3", true, 100);
         assert!(!unwritable.updated);
         let _ = std::fs::remove_dir_all(root);
