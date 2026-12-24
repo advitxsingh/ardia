@@ -4,6 +4,7 @@ use crate::persistence::session::{
     BACKUP_EVERY_MS, DAILY_BACKUPS_KEPT, LoadOptions, Loaded, SESSION, SessionData, SessionFiles,
     SessionSource, load,
 };
+use crate::persistence::test_support::TRIES;
 use parking_lot::Mutex;
 use serde_json::json;
 use std::fs;
@@ -97,46 +98,63 @@ fn backup(name: &str) -> String {
 struct Locked {
     _dir: tempfile::TempDir,
     data: DataDir,
-    release: Arc<Mutex<Option<Release>>>,
+    held: Arc<Mutex<Vec<(usize, Release)>>>,
     pauses: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Locked {
+    fn release(&self) {
+        let held = std::mem::take(&mut *self.held.lock());
+        held.into_iter().for_each(|(_, release)| release());
+    }
 }
 
 impl Drop for Locked {
     fn drop(&mut self) {
-        let release = self.release.lock().take();
-        if let Some(release) = release {
-            release();
-        }
+        self.release();
     }
 }
 
 fn locked(files: &[(&str, &str)], name: &str, lock: (Lock, i32), released_at: usize) -> Locked {
+    holding(files, &[(name, lock, released_at)], Duration::ZERO)
+}
+
+fn holding(files: &[(&str, &str)], holds: &[(&str, (Lock, i32), usize)], slow: Duration) -> Locked {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in files {
         fs::write(dir.path().join(name), text).unwrap();
     }
-    let path = dir.path().join(name);
-    let release = Arc::new(Mutex::new(Some((lock.0)(&path))));
-    assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(lock.1));
-    let pauses = Arc::new(Mutex::new(Vec::new()));
+    let held = Arc::new(Mutex::new(Vec::new()));
+    for (name, (lock, code), released_at) in holds {
+        let path = dir.path().join(name);
+        held.lock().push((*released_at, lock(&path)));
+        assert_eq!(fs::read(&path).unwrap_err().raw_os_error(), Some(*code));
+    }
+    let pauses = Arc::new(Mutex::new(Vec::<Duration>::new()));
     let mut data = DataDir::new(dir.path());
-    let (held, seen) = (Arc::clone(&release), Arc::clone(&pauses));
+    let (holding, seen) = (Arc::clone(&held), Arc::clone(&pauses));
+    let (paused, begun) = (Arc::clone(&pauses), Instant::now());
     data.locks = LockWait {
         held: HELD,
         pause: Arc::new(move |pause| {
             let mut seen = seen.lock();
             seen.push(pause);
-            if seen.len() == released_at
-                && let Some(release) = held.lock().take()
-            {
-                release();
-            }
+            let mut holding = holding.lock();
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut *holding)
+                .into_iter()
+                .partition(|(released_at, _)| *released_at == seen.len());
+            *holding = later;
+            due.into_iter().for_each(|(_, release)| release());
+        }),
+        clock: Arc::new(move || {
+            let paused: Duration = paused.lock().iter().sum();
+            begun + paused + slow * TRIES.with_borrow(Vec::len) as u32
         }),
     };
     Locked {
         _dir: dir,
         data,
-        release,
+        held,
         pauses,
     }
 }
@@ -177,7 +195,7 @@ fn a_lock_that_outlasts_the_wait_opens_the_backup_and_keeps_the_session_aside() 
         let waited: Duration = locked.pauses.lock().iter().sum();
         assert_eq!(waited, Duration::from_secs(1));
         assert!(loaded.files.save(&session("next"), NOW).is_err());
-        locked.release.lock().take().unwrap()();
+        locked.release();
         loaded.files.save(&session("next"), NOW).unwrap();
         let aside = locked.data.list("session-unreadable-");
         assert_eq!(aside.len(), 1);
@@ -236,7 +254,7 @@ fn a_damaged_session_waits_for_backups_that_can_t_be_listed_yet() {
     assert!(fresh.report.backups_unlisted.is_some());
     let waited: Duration = locked.pauses.lock().iter().sum();
     assert_eq!(waited, Duration::from_secs(1));
-    locked.release.lock().take().unwrap()();
+    locked.release();
     opened(&locked.data);
 }
 
@@ -273,10 +291,82 @@ fn a_damaged_session_waits_for_its_newest_backup_to_be_readable() {
         release_newer();
         assert_eq!(url, "https://older.example/");
         let problem = io::Error::from_raw_os_error(lock.1).to_string();
-        let reported = [newer, newest].map(|name| (name.to_owned(), problem.clone()));
+        let reported = [newest, newer].map(|name| (name.to_owned(), problem.clone()));
         assert_eq!(loaded.report.backups_unread, reported);
         let waited: Duration = locked.pauses.lock().iter().sum();
         assert_eq!(waited, Duration::from_secs(1));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn slow_tries_share_one_limit_and_every_backup_is_read_once() {
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (newer, newest) = ("session-backup-2.json", "session-backup-3.json");
+    let texts = ["older", "newer", "newest"].map(backup);
+    let files = [
+        (SESSION, "{broken"),
+        (BACKUP, texts[0].as_str()),
+        (newer, texts[1].as_str()),
+        (newest, texts[2].as_str()),
+    ];
+    let (listing, never) = ("", usize::MAX);
+    let (slow, instant) = (Duration::from_secs(10), Duration::ZERO);
+    for (holds, cost, tries, unread, opened) in [
+        (
+            vec![(newer, never), (newest, never)],
+            slow,
+            [1, 2, 1],
+            vec![newest, newer],
+            Some("older"),
+        ),
+        (vec![(listing, never)], slow, [2, 0, 0], vec![], None),
+        (
+            vec![(listing, 1), (newest, never)],
+            slow,
+            [2, 1, 1],
+            vec![newest],
+            Some("newer"),
+        ),
+        (
+            vec![(listing, PAUSES / 2), (newest, PAUSES)],
+            instant,
+            [PAUSES / 2 + 1, PAUSES / 2 + 1, 1],
+            vec![],
+            Some("newest"),
+        ),
+    ] {
+        let holds: Vec<(&str, (Lock, i32), usize)> = holds
+            .into_iter()
+            .map(|(name, released_at)| {
+                let lock: Lock = if name == listing {
+                    unlistable
+                } else {
+                    no_access
+                };
+                (name, (lock, libc::EACCES), released_at)
+            })
+            .collect();
+        let mut held = holding(&files, &holds, cost);
+        held.data.locks.held = platform::held_by_another_program;
+        TRIES.set(Vec::new());
+        let loaded = load(&held.data, LoadOptions::default(), NOW, |data| (data, 0));
+        let tried = TRIES.take();
+        let counted = [listing, newest, newer]
+            .map(|name| tried.iter().filter(|t| t.as_str() == name).count());
+        assert_eq!(counted, tries);
+        let report = &loaded.report;
+        let left: Vec<&str> = report
+            .backups_unread
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        assert_eq!(left, unread);
+        assert_eq!(report.backups_unlisted.is_some(), opened.is_none());
+        let url = loaded.value.tabs.values().next().map(|tab| tab.url.clone());
+        assert_eq!(url, opened.map(|name| format!("https://{name}.example/")));
     }
 }
 
@@ -307,6 +397,7 @@ fn only_a_windows_lock_is_waited_out() {
     let wait = LockWait {
         held: platform::held_by_another_program,
         pause: Arc::new(|_| {}),
+        ..LockWait::default()
     };
     for code in 0..2000 {
         let mut attempts = 0;

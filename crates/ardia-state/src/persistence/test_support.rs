@@ -36,6 +36,7 @@ struct Recording {
 
 thread_local! {
     static RECORDING: RefCell<Option<Recording>> = const { RefCell::new(None) };
+    pub(super) static TRIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn name(path: &Path) -> String {
@@ -58,6 +59,10 @@ fn at(step: Step) -> bool {
         }
         recording.is_some()
     })
+}
+
+pub(super) fn tried(name: &str) {
+    TRIES.with_borrow_mut(|tries| tries.push(name.to_owned()));
 }
 
 pub(super) fn reached() {

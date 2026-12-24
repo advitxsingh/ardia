@@ -462,13 +462,15 @@ fn backup_session(dir: &DataDir, name: &str) -> std::io::Result<Option<BackupSes
     #[cfg(test)]
     FULL_BACKUP_READS.with(|reads| reads.set(reads.get() + 1));
     match dir.read_json(name, Limits::SESSION) {
-        Err(PersistError::Io(problem)) if !not_a_regular_file(&problem) => Err(problem),
+        Err(PersistError::Io(problem)) if !not_a_regular_file(dir, name, &problem) => Err(problem),
         read => Ok(read.ok().flatten().and_then(whole_backup)),
     }
 }
 
-fn not_a_regular_file(problem: &std::io::Error) -> bool {
-    problem.kind() == std::io::ErrorKind::InvalidInput && problem.raw_os_error().is_none()
+fn not_a_regular_file(dir: &DataDir, name: &str, problem: &std::io::Error) -> bool {
+    let refused =
+        problem.kind() == std::io::ErrorKind::InvalidInput && problem.raw_os_error().is_none();
+    refused || dir.path(name).is_ok_and(|path| path.is_dir())
 }
 
 fn whole_backup(value: Value) -> Option<BackupSession> {

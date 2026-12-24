@@ -4,18 +4,20 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
 
 const PAUSE: Duration = Duration::from_millis(50);
 const PAUSES: usize = 20;
+const LIMIT: Duration = PAUSE.saturating_mul(PAUSES as u32);
 
 #[derive(Clone)]
 pub(super) struct LockWait {
     held: fn(&io::Error) -> bool,
     pause: Arc<dyn Fn(Duration) + Send + Sync>,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 impl Default for LockWait {
@@ -23,6 +25,7 @@ impl Default for LockWait {
         LockWait {
             held: platform::held_by_another_program,
             pause: Arc::new(std::thread::sleep),
+            clock: Arc::new(Instant::now),
         }
     }
 }
@@ -60,14 +63,18 @@ impl LockWait {
         &self,
         mut state: T,
         settled: impl Fn(&T) -> bool,
-        again: impl Fn(&mut T),
+        again: impl Fn(&mut T, &dyn Fn() -> bool),
     ) -> T {
+        let started = (self.clock)();
+        let in_time = || (self.clock)().saturating_duration_since(started) <= LIMIT;
         for _ in 0..PAUSES {
-            if settled(&state) {
+            if settled(&state) || !in_time() {
                 break;
             }
             (self.pause)(PAUSE);
-            again(&mut state);
+            if in_time() {
+                again(&mut state, &in_time);
+            }
         }
         state
     }
@@ -75,7 +82,7 @@ impl LockWait {
     pub(super) fn without_waits(&self) -> LockWait {
         LockWait {
             held: |_| false,
-            pause: Arc::clone(&self.pause),
+            ..self.clone()
         }
     }
 

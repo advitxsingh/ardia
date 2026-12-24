@@ -32,15 +32,17 @@ impl Backups {
             .sort_by_key(|b| std::cmp::Reverse((plausible(b.at, now), b.at, b.seq)));
         self.malformed
             .sort_by_key(|(seq, _)| std::cmp::Reverse(*seq));
+        self.unread.sort_by_key(|(seq, ..)| std::cmp::Reverse(*seq));
     }
 
-    fn read_unread(&mut self, dir: &DataDir, now: Millis) {
-        let unread = std::mem::take(&mut self.unread);
-        self.read(
-            dir,
-            unread.into_iter().map(|(seq, name, _)| (seq, name)),
-            now,
-        );
+    fn read_unread(&mut self, dir: &DataDir, now: Millis, in_time: &dyn Fn() -> bool) {
+        for (seq, name, problem) in std::mem::take(&mut self.unread) {
+            if in_time() {
+                self.read(dir, std::iter::once((seq, name)), now);
+            } else {
+                self.unread.push((seq, name, problem));
+            }
+        }
     }
 }
 
@@ -62,8 +64,8 @@ pub(super) fn backups_after_waiting(dir: &DataDir, now: Millis) -> io::Result<Ba
     dir.locks.retry_until(
         list(),
         |found| found.as_ref().is_ok_and(|found| found.unread.is_empty()),
-        |found| match found {
-            Ok(listed) => listed.read_unread(&once, now),
+        |found, in_time| match found {
+            Ok(listed) => listed.read_unread(&once, now, in_time),
             Err(_) => *found = list(),
         },
     )
