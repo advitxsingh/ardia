@@ -5622,19 +5622,24 @@ test("only a worker asks a folder watcher whether it is live, because the answer
     assert.doesNotMatch(body, /watcher|\.follow\(|\.watch\(|\.stop\(/, `SyncFolderWatch::${name} runs on the main thread, so it only leaves a request`);
   }
   assert.match(functionBody(sync, "start_with"), /\bserve\([^;]*\bengine\.note_folder_changed_paths\(&\[\]\)/, "start_with hands serve the engine's own look at the folder, so a change made before the watch was live isn't missed");
+  assert.match(functionBody(sync, "watcher_telling"), /\bengine\.note_folder_changed_paths\(&paths\)/, "every report reaches the engine: its own opening cycles hide a lost one from the end-to-end test (#15805)");
 });
 
-const shortEventWaits = (code) =>
-  [...code.matchAll(/(?:let\s+deadline\s*=\s*[\w:]*Instant::now\(\)\s*\+\s*|recv_timeout\(\s*)Duration::from_(secs|millis)\((\d+)\)/g)]
+const notAnEventWait = /\bwith_changed_paths\(\s*Duration::from_millis\(\d+\)|\bshutdown_by\([^;]*;/g;
+const shortEventWaits = (tests) =>
+  [...tests.replace(notAnEventWait, "").matchAll(/\bDuration::from_(secs|millis)\((\d+)\)/g)]
     .filter(([, unit, amount]) => Number(amount) / (unit === "millis" ? 1000 : 1) < 60)
     .map(([wait]) => wait);
 
 test("sync folder watch tests give a file event or a sync a minute or more, so a busy machine never fails them (#15805)", () => {
-  const waits = [`${app}/sync_engine/folder_watch.rs`, `${app}/sync_engine/folder_watch/macos.rs`].flatMap((path) => shortEventWaits(read(path)));
-  assert.deepEqual(waits, [], "wait with crate::folder_watch::write_until_seen, whose ceiling only a real hang reaches");
-  assert.equal(shortEventWaits("let deadline = std::time::Instant::now() + Duration::from_secs(5);").length, 1);
-  assert.equal(shortEventWaits("rx.recv_timeout(Duration::from_millis(100))").length, 1);
-  assert.deepEqual(shortEventWaits("let deadline = std::time::Instant::now() + Duration::from_secs(60);"), []);
+  const shared = read(`${app}/sync_engine/folder_watch.rs`);
+  const tests = shared.slice(shared.indexOf("\nmod tests {"));
+  assert.match(functionBody(tests, "sync_folder_watch_delivers_external_file_events_to_sync_engine"), /\bwrite_until_seen\(/, "the waits this rule covers are still in this file");
+  assert.deepEqual(shortEventWaits(tests + read(`${app}/sync_engine/folder_watch/macos.rs`)), [], "wait with crate::folder_watch::write_until_seen, whose ceiling only a real hang reaches");
+  for (const wait of ["rx.recv_timeout(std::time::Duration::from_millis(100))", "const EVENT_WAIT: Duration = Duration::from_secs(5);", "while started.elapsed() < Duration::from_secs(5) {}"]) {
+    assert.equal(shortEventWaits(wait).length, 1, wait);
+  }
+  assert.deepEqual(shortEventWaits("let deadline = Instant::now() + Duration::from_secs(60);"), []);
 });
 
 test("quit hands the theme's folder watcher over instead of waiting for it", () => {
