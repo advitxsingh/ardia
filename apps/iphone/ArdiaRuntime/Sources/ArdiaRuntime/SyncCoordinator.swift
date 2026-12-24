@@ -172,6 +172,7 @@ public final class SyncCoordinator {
 
   private func readPairing() throws -> SyncPairing? {
     guard let pairing = try pairingStore.load() else { return try migrateExpo() }
+    self.pairing = nil
     if SyncStopping.load(directory: paths.sync)?.pending?.deviceId == pairing.deviceId {
       pairingStore.remove()
       health = .off
@@ -212,9 +213,16 @@ public final class SyncCoordinator {
   }
 
   private func adoptExpo(replacing current: SyncPairing) -> SyncPairing? {
-    let outcome: LegacySyncPairing.Outcome
     do {
       try SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
+    } catch {
+      logUnread(error)
+      pairing = current
+      health = .offline
+      return nil
+    }
+    let outcome: LegacySyncPairing.Outcome
+    do {
       outcome = try migrateLegacy()
     } catch {
       logUnread(error)
