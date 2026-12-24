@@ -191,7 +191,7 @@ fn a_rescued_session_keeps_the_tab_choice_of_the_backup_it_opened() {
         doc["session"]["settings"]["restoreTabsUnloaded"] = unloaded.into();
         doc.to_string()
     };
-    let (older, newer) = (backup("older", false), backup("newer", true));
+    let (older, newer) = (backup("older", true), backup("newer", false));
     let files = [(BACKUP, older.as_str()), (NEWER_BACKUP, newer.as_str())];
     let note = GuardNote {
         set_aside: true,
@@ -206,11 +206,11 @@ fn a_rescued_session_keeps_the_tab_choice_of_the_backup_it_opened() {
         let opened =
             launch_rescue::open(locked.data.clone(), LoadOptions::default(), Some(note)).unwrap();
         assert!(opened.tabs_unloaded);
-        let SessionSource::Backup { name, .. } = &opened.report.source else {
-            panic!("{:?}", opened.report);
-        };
-        let unloaded = opened.store.snapshot().settings.restore_tabs_unloaded;
-        assert_eq!(unloaded, name == NEWER_BACKUP, "{name}");
+        assert!(
+            matches!(&opened.report.source, SessionSource::Backup { name, .. } if name == BACKUP)
+        );
+        assert!(opened.store.snapshot().settings.restore_tabs_unloaded);
+        assert_eq!(locked.pauses.lock().len(), PAUSES);
         locked.release.lock().take().unwrap()();
     }
 }
