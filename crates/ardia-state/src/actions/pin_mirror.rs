@@ -814,7 +814,8 @@ pub(crate) fn pins_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
 impl Tx<'_> {
     fn copy_of(&mut self, src: &Tab, window: &WindowId, profile: &ProfileId, tile: bool) -> TabId {
         let keep_page = super::pin_homes::keeps_last_page(&self.s.settings, src);
-        let url = if tile && !keep_page {
+        let page_open = !crate::pin_share::open_pages(self.s, &src.id).is_empty();
+        let url = if (tile || page_open) && !keep_page {
             pin_home(src).to_owned()
         } else {
             src.url.clone()
