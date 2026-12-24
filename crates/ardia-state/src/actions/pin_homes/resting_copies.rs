@@ -25,9 +25,10 @@ impl Tx<'_> {
                     && self.never_opened(copy)
                     && crate::pin_share::holder_of(self.s, &copy.id).is_some_and(|h| h.id == id)
             };
-            let copies = self.s.tabs.values().filter(follows);
-            for copy in copies.map(|copy| copy.id.clone()).collect::<Vec<_>>() {
-                let _ = self.edit_tab(&copy, Topics::TABS, false, |copy| {
+            let tabs = self.s.tabs.values();
+            let copies: Vec<_> = tabs.filter(follows).map(|copy| copy.id.clone()).collect();
+            for copy in &copies {
+                let _ = self.edit_tab(copy, Topics::TABS, false, |copy| {
                     copy.copy_link_from(&open);
                     copy.title.clone_from(&open.title);
                     copy.favicon.clone_from(&open.favicon);
