@@ -205,7 +205,7 @@ nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
 
   public static func rows(_ offers: SettingsOffers) -> [SettingsRootRow] {
     [
-      SettingsRootRow(page: .sync, keywords: "devices folder name iCloud Drive stop syncing"),
+      SettingsRootRow(page: .sync, keywords: "Mac Linux Windows devices folder name iCloud Drive stop syncing"),
       SettingsRootRow(page: .general, keywords: "links browsing"),
       SettingsRootRow(page: .appearance, keywords: "color interface style glass classic"),
       SettingsRootRow(page: .tabs),

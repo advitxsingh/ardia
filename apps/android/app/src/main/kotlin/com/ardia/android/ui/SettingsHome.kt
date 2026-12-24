@@ -68,7 +68,7 @@ private class RootEntry(
 private fun homeRows(sync: AndroidSync?, canAskDefault: Boolean) = listOfNotNull(
     sync?.let {
         val drive = if (it.offersGoogleDrive) " Google Drive" else ""
-        RootEntry(SettingsPane.Sync, SettingsBadgeTints.blue, ArdiaSymbols.macbookAndIphone, "connect pair devices folder recovery phrase QR code$drive")
+        RootEntry(SettingsPane.Sync, SettingsBadgeTints.blue, ArdiaSymbols.macbookAndIphone, "Mac Linux Windows connect pair devices folder recovery phrase QR code$drive")
     },
     RootEntry(SettingsPane.General, SettingsBadgeTints.blue, ArdiaSymbols.gearshapeFill, "open app links privacy clear data on exit share anonymous usage stats set up again" + if (canAskDefault) " default browser" else ""),
     RootEntry(SettingsPane.Passwords, SettingsBadgeTints.green, ArdiaSymbols.keyFill, "autofill save logins biometrics fingerprint screen lock"),

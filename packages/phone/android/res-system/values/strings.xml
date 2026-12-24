@@ -23,7 +23,7 @@
     <string name="widget_mac_tabs_name">Your Mac’s Tabs</string>
     <string name="widget_mac_tabs_description">The tabs you have open in Ardia on your Mac.</string>
     <string name="widget_mac_tabs_sync_title">Sync With Your Computer</string>
-    <string name="widget_mac_tabs_sync_message">See the tabs you have open in Ardia on your Mac.</string>
+    <string name="widget_mac_tabs_sync_message">See the tabs you have open in Ardia on your computer.</string>
     <string name="widget_mac_tabs_empty_title">No Tabs Open on Your Mac</string>
     <string name="widget_mac_tabs_empty_message">Tabs you open in Ardia on your Mac show up here.</string>
 

@@ -136,7 +136,7 @@ struct SpacesSheet: View {
         ContentUnavailableView {
           Label("Sync With Your Computer", systemImage: "laptopcomputer.and.iphone")
         } description: {
-          Text("See your Mac’s Spaces, pinned tabs and open tabs.")
+          Text("See your computer’s Spaces, pinned tabs and open tabs.")
         } actions: {
           Button("Set Up Sync") { app.send(.present(.settings(page: "sync"))) }
             .buttonStyle(.glassProminent)
