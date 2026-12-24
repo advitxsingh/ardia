@@ -379,7 +379,7 @@ The bullets below that name the React Native app describe what it did, for an up
   app text field is focused while the keyboard is in a page of the field's own window (the command bar, the find bar,
   an empty pane's search field), `ArdiaFocus.takeKeyboardFromPage` activates that window. A page that hides or
   closes leaves full screen, as the Mac's does.
-- Win+Up, Win+Down, Win+Left, Win+Right and Win+Z work while a page has the keyboard (#2148, #15248). The shell acts on
+- Win+Up, Win+Down, Win+Left, Win+Right and Win+Z work while a page has the keyboard (#2148, #15924). The shell acts on
   the window in front when the Windows key goes down, and a page's own window can't be snapped. So `page_keys.rs` gives
   the app window the keyboard on every Windows key press over a page, on purpose: the page sees one blur and focus. No
   key is sent with `SendInput`, which the shell ignores while the Windows key is held. The page gets the keyboard back
