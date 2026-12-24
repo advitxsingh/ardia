@@ -2652,7 +2652,7 @@ test("Linux verify and install checkouts include engine key inputs, packaging, s
     "packages/ardiacore/scripts/fetch-engine.sh", "packages/ardiacore/prebuilt-engines-linux.tsv",
     "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png", "apps/site/src/content/release-notes/0.1.0.md",
     "scripts/linux/apt-install.sh", "scripts/linux/build-gpui.sh", "scripts/linux/package.py", "scripts/linux/linux_formats.py",
-    "scripts/linux/flathub/zypak-bus-wait.patch", "scripts/linux/rpm/test-repo-build.sh", "scripts/linux/install-test-deps.sh",
+    "scripts/linux/flathub/zypak-bus-wait.patch", "scripts/linux/rpm/test-repo-build.sh", "scripts/linux/install-test-deps.sh", "scripts/linux/prepare-install-tools.sh",
     "scripts/linux/deb-install-test.sh", "scripts/linux/rpm-install-test.sh", "scripts/linux/flatpak-install-test.sh", "scripts/linux/quit-hang-report.sh",
   ];
   for (const id of ["gpui-install", "gpui-verify", "gpui-verify-arm64"]) {
@@ -4693,6 +4693,11 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   assert.ok(!androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v1-"));
   assert.ok(!androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v2-"));
   assert.ok(androidRelGradle.with["restore-keys"].includes("mobile-core-gradle-v3-"));
+
+  const settle = androidSteps.findIndex((step) => step.name === "Wait for the Gradle daemon to exit");
+  assert.ok(settle > androidSteps.findIndex((step) => step.name === "Build the app and test the bindings"));
+  assert.equal(androidSteps[settle + 1].name, "Trim volatile Gradle files before cache save");
+  assert.match(androidSteps[settle].run, /pgrep -f org\.gradle\.launcher\.daemon\.bootstrap\.GradleDaemon/);
 
   for (const [label, steps] of [["mobile-core.yml", androidSteps], ["android-release.yml", androidRelease.steps]]) {
     const trim = steps.find((step) => step.name === "Trim volatile Gradle files before cache save");

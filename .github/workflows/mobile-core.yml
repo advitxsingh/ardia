@@ -781,6 +781,13 @@ jobs:
           path: ${{ runner.temp }}/android/*/test-results/testDebugUnitTest/*.xml
           if-no-files-found: ignore
           retention-days: 7
+      - name: Wait for the Gradle daemon to exit
+        if: ${{ success() && steps.prebuilt.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          for pid in $(pgrep -f org.gradle.launcher.daemon.bootstrap.GradleDaemon || true); do
+            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Gradle daemon $pid is still running after 60 seconds"; exit 1; }
+          done
       - name: Trim volatile Gradle files before cache save
         if: ${{ success() && (!startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) || steps.gradle-bc-check.outputs.present != 'true') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
