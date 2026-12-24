@@ -775,6 +775,13 @@ struct DeckModelTests {
     #expect(abs(alone.midX - 201) < 0.01)
     lone.throwAway("a", geometry: geometry, reduceMotion: false)
     #expect(lone.flights.first?.centring == 1)
+
+    let gliding = lettered(["a", "b"], clock: clock)
+    gliding.enter(focusing: "b")
+    gliding.throwAway("a", geometry: geometry, reduceMotion: false)
+    #expect(gliding.centring.isAnimating && gliding.centring.value < 1)
+    gliding.setQuery("b")
+    #expect(!gliding.centring.isAnimating && gliding.centring.value == 1)
   }
 
   @Test func `the last card's title and close button leave with it from where they were drawn`() throws {

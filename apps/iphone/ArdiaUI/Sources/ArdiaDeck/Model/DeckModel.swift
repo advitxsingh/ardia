@@ -154,12 +154,11 @@ public final class DeckModel {
   private func centre(animated: Bool) {
     guard !tabs.isEmpty else { return }
     let target = Double(DeckGeometry.centring(count: tabs.count))
-    guard centring.target != target else { return }
-    if animated {
-      centring.animate(to: target, token: Motion.layout)
-    } else {
+    guard animated else {
       centring.set(target)
+      return
     }
+    if centring.target != target { centring.animate(to: target, token: Motion.layout) }
   }
 
   public func placed(_ geometry: DeckGeometry) -> DeckGeometry {
