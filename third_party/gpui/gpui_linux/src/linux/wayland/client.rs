@@ -4104,11 +4104,18 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
                         target.as_ref().map(|(window, _)| window.surface()),
                     );
                 }
-                let page_caught = caught_page_tap(&mut state, &surface, local(x, y)).is_some();
                 let target = target.map(|(window, position)| (surface.clone(), window, position));
                 let landed = state.touches.down(id, target);
-                if page_caught {
-                    state.touches.may_tap_page(id, surface, local(x, y));
+                if super::native_view_of_surface(&surface).is_some() {
+                    let others = state.touches.surfaces();
+                    let alone = !others
+                        .iter()
+                        .any(|other| get_keyboard_window(&mut state, other).is_some());
+                    let taps =
+                        alone && caught_page_tap(&mut state, &surface, local(x, y)).is_some();
+                    state
+                        .touches
+                        .down_on_page(id, surface, taps.then(|| local(x, y)));
                 }
                 drop(state);
                 if let Some(touch) = landed.lost {
@@ -4141,7 +4148,7 @@ impl Dispatch<wl_touch::WlTouch, ()> for WaylandClientStatePtr {
             }
             wl_touch::Event::Up { id, .. } => {
                 let Some(touch) = state.touches.up(id) else {
-                    let tapped = state.touches.tapped_page(id);
+                    let tapped = state.touches.up_on_page(id);
                     if let Some((window, position)) = tapped
                         .and_then(|(surface, local)| caught_page_tap(&mut state, &surface, local))
                     {

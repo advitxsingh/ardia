@@ -20,15 +20,10 @@ impl<S, W> HeldTouch<S, W> {
     }
 }
 
-struct PageTap<S> {
-    slot: i32,
-    surface: S,
-    position: Point<Pixels>,
-}
-
 pub(crate) struct Touches<S, W> {
-    held: HashMap<i32, Option<HeldTouch<S, W>>>,
-    page_tap: Option<PageTap<S>>,
+    held: HashMap<i32, HeldTouch<S, W>>,
+    pages: HashMap<i32, S>,
+    page_tap: Option<(i32, Point<Pixels>)>,
     begun: u64,
 }
 
@@ -41,6 +36,7 @@ impl<S: Clone, W: Clone> Touches<S, W> {
     pub(crate) fn new() -> Self {
         Self {
             held: HashMap::default(),
+            pages: HashMap::default(),
             page_tap: None,
             begun: 0,
         }
@@ -52,6 +48,8 @@ impl<S: Clone, W: Clone> Touches<S, W> {
         target: Option<(S, W, Point<Pixels>)>,
     ) -> Landed<S, W> {
         self.page_tap = None;
+        self.pages.remove(&slot);
+        let lost = self.held.remove(&slot);
         let begun = target.map(|(surface, window, position)| {
             self.begun += 1;
             HeldTouch {
@@ -61,51 +59,56 @@ impl<S: Clone, W: Clone> Touches<S, W> {
                 window,
             }
         });
-        let lost = self.held.insert(slot, begun.clone()).flatten();
+        if let Some(touch) = &begun {
+            self.held.insert(slot, touch.clone());
+        }
         Landed { lost, begun }
     }
 
-    pub(crate) fn may_tap_page(&mut self, slot: i32, surface: S, position: Point<Pixels>) {
-        self.page_tap = (self.held.len() == 1).then_some(PageTap {
-            slot,
-            surface,
-            position,
-        });
+    pub(crate) fn surfaces(&self) -> Vec<S> {
+        let held = self.held.values().map(|touch| &touch.surface);
+        held.chain(self.pages.values()).cloned().collect()
+    }
+
+    pub(crate) fn down_on_page(&mut self, slot: i32, surface: S, tap: Option<Point<Pixels>>) {
+        self.pages.insert(slot, surface);
+        self.page_tap = tap.map(|position| (slot, position));
     }
 
     pub(crate) fn moved_on_page(&mut self, slot: i32, position: Point<Pixels>) {
         let slop = f64::from(GestureTuning::default().touch_slop);
         self.page_tap
-            .take_if(|tap| tap.slot == slot && (position - tap.position).magnitude() > slop);
+            .take_if(|(tap, start)| *tap == slot && (position - *start).magnitude() > slop);
     }
 
-    pub(crate) fn tapped_page(&mut self, slot: i32) -> Option<(S, Point<Pixels>)> {
-        let tap = self.page_tap.take_if(|tap| tap.slot == slot)?;
-        Some((tap.surface, tap.position))
+    pub(crate) fn up_on_page(&mut self, slot: i32) -> Option<(S, Point<Pixels>)> {
+        let surface = self.pages.remove(&slot)?;
+        let (_, position) = self.page_tap.take_if(|(tap, _)| *tap == slot)?;
+        Some((surface, position))
     }
 
     pub(crate) fn surface(&self, slot: i32) -> Option<S> {
-        Some(self.held.get(&slot)?.as_ref()?.surface.clone())
+        self.held.get(&slot).map(|touch| touch.surface.clone())
     }
 
     pub(crate) fn moved(&mut self, slot: i32, position: Point<Pixels>) -> Option<HeldTouch<S, W>> {
-        let touch = self.held.get_mut(&slot)?.as_mut()?;
+        let touch = self.held.get_mut(&slot)?;
         touch.position = position;
         Some(touch.clone())
     }
 
     pub(crate) fn up(&mut self, slot: i32) -> Option<HeldTouch<S, W>> {
-        self.held.remove(&slot).flatten()
+        self.held.remove(&slot)
     }
 
     pub(crate) fn take_all(&mut self) -> Vec<HeldTouch<S, W>> {
+        self.pages.clear();
         self.page_tap = None;
-        self.held.drain().filter_map(|(_, touch)| touch).collect()
+        self.held.drain().map(|(_, touch)| touch).collect()
     }
 
     pub(crate) fn forget_window(&mut self, closed: impl Fn(&W) -> bool) {
-        self.held
-            .retain(|_, touch| touch.as_ref().is_none_or(|touch| !closed(&touch.window)));
+        self.held.retain(|_, touch| !closed(&touch.window));
     }
 }
 
@@ -220,6 +223,7 @@ mod tests {
         Swipe(i32),
         Up(i32),
         Cancel,
+        SurfacesGoWithoutALift,
     }
 
     fn lands(step: &PageStep) -> Option<i32> {
@@ -229,26 +233,23 @@ mod tests {
         }
     }
 
+    fn held_since(trail: &[PageStep], slot: i32) -> Option<usize> {
+        let landed = trail.iter().rposition(|step| lands(step) == Some(slot))?;
+        let ended = trail[landed..].iter().any(|step| {
+            *step == PageStep::Up(slot)
+                || matches!(step, PageStep::Cancel | PageStep::SurfacesGoWithoutALift)
+        });
+        (!ended).then_some(landed)
+    }
+
     fn lifting_taps_the_page(trail: &[PageStep], slot: i32) -> bool {
-        let Some(landed) = trail
-            .iter()
-            .rposition(|step| lands(step).is_some() || *step == PageStep::Cancel)
-        else {
-            return false;
-        };
-        let other = 1 - slot;
-        let other_is_down = trail[..landed]
-            .iter()
-            .rfind(|step| {
-                lands(step) == Some(other)
-                    || **step == PageStep::Cancel
-                    || **step == PageStep::Up(other)
-            })
-            .is_some_and(|step| lands(step).is_some());
-        trail[landed] == PageStep::DownOnPage(slot)
-            && !other_is_down
-            && !trail[landed..].contains(&PageStep::Swipe(slot))
-            && !trail[landed..].contains(&PageStep::Up(slot))
+        held_since(trail, slot).is_some_and(|landed| {
+            trail[landed] == PageStep::DownOnPage(slot)
+                && held_since(&trail[..landed], 1 - slot).is_none()
+                && !trail[landed + 1..]
+                    .iter()
+                    .any(|step| lands(step).is_some() || *step == PageStep::Swipe(slot))
+        })
     }
 
     #[test]
@@ -263,6 +264,7 @@ mod tests {
             PageStep::Up(0),
             PageStep::Up(1),
             PageStep::Cancel,
+            PageStep::SurfacesGoWithoutALift,
         ];
         const DEPTH: u32 = 5;
         let slop = GestureTuning::default().touch_slop;
@@ -271,6 +273,7 @@ mod tests {
         for code in 0..steps.len().pow(DEPTH) {
             let mut rest = code;
             let mut touches = Touches::<u32, ()>::new();
+            let mut shown = 0;
             let mut trail = Vec::new();
             for _ in 0..DEPTH {
                 let step = steps[rest % steps.len()];
@@ -278,10 +281,11 @@ mod tests {
                 match step {
                     PageStep::DownOnPage(slot) => {
                         touches.down(slot, None);
-                        touches.may_tap_page(slot, 7, start);
+                        let alone = !touches.surfaces().contains(&shown);
+                        touches.down_on_page(slot, shown, alone.then_some(start));
                     }
                     PageStep::DownOnGpui(slot) => {
-                        touches.down(slot, Some((1, (), start)));
+                        touches.down(slot, Some((shown, (), start)));
                     }
                     PageStep::Wobble(slot) => {
                         touches.moved_on_page(slot, start + point(slop, px(0.)));
@@ -291,13 +295,18 @@ mod tests {
                     }
                     PageStep::Up(slot) => {
                         touches.up(slot);
-                        let expected = lifting_taps_the_page(&trail, slot).then_some((7, start));
-                        assert_eq!(touches.tapped_page(slot), expected, "{trail:?}");
+                        let tapped = touches
+                            .up_on_page(slot)
+                            .filter(|(surface, _)| *surface == shown);
+                        let expected =
+                            lifting_taps_the_page(&trail, slot).then_some((shown, start));
+                        assert_eq!(tapped, expected, "{trail:?}");
                         taps += usize::from(expected.is_some());
                     }
                     PageStep::Cancel => {
                         touches.take_all();
                     }
+                    PageStep::SurfacesGoWithoutALift => shown += 1,
                 }
                 trail.push(step);
             }
