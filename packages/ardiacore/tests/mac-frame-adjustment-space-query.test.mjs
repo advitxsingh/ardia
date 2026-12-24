@@ -49,8 +49,9 @@ const program = (setter) => `
         [window _setFrame:NSMakeRect(80, 130, 430, 290) fromAdjustmentToScreen:window.screen anchorIfNeeded:nil animate:NO];
         [NSAnimationContext endGrouping];
       });
+      const int animated = Asked(^{ [window _setFrame:NSMakeRect(100, 150, 400, 260) fromAdjustmentToScreen:window.screen anchorIfNeeded:nil animate:YES]; });
       const int outside = Asked(^{ [window setFrame:NSMakeRect(70, 140, 440, 300) display:NO animate:NO]; });
-      printf("%d %d %d %g %g %g %g", adjusting, implicit > 0, outside, landed.origin.x, landed.origin.y, landed.size.width, landed.size.height);
+      printf("%d %d %d %d %g %g %g %g", adjusting, implicit > 0, animated > 0, outside, landed.origin.x, landed.origin.y, landed.size.width, landed.size.height);
     }
   }
 `;
@@ -66,12 +67,14 @@ function run(setter) {
   }
 }
 
-test("fitting a window to a changed screen never asks the window server about Spaces, and the window lands in the same place", { skip: process.platform !== "darwin" }, () => {
-  const [adjusting, implicit, outside, ...landed] = run(setter);
-  const [asked, , , ...before] = run("");
+test("fitting a window to a changed screen never asks the window server about Spaces, and the window lands in the same place", { skip: process.platform !== "darwin" && "macOS only" }, () => {
+  const [adjusting, implicit, animated, outside, ...landed] = run(setter);
+  const [asked, , , , ...before] = run("");
   assert.ok(asked > 0, "macOS asks during an adjustment");
   assert.equal(adjusting, 0, "questions during an adjustment");
   assert.deepEqual(landed, before);
   assert.equal(implicit, 1, "an adjustment that may animate implicitly keeps the path macOS picks");
+  assert.equal(animated, 1, "an animated adjustment keeps the path macOS picks");
+  assert.equal(run(setter.replace(" && !animate", ""))[2], 0, "without the animate check, an animated adjustment jumps");
   assert.equal(outside, 1, "a frame set outside an adjustment keeps the path macOS picks");
 });
