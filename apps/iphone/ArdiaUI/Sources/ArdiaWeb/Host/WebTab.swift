@@ -51,6 +51,7 @@ public final class WebTab: NSObject {
   private var pendingTransition: CoreTransition?
   private var isProvisional = false
   private var approvedTraversal: URL?
+  private var historyStep = HistoryStep()
   private(set) var lastCommittedURL: URL?
   var lastNavigationCommit: Task<Void, Never>?
   private var restoring: Task<Void, Never>?
@@ -153,6 +154,7 @@ public final class WebTab: NSObject {
     session?.model?.personActed()
     state.failure = nil
     pendingTransition = .typed
+    historyStep.ended()
     restoring?.cancel()
     restoring = nil
     blockerWait?.cancel()
@@ -214,7 +216,9 @@ public final class WebTab: NSObject {
       pendingState = nil
       pendingURL = nil
     }
+    historyStep.stop()
     webView?.stopLoading()
+    if historyStep.isLost { endLostLoad() }
   }
 
   public func goBack() {
@@ -562,6 +566,7 @@ public final class WebTab: NSObject {
   private func teardown(_ view: WKWebView) {
     blockerWait?.cancel()
     blockerWait = nil
+    historyStep.ended()
     stopFloatingVideo()
     observations.forEach { $0.invalidate() }
     observations.removeAll()
@@ -682,12 +687,35 @@ public final class WebTab: NSObject {
 
   private func urlChanged(_ url: URL?) {
     guard let url else { return }
+    if let webView, webView.isLoading, historyStep.returned(to: url) { return redirectLost(in: webView) }
     if state.url != url {
       state.url = url
       session?.pageMoved(self)
     }
     commitMoveInPlace()
     securityChanged()
+  }
+
+  private func redirectLost(in view: WKWebView) {
+    guard let redirect = historyStep.redirect else { return endLostLoad() }
+    Task { [weak self, weak view] in
+      guard let self, let view, self.webView === view, self.historyStep.redirect == redirect else { return }
+      self.historyStep.reopened()
+      view.load(URLRequest(url: redirect))
+    }
+  }
+
+  private func endLostLoad() {
+    historyStep.ended()
+    isProvisional = false
+    approvedTraversal = webView?.url
+    if let lastCommittedURL { state.url = lastCommittedURL }
+    state.isLoading = false
+    state.isRetrying = false
+    recovery.loadFailed()
+    endRefresh()
+    updateSecurity(url: state.url, hasOnlySecureContent: webView?.hasOnlySecureContent ?? false)
+    session?.pageMoved(self)
   }
 
   private func commitMoveInPlace() {
@@ -911,6 +939,7 @@ extension WebTab: WKNavigationDelegate {
       if isMainFrame {
         preferences.preferredContentMode = desktopSite(for: request.url) ? .desktop : .mobile
         if navigationAction.navigationType == .backForward, !request.isRedirect { approvedTraversal = request.url }
+        historyStep.allowed(navigationAction.request, isHistory: [.backForward, .formResubmitted].contains(navigationAction.navigationType))
       }
       return (.allow, preferences)
     }
@@ -939,6 +968,8 @@ extension WebTab: WKNavigationDelegate {
     startedGeneration &+= 1
     isProvisional = true
     approvedTraversal = nil
+    historyStep.started()
+    if webView.isLoading { loadingChanged(true) }
     state.failure = nil
     refusedSite = nil
     snapshotTask?.cancel()
@@ -948,6 +979,7 @@ extension WebTab: WKNavigationDelegate {
     guard webView === self.webView else { return }
     committedGeneration = startedGeneration
     isProvisional = false
+    historyStep.ended()
     navigationCounter &+= 1
     lastCommittedURL = webView.url
     state.title = Self.title(of: webView)
@@ -994,6 +1026,7 @@ extension WebTab: WKNavigationDelegate {
     guard webView === self.webView else { return }
     let error = error as NSError
     isProvisional = false
+    historyStep.ended()
     recovery.loadFailed()
     state.isRetrying = false
     endRefresh()
