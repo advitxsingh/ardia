@@ -55,8 +55,12 @@ impl Tx<'_> {
                     && split.is_none_or(|v| v.tab_ids().iter().all(kept_too))
                     && group.is_some_and(|g| !g.pinned && g.pin_key() == kept.group)
             }) {
-                let page = held.entry(kept.index).or_insert(tab.url.as_str());
-                left.push((Arc::clone(tab), kept.index, same_address(page, &tab.url)));
+                let saved = entry.tabs.get(kept.index);
+                let joins = saved.is_some_and(|page| page.container_id == tab.container_id) && {
+                    let page = held.entry(kept.index).or_insert(tab.url.as_str());
+                    same_address(page, &tab.url)
+                };
+                left.push((Arc::clone(tab), kept.index, joins));
             }
         }
         left

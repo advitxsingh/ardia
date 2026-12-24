@@ -588,6 +588,7 @@ enum Meanwhile {
     MovedOut,
     ClosingWindowGone,
     AnotherPageClosed,
+    MovedToAContainer,
 }
 
 fn restored_once(at: Meanwhile, keeper: usize, count: usize, delete: bool, restart: bool) {
@@ -652,7 +653,15 @@ fn restored_once(at: Meanwhile, keeper: usize, count: usize, delete: bool, resta
             let window = c.windows[closing].clone();
             c.w.act(Action::CloseWindow { window });
         }
+        Meanwhile::MovedToAContainer => {
+            let profile = &c.w.state.profiles[&c.w.default_profile()];
+            let container = Some(profile.containers[0].id.clone());
+            let tab = kept.clone();
+            c.w.act(Action::MoveTabToContainer { tab, container });
+        }
     }
+    let container = c.w.state.tabs[&kept].container_id.clone();
+    assert_eq!(container.is_some(), at == Meanwhile::MovedToAContainer);
     let closed = &c.w.state.closed;
     let entry = closed.groups.iter().chain(&closed.deleted_groups).next();
     let id = entry.expect("the closed group").id.clone();
@@ -679,12 +688,19 @@ fn restored_once(at: Meanwhile, keeper: usize, count: usize, delete: bool, resta
     for url in own.chain([Y]) {
         assert!(s.tabs.values().any(|t| t.url == url), "{name}: lost {url}");
     }
-    let apart = [Meanwhile::MovedOut, Meanwhile::AnotherPageClosed].contains(&at);
+    assert_eq!(s.tabs[&kept].container_id, container, "{name}");
+    let apart = [
+        Meanwhile::MovedOut,
+        Meanwhile::AnotherPageClosed,
+        Meanwhile::MovedToAContainer,
+    ]
+    .contains(&at);
     assert_eq!(s.in_pinned_container(kept.as_str()), !apart, "{name}");
     let loaded = !restart || at == Meanwhile::Navigated;
     assert_eq!(s.tabs[&kept].page.has_page(), loaded, "{name}");
     let pages = s.tabs.values().filter(|t| t.page.has_page());
-    let mut pages: Vec<_> = pages.map(|t| &t.url).filter(|u| !u.is_empty()).collect();
+    let pages = pages.filter(|t| !t.url.is_empty());
+    let mut pages: Vec<_> = pages.map(|t| (&t.container_id, &t.url)).collect();
     let all = pages.len();
     pages.sort();
     pages.dedup();
@@ -705,6 +721,7 @@ fn a_restored_pinned_group_takes_back_the_tab_another_window_kept() {
         Meanwhile::MovedOut,
         Meanwhile::ClosingWindowGone,
         Meanwhile::AnotherPageClosed,
+        Meanwhile::MovedToAContainer,
     ];
     for at in cases {
         for state in 0..16 {
