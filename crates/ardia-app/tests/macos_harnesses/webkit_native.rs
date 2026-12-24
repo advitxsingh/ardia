@@ -1235,6 +1235,98 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         drop(server.pending.lock().expect("held restore").take());
     }
 
+    fn reload_loads_a_tab_left_without_a_page(run: &mut Run, base: &str, server: &Server) {
+        let hold = |on| HOLD_RESTORED.store(on, std::sync::atomic::Ordering::SeqCst);
+        let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
+        let release = || drop(server.pending.lock().expect("held page").take());
+        let stopped_mid_load = |tab: &TabId| {
+            let sent = wait(5, asked);
+            page::stop(tab);
+            let ended = wait(5, || !services::page_loading(tab));
+            release();
+            sent && ended && page::document_count(tab) == 0
+        };
+        let address = format!("{base}/restored-held");
+
+        let empty = TabId::new("native-reload-empty");
+        let view = page::open(spec(&empty, String::new(), &Seen::default()));
+        page::reload(&empty, false);
+        run.check(
+            "Reload leaves a tab that was never given an address idle",
+            view.is_some_and(|view| never_loaded(unsafe { &*view.0.cast::<AnyObject>() }))
+                && content_rules::loads_waiting() == 0,
+        );
+        page::close(&empty);
+
+        let tab = TabId::new("native-reload-stopped");
+        let seen = Seen::default();
+        hold(true);
+        page::open(spec(&tab, address.clone(), &seen));
+        let stopped = stopped_mid_load(&tab);
+        page::reload(&tab, false);
+        run.check(
+            "Reload asks again for a first load that was stopped",
+            stopped && wait(5, asked),
+        );
+        let first = server.pending.lock().expect("held page").take();
+        page::reload(&tab, false);
+        run.check(
+            "Reload pressed again mid-load asks again, and Stop still ends that load",
+            first.is_some() && stopped_mid_load(&tab),
+        );
+        drop(first);
+        hold(false);
+
+        page::load(&tab, &format!("{base}/strict"));
+        let loaded = wait(10, titled(&seen, "strict"));
+        let pid: i32 =
+            page::web_of(&tab).map_or(0, |web| unsafe { msg_send![&*web, _webProcessIdentifier] });
+        let killed = pid > 1
+            && std::process::Command::new("/bin/kill")
+                .args(["-9", &pid.to_string()])
+                .status()
+                .is_ok_and(|status| status.success());
+        let crashed = killed && wait(10, || any(&seen, |e| matches!(e, WebKitEvent::Crashed)));
+        let documents = page::document_count(&tab);
+        page::reload(&tab, false);
+        page::reload(&tab, false);
+        run.check(
+            "Reload pressed twice after a crash loads the crashed page, not an older address",
+            loaded
+                && crashed
+                && wait(10, || {
+                    page::document_count(&tab) > documents && !services::page_loading(&tab)
+                })
+                && services::page_url(&tab) == Some(format!("{base}/strict")),
+        );
+        page::close(&tab);
+
+        let tab = TabId::new("native-reload-restored");
+        let visits = Seen::default();
+        page::open(spec(&tab, format!("{base}/strict"), &visits));
+        let mut visited = wait(10, titled(&visits, "strict"));
+        page::load(&tab, &address);
+        visited &= wait(10, titled(&visits, "restored-held"));
+        page::close(&tab);
+        page::flush_history();
+        let seen = Seen::default();
+        hold(true);
+        page::open(spec(&tab, address, &seen));
+        let stopped = stopped_mid_load(&tab);
+        hold(false);
+        page::reload(&tab, false);
+        run.check(
+            "Reload loads a restored tab that was stopped",
+            visited && stopped && wait(10, titled(&seen, "restored-held")),
+        );
+        run.check(
+            "that Reload adds no second Back entry",
+            page::document_count(&tab) == 1
+                && page::pages_before(&tab) == [format!("{base}/strict")],
+        );
+        page::close(&tab);
+    }
+
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
         move || {
             any(
@@ -2242,6 +2334,7 @@ true"#,
         );
         page::close(&tab);
         a_stop_before_a_restored_load_starts_ends_it(&mut run, &base, &server);
+        reload_loads_a_tab_left_without_a_page(&mut run, &base, &server);
 
         let source = TabId::new("native-copy-source");
         let source_seen: Seen = Arc::new(Mutex::new(Vec::new()));

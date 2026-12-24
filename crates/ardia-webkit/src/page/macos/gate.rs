@@ -49,6 +49,17 @@ impl StepTarget for OpeningPage {
                 Step::Forward => (self.web.goForward(), forward),
                 Step::Reload { from_origin } => match take_error_reload(&delegate) {
                     Some(url) => (start_loading(&self.web, &url), Some(url)),
+                    None if !has_document(&self.web) => match list.currentItem() {
+                        Some(item) => {
+                            let sent = self.web.goToBackForwardListItem(&item);
+                            (sent, Some(item_url(&item)))
+                        }
+                        None => {
+                            let url = delegate.ivars().asked_address.borrow().clone();
+                            let sent = url.as_deref().and_then(|url| start_loading(&self.web, url));
+                            (sent, url)
+                        }
+                    },
                     None if from_origin => (self.web.reloadFromOrigin(), shown),
                     None => (self.web.reload(), shown),
                 },
