@@ -43,11 +43,11 @@ fn an_older_browser_scan_never_replaces_a_newer_one() {
 fn saving_imported_folders_never_waits_for_a_write_in_progress() {
     let dir = tempfile::tempdir().unwrap();
     let writing = FOLDER_WRITES.lock().unwrap_or_else(|e| e.into_inner());
-    let path = dir.path().to_path_buf();
+    let data = DataDir::new(dir.path());
     let (done, answer) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        save_imported_folders(path.clone(), serde_json::json!({ "folders": { "a": 1 } }));
-        save_imported_folders(path, serde_json::json!({ "folders": { "b": 2 } }));
+        save_imported_folders(data.clone(), serde_json::json!({ "folders": { "a": 1 } }));
+        save_imported_folders(data, serde_json::json!({ "folders": { "b": 2 } }));
         let _ = done.send(());
     });
     let returned = answer.recv_timeout(std::time::Duration::from_secs(5));

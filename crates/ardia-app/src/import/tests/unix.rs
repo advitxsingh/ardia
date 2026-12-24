@@ -125,3 +125,82 @@ fn a_folder_macos_blocks_is_offered_with_full_disk_access() {
             .all(|b| b.id != "chrome")
     );
 }
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_folder_record_that_failed_to_read_is_kept_aside_once_by_the_next_save() {
+    use std::os::unix::fs::PermissionsExt;
+    const SAVED: &str = r#"{"version":1,"folders":{"old":{"source":"a","engine":"b"}}}"#;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let _serial = crate::telemetry::test_client::serial();
+    let reads: [fn(&AppCoordinator); 2] = [
+        |app| drop(app.imported_folders()),
+        |app| {
+            let plan = ImportPlan {
+                source_id: "chrome".into(),
+                kinds: vec!["bookmarks".into()],
+                file: Some("/nowhere/bookmarks.html".into()),
+                ..Default::default()
+            };
+            run_plan(app, plan);
+            wait_until("the import reads the record", || {
+                app.pump();
+                app.bridge.lock().imported_folders.is_some()
+            });
+        },
+    ];
+    for read in reads {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(IMPORTED_FOLDERS_DOCUMENT);
+        std::fs::write(&file, SAVED).unwrap();
+        let app = AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(
+                ardia_state::ids::IdGen::with_launch("aside"),
+            )),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig {
+                data_dir: Some(dir.path().to_path_buf()),
+                ..Default::default()
+            },
+        );
+        let allow = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o000);
+        read(&app);
+        allow(0o600);
+        assert!(app.imported_folders().is_empty(), "the read failed");
+        for id in ["first", "second"] {
+            let folder = ImportedFolder {
+                source: "a".into(),
+                engine: "b".into(),
+                wrapper: false,
+                adopted: false,
+            };
+            app.keep_imported_folders(ImportedFolders::from([(id.to_owned(), folder)]));
+            wait_until("the save lands", || {
+                std::fs::read_to_string(&file).is_ok_and(|text| text.contains(id))
+            });
+            let copies: Vec<String> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    name.to_string_lossy()
+                        .starts_with("imported-bookmarks-unreadable-")
+                })
+                .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+                .collect();
+            assert_eq!(copies, [SAVED], "after the {id} save");
+        }
+    }
+}

@@ -415,6 +415,7 @@ pub struct Bridge {
     pub sync_folder_probe: crate::sync_status::FolderProbe,
     pub cast_screens: HashSet<i32>,
     pub imported_folders: Option<crate::bookmark_merge::ImportedFolders>,
+    pub(crate) imported_folders_dir: Option<ardia_state::DataDir>,
     pub window_failures: HashMap<WindowId, u32>,
     pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,

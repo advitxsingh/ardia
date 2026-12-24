@@ -185,12 +185,13 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
     let unlocked = coordinator.take_unlocked_key(&plan.source_id);
     let consent = crate::counted::token();
     let me = coordinator.weak();
-    let folders_from = coordinator
-        .bridge
-        .lock()
-        .imported_folders
-        .is_none()
-        .then(|| coordinator.config.data_dir.clone());
+    let folders_from = {
+        let bridge = coordinator.bridge.lock();
+        bridge
+            .imported_folders
+            .is_none()
+            .then(|| bridge.imported_folders_dir.clone())
+    };
     let spawned = std::thread::Builder::new()
         .name("ardia-import".into())
         .spawn(move || {
@@ -201,10 +202,7 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
                 return;
             }
             let folders = folders_from.map(|dir| {
-                dir.as_deref()
-                    .map(|dir| {
-                        crate::import::read_imported_folders(&ardia_state::DataDir::new(dir))
-                    })
+                dir.map(|dir| crate::import::read_imported_folders(&dir))
                     .unwrap_or_default()
             });
             if let Some(coordinator) = me.upgrade() {

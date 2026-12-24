@@ -469,18 +469,17 @@ impl AppCoordinator {
         if let Some(known) = self.bridge.lock().imported_folders.clone() {
             return known;
         }
-        let loaded = self
-            .config
-            .data_dir
-            .as_deref()
-            .map(|dir| read_imported_folders(&DataDir::new(dir)))
+        let dir = self.bridge.lock().imported_folders_dir.clone();
+        let loaded = dir
+            .map(|dir| read_imported_folders(&dir))
             .unwrap_or_default();
         self.bridge.lock().imported_folders = Some(loaded.clone());
         loaded
     }
 
     fn keep_imported_folders(&self, folders: ImportedFolders) {
-        if let Some(dir) = self.config.data_dir.clone() {
+        let dir = self.bridge.lock().imported_folders_dir.clone();
+        if let Some(dir) = dir {
             save_imported_folders(dir, imported_folders_value(&folders));
         }
         self.bridge.lock().imported_folders = Some(folders);
@@ -524,12 +523,12 @@ static FOLDER_SAVES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, 
 
 static FOLDER_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-fn save_imported_folders(dir: PathBuf, value: Value) {
+fn save_imported_folders(dir: DataDir, value: Value) {
     let turn = {
         let mut saves = FOLDER_SAVES.lock().unwrap_or_else(|e| e.into_inner());
         let latest = saves
             .get_or_insert_with(Default::default)
-            .entry(dir.clone())
+            .entry(dir.root().to_path_buf())
             .or_default();
         *latest += 1;
         *latest
@@ -540,13 +539,13 @@ fn save_imported_folders(dir: PathBuf, value: Value) {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .and_then(|s| s.get(&dir))
+            .and_then(|s| s.get(dir.root()))
             .is_some_and(|latest| *latest != turn);
         if stale {
             return;
         }
         if let Err(problem) = documents::write_versioned(
-            &DataDir::new(&dir),
+            &dir,
             IMPORTED_FOLDERS_DOCUMENT,
             "version",
             IMPORTED_FOLDERS_VERSION,
