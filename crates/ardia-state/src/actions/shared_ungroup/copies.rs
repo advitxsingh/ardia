@@ -87,7 +87,7 @@ impl Tx<'_> {
     ) -> Result<(), ActionError> {
         let (released, apart) = self.leaving_with_copies(joining, true);
         self.with_own_keys(&apart);
-        self.join_group(g, joining)?;
+        self.add_members(g, joining)?;
         let mut elsewhere: IndexMap<WindowId, Vec<TabId>> = IndexMap::new();
         for id in released.iter().filter(|id| !joining.contains(id)) {
             if let Some(t) = self.s.tabs.get(id) {
@@ -98,7 +98,7 @@ impl Tx<'_> {
         for (window, copies) in elsewhere {
             let there = self.counterpart(g, &window);
             if let Some(there) = there.and_then(|id| self.s.groups.get(&id).cloned()) {
-                self.join_group(&there, &copies)?;
+                self.add_members(&there, &copies)?;
             }
         }
         if !released.is_empty() {

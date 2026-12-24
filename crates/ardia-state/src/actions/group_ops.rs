@@ -800,12 +800,12 @@ impl Tx<'_> {
         }
         if g.pinned {
             self.home_pinned_members(&joining);
-            return self.join_group(&g, &joining);
+            return self.add_members(&g, &joining);
         }
         self.join_group_with_copies(&g, &joining)
     }
 
-    pub(super) fn join_group(&mut self, g: &TabGroup, tabs: &[TabId]) -> Result<(), ActionError> {
+    pub(super) fn add_members(&mut self, g: &TabGroup, tabs: &[TabId]) -> Result<(), ActionError> {
         let mut next = groups::leave_groups(&self.s.groups, &tabs.iter().cloned().collect());
         let Some(target) = next.get_mut(&g.id) else {
             return Err(ActionError::NoGroup(g.id.to_string()));
