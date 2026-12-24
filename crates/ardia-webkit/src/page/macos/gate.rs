@@ -49,17 +49,17 @@ impl StepTarget for OpeningPage {
                 Step::Forward => (self.web.goForward(), forward),
                 Step::Reload { from_origin } => match take_error_reload(&delegate) {
                     Some(url) => (start_loading(&self.web, &url), Some(url)),
-                    None if !has_document(&self.web) => match list.currentItem() {
-                        Some(item) => {
-                            let sent = self.web.goToBackForwardListItem(&item);
-                            (sent, Some(item_url(&item)))
+                    None if !has_document(&self.web) => {
+                        let typed = delegate.ivars().asked_address.borrow().clone();
+                        match (typed, list.currentItem()) {
+                            (Some(url), _) => (start_loading(&self.web, &url), Some(url)),
+                            (None, Some(item)) => {
+                                let sent = self.web.goToBackForwardListItem(&item);
+                                (sent, Some(item_url(&item)))
+                            }
+                            (None, None) => (None, None),
                         }
-                        None => {
-                            let url = delegate.ivars().asked_address.borrow().clone();
-                            let sent = url.as_deref().and_then(|url| start_loading(&self.web, url));
-                            (sent, url)
-                        }
-                    },
+                    }
                     None if from_origin => (self.web.reloadFromOrigin(), shown),
                     None => (self.web.reload(), shown),
                 },
@@ -74,6 +74,9 @@ impl StepTarget for OpeningPage {
                 },
             }
         };
+        if sent.is_some() && matches!(step, Step::Back | Step::Forward) {
+            delegate.ivars().asked_address.take();
+        }
         note_asked(&delegate, asked.filter(|_| sent.is_some()));
         note_sent(&delegate, sent);
     }

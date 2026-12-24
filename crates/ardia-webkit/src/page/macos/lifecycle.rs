@@ -237,6 +237,7 @@ impl FirstLoadTarget for OpeningPage {
     fn restore(&self, state: &[u8]) -> bool {
         let restored = apply_history(&self.web, state);
         if restored && let Some(delegate) = delegate_of(&self.tab) {
+            delegate.ivars().asked_address.take();
             note_asked(&delegate, Some(committed_url(&self.web)));
             note_restoring(&delegate);
             delegate.emit(WebKitEvent::HistoryRestored(pages_before(&self.tab)));

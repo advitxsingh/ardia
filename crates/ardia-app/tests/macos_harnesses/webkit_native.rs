@@ -1240,13 +1240,25 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
         let release = || drop(server.pending.lock().expect("held page").take());
         let stopped_mid_load = |tab: &TabId| {
-            let sent = wait(5, asked);
+            let documents = page::document_count(tab);
+            let sent = wait(10, asked);
             page::stop(tab);
-            let ended = wait(5, || !services::page_loading(tab));
+            let ended = wait(10, || !services::page_loading(tab));
             release();
-            sent && ended && page::document_count(tab) == 0
+            sent && ended && page::document_count(tab) == documents
         };
         let address = format!("{base}/restored-held");
+        let typed = format!("{base}/pending");
+        let keeps_to_typed = |tab: &TabId| {
+            page::load(tab, &typed);
+            let sent = wait(10, asked);
+            let first = server.pending.lock().expect("held page").take();
+            page::reload(tab, false);
+            let again = sent && stopped_mid_load(tab);
+            drop(first);
+            page::reload(tab, false);
+            again && stopped_mid_load(tab)
+        };
 
         let empty = TabId::new("native-reload-empty");
         let view = page::open(spec(&empty, String::new(), &Seen::default()));
@@ -1266,7 +1278,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::reload(&tab, false);
         run.check(
             "Reload asks again for a first load that was stopped",
-            stopped && wait(5, asked),
+            stopped && wait(10, asked),
         );
         let first = server.pending.lock().expect("held page").take();
         page::reload(&tab, false);
@@ -1279,25 +1291,43 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
 
         page::load(&tab, &format!("{base}/strict"));
         let loaded = wait(10, titled(&seen, "strict"));
-        let pid: i32 =
-            page::web_of(&tab).map_or(0, |web| unsafe { msg_send![&*web, _webProcessIdentifier] });
-        let killed = pid > 1
-            && std::process::Command::new("/bin/kill")
-                .args(["-9", &pid.to_string()])
-                .status()
-                .is_ok_and(|status| status.success());
-        let crashed = killed && wait(10, || any(&seen, |e| matches!(e, WebKitEvent::Crashed)));
+        page::load(&tab, &typed);
+        let typed_stopped = stopped_mid_load(&tab);
+        let crash = || {
+            let crashes = || {
+                seen.lock().map_or(0, |events| {
+                    let crashed = |e: &&(TabId, WebKitEvent)| matches!(e.1, WebKitEvent::Crashed);
+                    events.iter().filter(crashed).count()
+                })
+            };
+            let before = crashes();
+            let pid: i32 = page::web_of(&tab)
+                .map_or(0, |web| unsafe { msg_send![&*web, _webProcessIdentifier] });
+            pid > 1
+                && std::process::Command::new("/bin/kill")
+                    .args(["-9", &pid.to_string()])
+                    .status()
+                    .is_ok_and(|status| status.success())
+                && wait(10, || crashes() > before)
+        };
+        let crashed = crash();
         let documents = page::document_count(&tab);
         page::reload(&tab, false);
         page::reload(&tab, false);
+        let back = wait(10, || {
+            page::document_count(&tab) > documents && !services::page_loading(&tab)
+        });
         run.check(
-            "Reload pressed twice after a crash loads the crashed page, not an older address",
+            "Reload pressed twice after a crash loads the crashed page, not an address stopped before it",
             loaded
+                && typed_stopped
                 && crashed
-                && wait(10, || {
-                    page::document_count(&tab) > documents && !services::page_loading(&tab)
-                })
+                && back
                 && services::page_url(&tab) == Some(format!("{base}/strict")),
+        );
+        run.check(
+            "Reload after a crash keeps to an address typed since, mid-load and once stopped",
+            crash() && keeps_to_typed(&tab),
         );
         page::close(&tab);
 
@@ -1311,7 +1341,7 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::flush_history();
         let seen = Seen::default();
         hold(true);
-        page::open(spec(&tab, address, &seen));
+        page::open(spec(&tab, address.clone(), &seen));
         let stopped = stopped_mid_load(&tab);
         hold(false);
         page::reload(&tab, false);
@@ -1323,6 +1353,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             "that Reload adds no second Back entry",
             page::document_count(&tab) == 1
                 && page::pages_before(&tab) == [format!("{base}/strict")],
+        );
+        page::close(&tab);
+        page::flush_history();
+        hold(true);
+        page::open(spec(&tab, address, &seen));
+        let stopped = stopped_mid_load(&tab);
+        hold(false);
+        run.check(
+            "Reload in a restored tab with no page keeps to an address typed since, mid-load and once stopped",
+            stopped && page::pages_before(&tab).len() == 1 && keeps_to_typed(&tab),
         );
         page::close(&tab);
     }
