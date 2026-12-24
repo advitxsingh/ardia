@@ -31,7 +31,6 @@ mod pin_handoff;
 mod profile_move_decline;
 mod profile_moves;
 mod program_control;
-mod quit_keeps_windows;
 mod reader;
 mod recently_closed;
 mod route_shortcut_parity;
@@ -44,6 +43,7 @@ mod translate;
 mod typed_redirects;
 mod usage_counts;
 mod window_stack_props;
+mod windows_after_quit;
 
 #[cfg_attr(target_os = "macos", path = "macos_integration/mod.rs")]
 mod platform;
