@@ -354,17 +354,26 @@ fn needs_a_window(command: Command) -> bool {
     )
 }
 
+fn row_id(command: Command) -> Option<String> {
+    match command {
+        Command::MoveTabToWindow => Some(format!("{}:new", command.id())),
+        _ if command.needs_argument() => None,
+        _ => Some(command.id().to_owned()),
+    }
+}
+
 fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<CommandAction> {
     COMMANDS
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
         .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
-        .filter(|spec| !spec.command.needs_argument())
         .filter(|spec| {
             !incognito
                 || !matches!(
                     spec.command,
-                    Command::ToggleAdaptiveDarkModeForSite | Command::TogglePinnedRow
+                    Command::ToggleAdaptiveDarkModeForSite
+                        | Command::TogglePinnedRow
+                        | Command::MoveTabToWindow
                 )
         })
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
@@ -384,9 +393,9 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
                         keywords,
                     });
                 }
-            } else {
+            } else if let Some(id) = row_id(spec.command) {
                 rows.push(CommandAction {
-                    id: base.to_owned(),
+                    id,
                     title: spec.command_bar_title(None),
                     keywords: keyword_strings(base),
                     hint: None,
@@ -2235,6 +2244,17 @@ mod tests {
                     .filter(|c| actions.iter().any(|a| a.id == c.id()))
                     .collect();
                 assert!(bare.is_empty(), "{platform:?} {incognito} {bare:?}");
+                let to_window: Vec<&str> = actions
+                    .iter()
+                    .map(|a| a.id.as_str())
+                    .filter(|id| id.starts_with("moveTabToWindow"))
+                    .collect();
+                let expected: &[&str] = if incognito {
+                    &[]
+                } else {
+                    &["moveTabToWindow:new"]
+                };
+                assert_eq!(to_window, expected, "{platform:?} {incognito}");
             }
         }
     }
