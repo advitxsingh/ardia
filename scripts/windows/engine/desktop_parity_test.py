@@ -31,7 +31,6 @@ WINDOWS_ONLY_TAB_HOOKS = {
     'execute_javascript': 'Linux runs the shared fallback, a script in an isolated world with an ok answer',
     'navigation_entries_display_urls': 'Linux keeps the default and lists the addresses a person would see',
     'set_frozen': 'Linux runs the shared fallback, which freezes the page through its WebContents',
-    'short_circuit_kept_awake': 'Linux adds its own keeps to the ones Chromium reports instead of stopping at them',
     'stop_finding_clear_selection': 'Linux keeps the default and clears the selection when finding ends',
 }
 BANNED_IN_HOSTS = ('ui::ScopedClipboardWriter', 'ui::Clipboard::GetForCurrentThread',

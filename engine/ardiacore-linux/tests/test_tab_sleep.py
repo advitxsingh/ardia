@@ -78,7 +78,7 @@ class PerformanceManager {
     'chrome/browser/performance_manager/policies/cannot_discard_reason.h': r'''
 #pragma once
 namespace performance_manager::policies {
-enum class CannotDiscardReason { kNotATab = 0, kAlreadyDiscarded = 1, kDiscardAttempted = 2, kVisible = 3, kActiveTab = 9, kNotificationsEnabled = 13, kPinnedTab = 23, kBackgroundActivity = 25, kFormInteractions = 26 };
+enum class CannotDiscardReason { kNotATab = 0, kAlreadyDiscarded = 1, kDiscardAttempted = 2, kVisible = 3, kActiveTab = 9, kOptedOut = 12, kNotificationsEnabled = 13, kPinnedTab = 23, kBackgroundActivity = 25, kFormInteractions = 26, kUserEdits = 27 };
 }
 ''',
     'chrome/browser/performance_manager/policies/discard_eligibility_policy.h': r'''

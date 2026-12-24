@@ -6,6 +6,8 @@ import unittest
 from support import DESKTOP, LINUX, ROOT, VALUES, compile_and_run
 from test_tab_sleep import STUBS
 
+WINDOWS = ROOT.parent.parent / 'scripts/windows/engine/src'
+
 PAGE = {
     'base/functional/function_ref.h': r'''
 #pragma once
@@ -148,6 +150,33 @@ class PageNode {
 ''',
 }
 
+ELIGIBILITY = 'chrome/browser/performance_manager/policies/discard_eligibility_policy.h'
+ANSWER = '    if (cannot_discard_reasons) *cannot_discard_reasons = reasons;\n'
+OWN_REASONS_FIRST = '''    if (g_ardia_keeps_page && discard_reason != DiscardReason::EXTERNAL && g_ardia_keeps_page(page_node)) {
+      if (cannot_discard_reasons) *cannot_discard_reasons = {CannotDiscardReason::kOptedOut};
+      return CanDiscardResult::kProtected;
+    }
+'''
+AUTO_RESET = r'''
+#pragma once
+#include <utility>
+namespace base {
+template <typename T>
+class AutoReset {
+ public:
+  template <typename U>
+  AutoReset(T* variable, U&& value)
+      : variable_(variable), before_(std::exchange(*variable, std::forward<U>(value))) {}
+  AutoReset(const AutoReset&) = delete;
+  ~AutoReset() { *variable_ = before_; }
+
+ private:
+  T* variable_;
+  T before_;
+};
+}
+'''
+
 
 class KeptAwakeTests(unittest.TestCase):
     def test_each_reason_keeps_a_tab_awake_through_both_ways_the_app_asks(self):
@@ -164,6 +193,28 @@ class KeptAwakeTests(unittest.TestCase):
                 ROOT / 'tests/fixtures/kept_awake_scenarios.cc',
             ], extra_includes=[include])
         self.assertIn('kept awake scenarios passed', output)
+
+    def test_windows_reports_typed_text_beside_its_own_reasons(self):
+        stub = STUBS[ELIGIBILITY]
+        self.assertEqual(stub.count(ANSWER), 1)
+        stub = stub.replace(ANSWER, OWN_REASONS_FIRST + ANSWER).replace(
+            'class DiscardEligibilityPolicy {',
+            'extern bool (*g_ardia_keeps_page)(const PageNode* page_node);\nclass DiscardEligibilityPolicy {', 1)
+        with tempfile.TemporaryDirectory(prefix='ardia-windows-kept-awake-') as directory:
+            include = pathlib.Path(directory) / 'include'
+            headers = {'base/values.h': VALUES, **STUBS, **PAGE, ELIGIBILITY: stub, 'base/auto_reset.h': AUTO_RESET}
+            for path, text in headers.items():
+                (include / path).parent.mkdir(parents=True, exist_ok=True)
+                (include / path).write_text(text)
+            output = compile_and_run(self, 'windows-kept-awake', [
+                DESKTOP / 'ac_desktop_sleep_core.cc',
+                ROOT / 'tests/fixtures/windows_kept_awake_scenarios.cc',
+            ], extra_includes=[include, WINDOWS])
+        self.assertIn('windows kept awake scenarios passed', output)
+        calls = (WINDOWS / 'ardia/win/tab_calls.cc').read_text()
+        for pause, dispatch in (('(method);', 'DispatchDesktopTabCall('), ('(op);', 'return ardia::desktop::DispatchDesktopTabOp(')):
+            self.assertRegex(calls, re.escape(f'OwnReasonsPausedForSleepQuestion chromium_reasons_only{pause}')
+                             + r'\s+[^;{]*' + re.escape(dispatch))
 
     def test_the_app_host_asks_for_the_reasons_whenever_the_app_puts_a_tab_to_sleep(self):
         app = (LINUX / 'ac_linux_app_host.cc').read_text()
