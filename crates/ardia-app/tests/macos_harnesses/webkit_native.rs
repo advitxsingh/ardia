@@ -2135,9 +2135,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
                 pump(Duration::from_millis(50));
             }
             let told_before = seen.lock().map_or(0, |events| events.len());
+            if let Ok(mut requests) = server.requests.lock() {
+                requests.remove("/stop-b");
+            }
             let settled = settles_after(&tab, || {
                 services::run(&tab, None, code, None);
-                if !moved.is_empty() {
+                if moved.is_empty() {
+                    ready &= wait(10, || requested(server, "/stop-b"));
+                } else {
                     let asks = format!("post(\"result\", JSON.stringify(!!({moved})))");
                     ready &= wait(5, || evaluated_on(&tab, &asks).as_deref() == Some("true"));
                 }
