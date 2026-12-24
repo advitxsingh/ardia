@@ -1283,6 +1283,78 @@ fn a_window_the_engine_opens_joins_the_space_in_front_when_spaces_share_data() {
 }
 
 #[test]
+fn a_link_little_ardia_opens_behind_joins_the_main_window_and_outlives_little_ardia() {
+    let url = "https://b.example/behind";
+    for page_moves_first in [true, false] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let f = Fixture::new("little-behind");
+        let main = f.window_of(WindowKind::Main);
+        let shown = f.active_in(&main);
+        f.app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::LittleArdia,
+                profile: None,
+                url: Some("https://a.example/page".into()),
+                frame: None,
+            })
+            .expect("little ardia");
+        f.pump();
+        let little = f.window_of(WindowKind::LittleArdia);
+        let opener = f.active_in(&little);
+        assert!(f.until(|| f.app.engine_tab(&opener).is_some()));
+        let link = f
+            .engine
+            .simulate_link_tab(
+                f.app.engine_window(&little).expect("engine window"),
+                f.app.engine_tab(&opener).expect("engine tab"),
+                "background_tab",
+            )
+            .expect("link tab");
+        if !page_moves_first {
+            f.engine
+                .force_adoption(link, Some(ardia_engine::Adoption::Busy));
+        }
+        f.engine.set_page(link, url, false).expect("page");
+        f.engine.emit(EngineEvent::UrlChanged {
+            tab: link,
+            url: url.into(),
+        });
+        assert!(f.until(|| f.app.state_tab(link).is_some()));
+        f.pump();
+        let listed = f.app.state_tab(link).expect("listed");
+        let state = f.app.store().snapshot();
+        assert_eq!(state.tabs[&listed].window_id, main);
+        assert_eq!(state.windows[&little].tab_ids, vec![opener]);
+        assert_eq!(f.active_in(&main), shown);
+        let told = state.windows[&little].chrome.toasts.iter();
+        let told: Vec<_> = told
+            .filter_map(ardia_ui::popovers::toast::opened_tab)
+            .collect();
+        assert_eq!(told, [listed.as_str()]);
+
+        f.app
+            .dispatch_action(Action::CloseWindow {
+                window: little.clone(),
+            })
+            .expect("close");
+        assert!(f.until(|| {
+            let state = f.app.store().snapshot();
+            state.window(little.as_str()).is_none()
+        }));
+        f.pump();
+        assert_eq!(f.app.store().snapshot().tabs[&listed].window_id, main);
+        assert_eq!(f.url_of(&listed), url);
+        if page_moves_first {
+            assert_eq!(
+                f.app.engine_tab(&listed),
+                Some(link),
+                "the page never reloads"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_page_opened_tab_waiting_for_its_address_survives_little_ardia_opening_in_ardia() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let _started = crate::telemetry::test_client::start(true);

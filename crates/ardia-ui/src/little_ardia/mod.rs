@@ -822,6 +822,13 @@ impl LittleArdiaWindowView {
     }
 
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = id.strip_prefix(crate::popovers::toast::NEW_TAB_ACTION) {
+            ardia_telemetry::counts::count("new_tab_notice_presses");
+            if self.host.store().snapshot().tab(tab).is_some() {
+                crate::switch_tab::switch_to_tab(self.host.as_ref(), ardia_state::TabId::new(tab));
+            }
+            return;
+        }
         if crate::plugins::commands::is_action(id) {
             let private = crate::chrome_slots::private_window(self.window_id.as_str())
                 || self

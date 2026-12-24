@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use ardia_engine::{EngineEvent, TabCommand};
+use ardia_state::actions::{Action, ActionError, Outcome};
 use ardia_state::{TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
 use ardia_ui::window::page_overlays::{
@@ -115,17 +116,42 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_background_tab(&self, window: &WindowId, tab: &TabId, source: TabId) {
-        let opened_as_pane = self
-            .store
-            .snapshot()
+        let state = self.store.snapshot();
+        let opened_as_pane = state
             .split_of(tab.as_str())
             .is_some_and(|split| split.contains(source.as_str()));
-        if opened_as_pane {
-            return;
+        let already_noted = state.opened_behind_little(window, tab.as_str());
+        if !opened_as_pane && !already_noted {
+            self.show_new_tab_toast(window, tab);
         }
+    }
+
+    pub(crate) fn commit_noting_tabs_behind_little(
+        &self,
+        action: Action,
+    ) -> Result<Outcome, ActionError> {
+        let asked = match &action {
+            Action::NewTab { window, .. } | Action::OpenSplitPane { window, .. } => {
+                Some(window.clone())
+            }
+            _ => None,
+        };
+        let outcome = self.commit_action(action)?;
+        if let (Some(window), Some(tab)) = (asked, &outcome.tab)
+            && self
+                .store
+                .snapshot()
+                .opened_behind_little(&window, tab.as_str())
+        {
+            self.show_new_tab_toast(&window, tab);
+        }
+        Ok(outcome)
+    }
+
+    fn show_new_tab_toast(&self, window: &WindowId, tab: &TabId) {
         let toast = ardia_ui::popovers::toast::new_tab_toast(tab, ardia_state::store::now_ms());
         if self
-            .dispatch_quietly(ardia_state::Action::PushToast {
+            .dispatch_quietly(Action::PushToast {
                 window: window.clone(),
                 toast,
             })

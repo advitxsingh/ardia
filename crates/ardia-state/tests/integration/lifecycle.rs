@@ -876,6 +876,52 @@ fn little_ardia_promotes_and_reopens_its_pages() {
 }
 
 #[test]
+fn a_page_in_little_ardia_opens_its_new_tabs_behind_in_a_main_window() {
+    let mut e = Env::new();
+    let (main, shown) = (e.win.clone(), e.active());
+    let little = e.open_win(WindowKind::LittleArdia, None, "page.com");
+    let page = e.w.active(&little);
+    let link = e.w.open_child(&little, &page, "link.com", false);
+    let split = Action::OpenSplitPane {
+        window: little.clone(),
+        side: SplitSide::Right,
+        url: Some("beside.com".into()),
+    };
+    let beside = e.act(split).tab.unwrap();
+    let late = Action::NewTab {
+        window: little.clone(),
+        tab: NewTab {
+            url: Some("late.com".into()),
+            by_page: true,
+            ..NewTab::default()
+        },
+    };
+    let late = e.act(late).tab.unwrap();
+    for tab in [&link, &beside, &late] {
+        assert_eq!(e.tab_of(tab).window_id, main);
+        assert!(e.s().split_of(tab.as_str()).is_none());
+    }
+    assert_eq!(e.active(), shown);
+    assert_eq!(e.w.order(&little), vec![page.clone()]);
+
+    e.open_win(WindowKind::Incognito, None, "private.com");
+    e.close_win(&main);
+    let focus = e.s().focus_order.clone();
+    let alone = e.w.open_child(&little, &page, "alone.com", true);
+    let opened = e.tab_of(&alone).window_id.clone();
+    assert_eq!(e.s().windows[&opened].kind, WindowKind::Main);
+    assert_eq!(e.w.order(&opened), vec![alone.clone()]);
+    assert_eq!(e.w.active(&opened), alone);
+    assert_eq!(e.s().focus_order, focus);
+
+    let own = e.w.open_tab(&little, "own.com");
+    assert_eq!(e.tab_of(&own).window_id, little);
+    e.close_win(&little);
+    assert_eq!(e.tab_of(&alone).window_id, opened);
+    e.check();
+}
+
+#[test]
 fn little_ardia_profile_switching_promotes_and_preserves_page() {
     for with_hidden in [false, true] {
         let mut e = Env::new();

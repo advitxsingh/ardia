@@ -31,6 +31,9 @@ impl Tx<'_> {
         {
             return Err(ActionError::Invalid(NewTab::PROFILE_MOVED));
         }
+        if self.opens_behind_little(&w, &spec) {
+            return self.new_tab_behind_little(&w, spec);
+        }
         let profile = if w.kind == WindowKind::Incognito {
             w.profile_id.clone()
         } else {

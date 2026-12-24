@@ -2,6 +2,11 @@ use ardia_state::{Action, BrowserState, TabId, WindowId};
 
 use crate::host::UiHost;
 
+pub fn noticed_in(state: &BrowserState, window: &WindowId, tab: &str) -> bool {
+    state.opened_behind_little(window, tab)
+        || state.tab(tab).is_some_and(|t| t.window_id == *window)
+}
+
 pub fn window_to_bring_forward(state: &BrowserState, tab: &TabId) -> Option<WindowId> {
     let window = &state.tab(tab.as_str())?.window_id;
     let browser = state

@@ -299,6 +299,47 @@ fn copy_link_button_in_little_ardia_copies_the_clean_link_and_toasts(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_new_tab_toast_in_little_ardia_shows_the_tab_in_its_main_window(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let main = host
+        .open_window(WindowKind::Main, Some("https://main.example/"))
+        .expect("a main window");
+    let (handle, page) = little_ardia(cx, &host, false);
+    let little = handle.read_view(cx, |view, _| view.window_id().clone());
+    let opened = host
+        .store()
+        .dispatch(Action::NewTab {
+            window: little.clone(),
+            tab: ardia_state::NewTab {
+                url: Some("https://behind.example/".into()),
+                opener: Some(page),
+                ..Default::default()
+            },
+        })
+        .expect("a tab")
+        .tab
+        .expect("its id");
+    let toast =
+        crate::popovers::toast::new_tab_toast(&opened, crate::sidebar::motion_clock::now_ms());
+    let state = host.store().snapshot();
+    assert!(crate::popovers::toast::still_shown(&state, &little, &toast));
+    let press = crate::msg::Msg::ToastAction {
+        id: toast.id,
+        command: toast.action.clone().expect("an action").into(),
+    };
+    handle.with_view(cx, |view, window, cx| view.handle(press, window, cx));
+    let state = host.store().snapshot();
+    let shown = state.active_tab(main.as_str()).map(|tab| tab.id.clone());
+    assert_eq!(shown, Some(opened));
+    assert_eq!(state.focus_order.first(), Some(&main));
+    assert!(
+        host.calls().iter().any(
+            |call| matches!(call, crate::mock::HostCall::RaiseWindow(raised) if *raised == main)
+        )
+    );
+}
+
+#[gpui::test]
 fn a_little_ardia_toast_sits_below_an_open_find_bar(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     let (handle, _) = little_ardia(cx, &host, false);

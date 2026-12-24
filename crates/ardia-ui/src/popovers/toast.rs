@@ -202,7 +202,7 @@ pub fn still_shown(
 }
 
 fn tab_still_behind(state: &BrowserState, window: &ardia_state::WindowId, tab: &str) -> bool {
-    state.tab(tab).is_some_and(|t| &t.window_id == window)
+    crate::switch_tab::noticed_in(state, window, tab)
         && state
             .active_tab(window.as_str())
             .is_none_or(|active| active.id.as_str() != tab)

@@ -36,6 +36,7 @@ mod group_moves;
 mod group_ops;
 mod layout_restore;
 mod library;
+mod little_links;
 mod move_tabs;
 mod peek;
 mod pin_homes;
@@ -794,9 +795,7 @@ impl<'a> Tx<'a> {
             Action::SplitTabs { tabs, orientation } => {
                 self.split_tabs(&tabs, orientation).map(|_| ())
             }
-            Action::OpenSplitPane { window, side, url } => {
-                self.open_split_pane(&window, side, url).map(|_| ())
-            }
+            Action::OpenSplitPane { window, side, url } => self.open_pane(&window, side, url),
             Action::RemoveFromSplit { tab } => self.remove_from_split(tab),
             Action::Unsplit { split } => self.unsplit(split),
             Action::SwapPanes { a, b } => self.swap_panes(a, b),
