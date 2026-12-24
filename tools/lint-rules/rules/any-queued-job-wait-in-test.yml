@@ -11,6 +11,11 @@ utils:
     any:
       - pattern: $APP.queued_jobs() == 0
       - pattern: 0 == $APP.queued_jobs()
+    not:
+      inside:
+        kind: unary_expression
+        stopBy:
+          kind: while_expression
 rule:
   all:
     - kind: while_expression
