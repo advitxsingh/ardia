@@ -3,9 +3,10 @@ use std::collections::HashSet;
 
 use crate::archive::is_auto_archive_due;
 
+use super::position::{place_after, renumber};
 use super::{
-    OpenTab, POSITION_STEP, ReopenedTab, SpaceFilter, TabCommand, TabEntry, TabLifecycle, TabScope,
-    TabTransition, UndoEntry, after_close, after_reopen, end_position, position_between,
+    OpenTab, ReopenedTab, SpaceFilter, TabCommand, TabEntry, TabLifecycle, TabScope, TabTransition,
+    UndoEntry, after_close, after_reopen, end_position, position_between,
 };
 
 impl TabLifecycle {
@@ -106,6 +107,7 @@ impl TabLifecycle {
                 .filter(|opener| opener.scope == TabScope::Regular)
                 .map_or(open.space_id, |opener| opener.space_id.clone())
         };
+        let relaunch_tab = self.relaunch_tab().cloned();
         let position = match effective_scope {
             TabScope::Private => {
                 place_after(&mut self.privates, after, &mut transition.repositioned)
@@ -127,6 +129,11 @@ impl TabLifecycle {
         transition.changed = true;
         if open.selecting {
             self.apply_select(Some(&open.id), open.now, transition);
+        } else if effective_scope == TabScope::Regular
+            && let Some(shown) = relaunch_tab
+        {
+            self.touch(&open.id, open.now.saturating_sub(1), transition);
+            self.touch(&shown.id, open.now.max(shown.last_active_ms), transition);
         }
     }
 
@@ -571,7 +578,7 @@ fn by_position(a: &TabEntry, b: &TabEntry) -> Ordering {
     a.position.total_cmp(&b.position)
 }
 
-fn most_recent<'a>(tabs: impl Iterator<Item = &'a TabEntry>) -> Option<&'a TabEntry> {
+pub(super) fn most_recent<'a>(tabs: impl Iterator<Item = &'a TabEntry>) -> Option<&'a TabEntry> {
     tabs.fold(None, |best: Option<&TabEntry>, tab| match best {
         Some(best) if tab.last_active_ms <= best.last_active_ms => Some(best),
         _ => Some(tab),
@@ -585,35 +592,4 @@ fn insert_sorted(list: &mut Vec<TabEntry>, tab: TabEntry) {
         .position(|existing| existing.position > tab.position)
         .unwrap_or(list.len());
     list.insert(index, tab);
-}
-
-fn renumber(list: &mut [TabEntry]) {
-    let mut position = 0.0;
-    for tab in list {
-        tab.position = position;
-        position += POSITION_STEP;
-    }
-}
-
-fn place_after(
-    list: &mut [TabEntry],
-    after: Option<&str>,
-    repositioned: &mut Vec<(String, f64)>,
-) -> f64 {
-    let end = end_position(list.iter().map(|tab| tab.position));
-    let Some(index) = after.and_then(|after_id| list.iter().position(|tab| tab.id == after_id))
-    else {
-        return end;
-    };
-    let here = list.get(index).map(|tab| tab.position);
-    let next = list.get(index.saturating_add(1)).map(|tab| tab.position);
-    if let Some(between) = position_between(here, next) {
-        return between;
-    }
-    renumber(list);
-    for tab in list.iter() {
-        repositioned.push((tab.id.clone(), tab.position));
-    }
-    list.get(index)
-        .map_or(end, |tab| tab.position + POSITION_STEP / 2.0)
 }

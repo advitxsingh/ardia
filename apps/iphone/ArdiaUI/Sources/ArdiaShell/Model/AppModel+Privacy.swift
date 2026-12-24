@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 extension AppModel {
@@ -12,6 +13,22 @@ extension AppModel {
   }
 
   public func hidesPrivateContent(in phase: ScenePhase) -> Bool {
-    phase != .active && (isShowingPrivate || isClosingPrivateCover)
+    phase != .active && (isShowingPrivate || isClosingPrivateCover || isPrivateDeckBehindDetour || isIncognitoOnScreen)
+  }
+
+  private var isPrivateDeckBehindDetour: Bool {
+    shell.surface == .deck && modeBeforeDetour == true
+  }
+
+  private var isIncognitoOnScreen: Bool {
+    !incognitoViews.isEmpty || (shell.surface == .deck && deckShowsIncognito())
+  }
+
+  func setIncognitoView(_ id: UUID, isShowing: Bool) {
+    if isShowing {
+      incognitoViews.insert(id)
+    } else {
+      incognitoViews.remove(id)
+    }
   }
 }

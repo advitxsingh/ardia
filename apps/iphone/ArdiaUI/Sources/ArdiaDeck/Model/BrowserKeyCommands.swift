@@ -52,6 +52,7 @@ public struct BrowserKeyCommands {
 
   public func perform(_ command: BrowserKeyCommand) {
     guard isEnabled(command) else { return }
+    app.personActed()
     switch command {
     case .newTab: openSearch(incognito: false)
     case .newIncognitoTab: openSearch(incognito: true)
