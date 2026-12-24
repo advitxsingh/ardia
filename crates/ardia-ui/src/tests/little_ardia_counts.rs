@@ -42,7 +42,7 @@ fn taken(sharing: &Sharing) -> impl Fn(&str) -> u64 {
     }
 }
 
-pub(super) fn little_ardia(
+pub(crate) fn little_ardia(
     cx: &mut TestAppContext,
     host: &Arc<MockUiHost>,
     page_view: bool,

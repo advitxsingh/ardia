@@ -158,7 +158,8 @@ impl LittleArdiaWindowView {
         crate::scale::sync(&state, cx);
         host.note_system_dark(crate::look::system_dark(window.appearance()));
         let look = Look::new(&state, window_id.as_str(), window.appearance());
-        let panel = CommandPanel::new(cx);
+        let mut panel = CommandPanel::new(cx);
+        panel.runs_command = handles_command_on;
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
         let little_find = find::LittleFind::new(cx);
         let focus = cx.focus_handle().leaves_keys_to_pointer();

@@ -234,6 +234,7 @@ pub struct CommandPanel {
     pub hero_tab: Option<TabId>,
     pub came_from: Option<CommandTOrigin>,
     pub incognito: bool,
+    pub(crate) runs_command: fn(crate::platform::Platform, &str) -> bool,
     pub extensions: Vec<ExtensionCandidate>,
     pub providers: Vec<ActiveProvider>,
     pub keyword_scopes: bool,
@@ -430,6 +431,9 @@ impl CommandPanel {
                     .into_iter()
                     .map(PreparedAction::new),
             );
+            let platform = crate::platform::current(cx);
+            self.actions
+                .retain(|p| (self.runs_command)(platform, &p.action().id));
         }
         let fresh = crate::plugins::commands::actions(self.incognito, cx);
         let is_plugin = |action: &&CommandAction| crate::plugins::commands::is_action(&action.id);
@@ -502,6 +506,7 @@ impl CommandPanel {
             hero_tab: None,
             came_from: None,
             incognito: false,
+            runs_command: |_, _| true,
             extensions: Vec::new(),
             providers: Vec::new(),
             keyword_scopes: true,
@@ -2192,6 +2197,43 @@ mod tests {
             assert!(actions.iter().any(|a| a.id == command.id()));
             assert!(!private.iter().any(|a| a.id == command.id()));
         }
+    }
+
+    #[gpui::test]
+    fn little_ardias_bar_lists_only_the_commands_it_runs(cx: &mut gpui::TestAppContext) {
+        use crate::host::UiHost;
+        use crate::plugins::commands::{PluginCommandRegistry, is_action};
+        use crate::tests::support::{OpenWindow, chord};
+
+        let host = crate::mock::MockUiHost::fresh();
+        let (little, _) = crate::tests::little_ardia_counts::little_ardia(cx, &host, false);
+        cx.update(|cx| {
+            cx.default_global::<PluginCommandRegistry>()
+                .set_owner("plugin:notes", vec![("save".into(), "Save Note".into())])
+        });
+        let ids = |panel: &CommandPanel| -> Vec<String> {
+            panel
+                .actions
+                .iter()
+                .map(|p| p.action().id.clone())
+                .collect()
+        };
+        cx.simulate_keystrokes(little.into(), &chord("cmd-l"));
+        cx.simulate_input(little.into(), "new tab");
+        cx.run_until_parked();
+        let listed = little.read_view(cx, |view, _| ids(view.panel()));
+
+        let state = host.store().snapshot();
+        let mut plain = cx.update(CommandPanel::new);
+        plain.action_window = Some(little.read_view(cx, |view, _| view.window_id().clone()));
+        cx.update(|cx| plain.refresh_actions(&state, cx));
+        let mut expected = ids(&plain);
+        assert!(expected.iter().any(|id| id == "newTab"));
+        let platform = cx.update(|cx| crate::platform::current(cx));
+        expected
+            .retain(|id| is_action(id) || crate::little_ardia::handles_command_on(platform, id));
+        assert!(expected.iter().any(|id| id == "plugin:notes/save"));
+        assert_eq!(listed, expected);
     }
 
     #[test]
