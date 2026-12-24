@@ -264,9 +264,10 @@ test("a Wayland frame sent to a lost device isn't shown, and a recovered device 
 test("a Wayland window is saved as maximized only when Hyprland, which calls every window maximized, doesn't say otherwise (#15509)", () => {
   const path = "third_party/gpui/gpui_linux/src/linux/wayland/window.rs";
   const window = production(withoutComments(read(path)));
-  const answers = [...window.matchAll(/if ([^{}]*)\{\s*WindowBounds::Maximized\(/g)].map(([, condition]) => condition.trim());
-  assert.equal(answers.length, (window.match(/WindowBounds::Maximized\(/g) ?? []).length, `${path}: every WindowBounds::Maximized answer has its own condition`);
-  assert.deepEqual([...new Set(answers)], ["state.is_placed_maximized()"], `${path}: xdg-shell's maximized state alone doesn't tell a maximized window from a floating or tiled one`);
+  const bounds = block(window, /fn window_bounds\(&self\)[^{]*\{([\s\S]*?)\n    \}\n/, "window_bounds");
+  assert.match(bounds, /if state\.is_placed_maximized\(\) \{\s*WindowBounds::Maximized\(/, `${path}: xdg-shell's maximized state alone doesn't tell a maximized window from a floating or tiled one`);
+  const placed = block(window, /fn is_placed_maximized\(&self\)[^{]*\{([\s\S]*?)\n    \}\n/, "is_placed_maximized");
+  assert.equal(placed.trim(), "self.maximized && !self.windowed_on_hyprland", `${path}: Hyprland's answer overrides xdg-shell's maximized state`);
   const configure = block(window, /fn handle_xdg_surface_event\([\s\S]*?\{([\s\S]*?)\n    \}\n/, "handle_xdg_surface_event");
   assert.match(configure, /drop\(state\);\s*self\.ask_hyprland_for_placement\(\);/, `${path}: every applied configure asks again and cancels the older question, with no borrow held`);
 });

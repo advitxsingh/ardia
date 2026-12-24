@@ -1,8 +1,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{io::Write as _, os::unix::net::UnixStream, path::Path, sync::Arc, time::Duration};
 
 use gpui::{BackgroundExecutor, Pixels, Size, Task, px, size};
-use smol::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use smol::io::AsyncReadExt as _;
 use wayland_client::{QueueHandle, globals::GlobalList};
 use wayland_protocols::xdg::shell::client::xdg_toplevel::XdgToplevel;
 use wayland_protocols::xdg::toplevel_tag::v1::client::xdg_toplevel_tag_manager_v1::XdgToplevelTagManagerV1;
@@ -69,10 +69,10 @@ pub(crate) enum Placement {
 }
 
 async fn clients(socket: &Path) -> Option<Vec<u8>> {
-    let mut stream = smol::net::unix::UnixStream::connect(socket).await.ok()?;
-    stream.write_all(b"j/clients").await.ok()?;
+    let mut stream = UnixStream::connect(socket).ok()?;
+    stream.write_all(b"j/clients").ok()?;
     let mut reply = Vec::new();
-    let mut stream = stream.take(MAX_REPLY_BYTES);
+    let mut stream = smol::Async::new(stream).ok()?.take(MAX_REPLY_BYTES);
     stream.read_to_end(&mut reply).await.ok()?;
     Some(reply)
 }

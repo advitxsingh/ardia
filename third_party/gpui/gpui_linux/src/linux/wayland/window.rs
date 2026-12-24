@@ -2446,7 +2446,7 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
         if state.fullscreen {
             WindowBounds::Fullscreen(state.window_bounds)
-        } else if state.is_placed_maximized() {
+        } else if state.maximized {
             WindowBounds::Maximized(state.window_bounds)
         } else {
             let inset = state.inset();
