@@ -23,15 +23,29 @@ rule:
             - inside:
                 stopBy: end
                 kind: function_item
-                has:
-                  stopBy: end
-                  kind: struct_expression
-                  has:
-                    field: name
-                    regex: '(^|::)ActivateTab$'
+                any:
+                  - has:
+                      stopBy: end
+                      all:
+                        - pattern: let mut $ITEM = $INIT;
+                        - has: { stopBy: end, matches: activation }
+                  - all:
+                      - has:
+                          stopBy: end
+                          pattern: let mut $ITEM = $CHAIN.msg($FIRST);
+                      - has:
+                          stopBy: end
+                          all:
+                            - pattern: let $FIRST = $SENT;
+                            - has: { stopBy: end, matches: activation }
     - not:
         matches: in-test-code
 utils:
+  activation:
+    kind: struct_expression
+    has:
+      field: name
+      regex: '(^|::)ActivateTab$'
   activate-then-split:
     any:
       - kind: token_tree

@@ -1548,6 +1548,9 @@ impl BrowserWindowView {
         if let Msg::Store(action) = &msg
             && let Some(toast) = crate::content::split_view::full_split_toast(&self.state, action)
         {
+            if let Some(tab) = action.switches_to().cloned() {
+                self.dispatch(Action::ActivateTab { tab }, window, cx);
+            }
             self.dispatch(toast, window, cx);
             return;
         }

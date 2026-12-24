@@ -787,16 +787,15 @@ impl BrowserWindowView {
             return;
         }
         let _span = ardia_profile::command(command.id());
-        if self.blocked_here(command) {
-            return;
+        if let (Command::OpenSplitPane, Some(tab)) = (command, arg.map(TabId::new))
+            && crate::plugins::hooks::active(cx)
+        {
+            self.dispatch(Action::ActivateTab { tab }, window, cx);
         }
-        if crate::plugins::hooks::dispatch(command.id(), self.window_id.as_str(), cx) {
-            if let (Command::OpenSplitPane, Some(tab)) = (command, arg.map(TabId::new)) {
-                self.dispatch(Action::ActivateTab { tab }, window, cx);
-            }
-            return;
-        }
-        if self.setting_command(command, arg, window, cx) {
+        if self.blocked_here(command)
+            || crate::plugins::hooks::dispatch(command.id(), self.window_id.as_str(), cx)
+            || self.setting_command(command, arg, window, cx)
+        {
             return;
         }
         let window_id = self.window_id.clone();
