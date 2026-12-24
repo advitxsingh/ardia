@@ -611,13 +611,7 @@ pub fn deliver_sent_tabs(
                     .entry(window.clone())
                     .or_default()
                     .push(tab.clone());
-                opened.push((
-                    window,
-                    tab,
-                    send,
-                    summary::device_kind_of(sender),
-                    name,
-                ));
+                opened.push((window, tab, send, summary::device_kind_of(sender), name));
             }
             Ok(None) => {
                 delivered.push(key.clone());
