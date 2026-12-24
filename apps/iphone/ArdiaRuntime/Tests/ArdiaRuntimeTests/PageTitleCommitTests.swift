@@ -7,13 +7,15 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
-private final class PageServer {
+final class LocalPageServer {
   static let pages = [
     "/untitled": "<p>Untitled",
     "/titled": "<title>Article</title><p>Titled",
     "/unfinished": "<title>Unfinished</title><img src='/unanswered'>",
   ]
   let listener: NWListener
+  var pages = LocalPageServer.pages
+  var redirects: [String: URL] = [:]
   var connections: [NWConnection] = []
 
   init() async throws {
@@ -42,8 +44,10 @@ private final class PageServer {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
       let target = String(decoding: data ?? Data(), as: UTF8.self).split(separator: " ").dropFirst().first ?? ""
       MainActor.assumeIsolated {
-        guard let page = Self.pages[String(target.prefix { $0 != "?" })] else { return }
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        let path = String(target.prefix { $0 != "?" })
+        guard let page = self.redirects[path] == nil ? self.pages[path] : "" else { return }
+        let status = self.redirects[path].map { "302 Found\r\nLocation: \($0)" } ?? "200 OK"
+        let head = "HTTP/1.1 \(status)\r\nContent-Type: text/html\r\nContent-Length: \(page.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
         connection.send(content: Data((head + page).utf8), completion: .contentProcessed { _ in connection.cancel() })
       }
     }
@@ -141,7 +145,7 @@ struct PageTitleCommitTests {
 
   @Test("Back and Forward within a page that is still loading are in History after another page opens")
   func movesDuringALoadAreVisits() async throws {
-    let server = try await PageServer()
+    let server = try await LocalPageServer()
     defer { server.stop() }
     try await Self.browse(title: "") { runtime, tab, view, stored in
       let first = try server.address("/unfinished"), moved = try server.address("/moved"), next = try server.address("/titled")
@@ -165,7 +169,7 @@ struct PageTitleCommitTests {
 
   @Test("Reload right after Back to an untitled page on another site never gives it the last page's name")
   func reloadAfterBackKeepsTitlesApart() async throws {
-    let server = try await PageServer()
+    let server = try await LocalPageServer()
     defer { server.stop() }
     try await Self.browse(title: "") { _, tab, view, stored in
       let titled = try server.address("/titled")
