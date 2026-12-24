@@ -409,11 +409,34 @@ fn a_little_ardia_extension_popup_takes_the_keyboard_and_gives_it_back(cx: &mut 
     );
     assert_eq!(popup_focus_asks(&host), 1);
 
+    let before = host.page_focus_asks().len();
     show_popup(&host, handle, cx, None);
     assert!(
         page_holds_focus(handle, cx, &tab),
         "the page gets the keys back when the popup closes"
     );
+    assert_eq!(host.page_focus_asks().split_off(before), vec![tab]);
+}
+
+#[gpui::test]
+fn a_little_ardia_popup_closing_behind_another_window_leaves_that_window_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let (handle, tab) = little_ardia(cx, &host, true);
+    page_takes_the_keys(handle, cx, &tab);
+    show_popup(&host, handle, cx, Some(true));
+    assert!(popup_holds_focus(handle, cx));
+
+    cx.set_keys_elsewhere(handle.into(), true);
+    let before = host.page_focus_asks().len();
+    show_popup(&host, handle, cx, None);
+    assert!(
+        page_holds_focus(handle, cx, &tab),
+        "the page is next to get the keys, once Little Ardia has them again"
+    );
+    let asks = host.page_focus_asks().split_off(before);
+    assert!(asks.is_empty(), "another window has the keys: {asks:?}");
 }
 
 #[gpui::test]

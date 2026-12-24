@@ -61,6 +61,9 @@ impl LittleArdiaWindowView {
                             .as_ref()
                             .is_some_and(|handle| handle.is_focused(window))
                         {
+                            if window.keys_are_elsewhere() {
+                                return;
+                            }
                             host.focus_page(tab);
                             window.tell_window_manager_focus_moved();
                         }
