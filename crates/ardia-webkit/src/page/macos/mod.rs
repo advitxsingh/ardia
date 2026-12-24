@@ -125,6 +125,7 @@ pub struct Ivars {
     sampled_tint_counted: Cell<bool>,
     error_document: Cell<bool>,
     committed_item: Cell<usize>,
+    asked_address: RefCell<Option<String>>,
     first_load: FirstLoadSlot,
     stopped_load: Cell<StoppedLoad>,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
@@ -185,6 +186,7 @@ impl Ivars {
             sampled_tint_counted: Cell::new(false),
             error_document: Cell::new(false),
             committed_item: Cell::new(0),
+            asked_address: RefCell::new(None),
             first_load: FirstLoadSlot::default(),
             stopped_load: Cell::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
@@ -370,6 +372,7 @@ impl PageDelegate {
                 load.committed();
             }
         });
+        self.ivars().asked_address.take();
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);

@@ -49,6 +49,7 @@ mod reopen;
 mod settings_ops;
 mod shared_ungroup;
 mod shown_counts;
+mod split_beside;
 mod split_ops;
 mod split_origins;
 mod sync_mark;
@@ -791,12 +792,11 @@ impl<'a> Tx<'a> {
                 background,
                 place,
             } => self.move_group_to_profile(&group, &profile, background, place.as_ref()),
-            Action::SplitTabs { tabs, orientation } => {
-                self.split_tabs(&tabs, orientation).map(|_| ())
-            }
+            Action::SplitTabs { tabs, orientation } => self.split_tabs(&tabs, orientation),
             Action::OpenSplitPane { window, side, url } => {
                 self.open_split_pane(&window, side, url).map(|_| ())
             }
+            Action::SplitBeside { tab, side } => self.split_beside(&tab, side),
             Action::RemoveFromSplit { tab } => self.remove_from_split(tab),
             Action::Unsplit { split } => self.unsplit(split),
             Action::SwapPanes { a, b } => self.swap_panes(a, b),
@@ -951,9 +951,8 @@ impl<'a> Tx<'a> {
                 favicon,
             } => self.update_visit(profile, url, title, favicon),
             Action::RemoveHistory { profile, url } => self.remove_history(profile, url),
-            Action::RemoveHistoryPages { profile, urls } => {
-                self.remove_history_pages(profile, urls)
-            }
+            Action::RemoveHistoryPages { profile, urls } => self.remove_pages(profile, urls),
+            Action::DropHistoryPages { profile, urls } => self.drop_pages(profile, urls),
             Action::ClearHistory {
                 profile,
                 since,

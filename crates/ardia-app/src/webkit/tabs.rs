@@ -34,6 +34,7 @@ mod back;
 mod home;
 
 pub use back::confirm_for_back;
+use back::{LeftPages, MoveKey};
 
 pub const UNSAVED_WORK: &str = r#"(() => {
   const fields = Array.from(document.querySelectorAll("input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select"));
@@ -79,7 +80,7 @@ struct SwitchPlan {
     check_work: bool,
     routed: Option<RoutedHere>,
     stayed: Option<Stayed>,
-    stays_on_page: bool,
+    left: Option<MoveKey>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,11 +113,11 @@ impl ConfirmRequest {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct SiteMove {
     to: PageEngine,
     url: String,
-    previous: String,
+    left: Option<MoveKey>,
     delayed: bool,
     for_video: bool,
     consent: Option<Consent>,
@@ -184,6 +185,7 @@ pub struct WebKitBook {
     finding: HashMap<TabId, String>,
     pub engine_back: back::KeptPages,
     webkit_listed: HashMap<TabId, usize>,
+    left_pages: Vec<LeftPages>,
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
     pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
@@ -1126,7 +1128,7 @@ impl AppCoordinator {
         let site_move = |to: PageEngine| SiteMove {
             to,
             url: url.to_owned(),
-            previous: previous.to_owned(),
+            left: Some(self.hold_pages_left(tab, vec![(engine, previous.to_owned())], false)),
             delayed: false,
             for_video: false,
             consent: consent.clone(),
@@ -1460,7 +1462,6 @@ impl AppCoordinator {
         if state.tab(tab.as_str()).is_none() {
             return;
         }
-        let from = tab_engine(&state, tab.as_str());
         let opened = self.opened_by_page(tab);
         let stopped_for_cli = Rc::new(Cell::new(false));
         let routed: RoutedHere = {
@@ -1510,9 +1511,7 @@ impl AppCoordinator {
             };
             me.bridge.lock().webkit.moving.remove(&tab);
             me.count_site_move(&tab, &mv, moved, stopped_for_cli.get(), opened);
-            if moved && (can_switch_engine(&mv.previous) || needs_chromium(&mv.previous)) {
-                me.keep_pages_before(&tab, vec![(from, mv.previous.clone())], false);
-            }
+            me.keep_left_pages(&tab, mv.left.as_ref().filter(|_| moved));
             me.settle_pending_move(&tab);
         });
     }
@@ -1624,7 +1623,7 @@ impl AppCoordinator {
             let mv = SiteMove {
                 to: PageEngine::Webkit,
                 url: here.to_owned(),
-                previous: String::new(),
+                left: None,
                 delayed: false,
                 for_video: true,
                 consent: consent.clone(),
@@ -1837,6 +1836,7 @@ impl AppCoordinator {
         let unsaved = asks.then(|| self.has_unsaved_work(&tab));
         let consent = ardia_telemetry::counts::consent_in_scope();
         let stays_on_page = routed.is_none() || stayed.is_some();
+        let left = stays_on_page.then(|| self.hold_pages_before(&tab, engine));
         Some(
             ardia_telemetry::counts::counting_in(consent, async move {
                 let moved = me
@@ -1853,7 +1853,7 @@ impl AppCoordinator {
                             check_work,
                             routed,
                             stayed,
-                            stays_on_page,
+                            left,
                         },
                     )
                     .await;
@@ -1875,7 +1875,7 @@ impl AppCoordinator {
             check_work,
             routed,
             stayed,
-            stays_on_page,
+            left,
         } = plan;
         let holds = self.mode_still_holds();
         let still: Rc<dyn Fn() -> bool> = {
@@ -1950,9 +1950,8 @@ impl AppCoordinator {
             self.drop_swap(tab, held);
             return true;
         }
-        let before = stays_on_page.then(|| self.pages_before(tab, from));
         self.switch_tab_engine(tab, engine, url);
-        self.keep_pages_before(tab, before.unwrap_or_default(), from == PageEngine::Webkit);
+        self.keep_left_pages(tab, left.as_ref());
         if held.is_some() {
             self.watch_first_paint(tab);
         }
@@ -2853,6 +2852,7 @@ pub(super) fn retain_open_webkit_tabs(book: &mut WebKitBook, state: &BrowserStat
     book.finding.retain(|tab, _| open(tab));
     book.engine_back.retain(|tab, _| open(tab));
     book.webkit_listed.retain(|tab, _| open(tab));
+    book.left_pages.retain(|left| open(&left.tab));
     book.real_can_go_back.retain(|tab, _| open(tab));
     book.webkit_sites.retain(|tab, _| open(tab));
     book.cooling.retain(open);

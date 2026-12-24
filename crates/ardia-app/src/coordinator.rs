@@ -253,7 +253,10 @@ impl AppCoordinator {
             .release_notes_launch
             .clone()
             .map(crate::counted::Counted::new);
-        let bridge = Bridge::default();
+        let bridge = Bridge {
+            placed_windows: store.snapshot().windows.keys().cloned().collect(),
+            ..Bridge::default()
+        };
         let coordinator = Arc::new_cyclic(|me: &Weak<AppCoordinator>| AppCoordinator {
             icon_disk: config.favicon_dir.clone().and_then(|dir| {
                 let me = me.clone();
