@@ -10,6 +10,7 @@ use crate::window::page_overlays::{dropped_file_entries, dropped_inputs, is_crx_
 pub struct DroppedFiles {
     pub extensions: Vec<String>,
     pub inputs: Vec<String>,
+    pub left_out_extension: bool,
 }
 
 pub fn sort_dropped_files(paths: &[PathBuf]) -> DroppedFiles {
@@ -21,7 +22,7 @@ pub fn sort_dropped_files(paths: &[PathBuf]) -> DroppedFiles {
     if !extensions.is_empty() {
         return DroppedFiles {
             extensions,
-            inputs: Vec::new(),
+            ..DroppedFiles::default()
         };
     }
     DroppedFiles {
@@ -30,6 +31,9 @@ pub fn sort_dropped_files(paths: &[PathBuf]) -> DroppedFiles {
             .into_iter()
             .filter(|input| !is_crx_input(input))
             .collect(),
+        left_out_extension: named
+            .iter()
+            .any(|path| !crate::host_data::crx_paths(std::slice::from_ref(path)).is_empty()),
     }
 }
 
@@ -74,13 +78,29 @@ impl FileDrop {
         }
     }
 
-    pub fn message(&self, dropped: DroppedFiles) -> Option<Msg> {
-        if !dropped.extensions.is_empty() {
-            return self
-                .installs_extensions
-                .then_some(Msg::DropFiles(dropped.extensions));
-        }
-        self.landing_message(dropped.inputs)
+    pub fn messages(&self, dropped: DroppedFiles) -> Vec<Msg> {
+        let holds_extension = dropped.left_out_extension || !dropped.extensions.is_empty();
+        let refusal = if holds_extension && !self.installs_extensions {
+            Some(crate::i18n::t(
+                "Couldn't add the extension: You can't add extensions in a private window.",
+            ))
+        } else if dropped.left_out_extension {
+            Some(crate::i18n::t(
+                "Couldn't add the extension: Drop .crx files without other files.",
+            ))
+        } else {
+            None
+        };
+        let landed = if dropped.extensions.is_empty() {
+            self.landing_message(dropped.inputs)
+        } else {
+            self.installs_extensions
+                .then_some(Msg::DropFiles(dropped.extensions))
+        };
+        landed
+            .into_iter()
+            .chain(refusal.map(Msg::ShowError))
+            .collect()
     }
 
     pub fn landing_message(&self, inputs: Vec<String>) -> Option<Msg> {
@@ -135,7 +155,7 @@ pub fn open_dropped_files(
                 .background_executor()
                 .spawn(async move { sort_dropped_files(&paths) })
                 .await;
-            if let Some(msg) = to.message(dropped) {
+            for msg in to.messages(dropped) {
                 cx.update(|window, cx| emit.send(msg, window, cx)).ok();
             }
         })
@@ -244,21 +264,22 @@ mod tests {
         let window = WindowId::new("w");
         let crx = DroppedFiles {
             extensions: vec!["/x/tool.crx".into()],
-            inputs: Vec::new(),
+            ..DroppedFiles::default()
         };
         assert!(matches!(
-            FileDrop::new_tabs(&window, None, true).message(crx.clone()),
-            Some(Msg::DropFiles(paths)) if paths == ["/x/tool.crx"]
+            FileDrop::new_tabs(&window, None, true).messages(crx.clone()).as_slice(),
+            [Msg::DropFiles(paths)] if paths == &["/x/tool.crx"]
+        ));
+        assert!(matches!(
+            FileDrop::new_tabs(&window, None, false)
+                .messages(crx)
+                .as_slice(),
+            [Msg::ShowError(_)]
         ));
         assert!(
-            FileDrop::new_tabs(&window, None, false)
-                .message(crx)
-                .is_none()
-        );
-        assert!(
             FileDrop::new_tabs(&window, None, true)
-                .message(DroppedFiles::default())
-                .is_none()
+                .messages(DroppedFiles::default())
+                .is_empty()
         );
     }
 }

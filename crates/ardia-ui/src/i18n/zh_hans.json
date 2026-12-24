@@ -597,6 +597,8 @@
  "Copy Words": "拷贝恢复短语",
  "Correct Spelling Automatically": "自动纠正拼写",
  "Couldn't add the extension": "无法添加扩展程序",
+ "Couldn't add the extension: Drop .crx files without other files.": "无法添加扩展程序：请只拖放 .crx 文件，不要同时拖放其他文件。",
+ "Couldn't add the extension: You can't add extensions in a private window.": "无法添加扩展程序：无法在无痕窗口中添加扩展程序。",
  "Couldn't check github.com sign-in.": "无法检查 github.com 的登录状态。",
  "Couldn't confirm that the change was saved. It may still appear in the list in a moment.": "无法确认更改是否已保存。它可能稍后会出现在列表中。",
  "Couldn't connect": "无法连接",

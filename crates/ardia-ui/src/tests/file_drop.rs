@@ -1,11 +1,13 @@
 use std::path::{Path, PathBuf};
 
+use ardia_state::settings::SettingsPatch;
 use ardia_state::splits::SplitSide;
-use ardia_state::windows::WindowKind;
+use ardia_state::windows::{ToastKind, WindowKind};
 use ardia_state::{Action, TabId};
 use gpui::{Pixels, Point, TestAppContext, point, px};
 
-use super::support::{Browser, InWindow, SteppedClock, peeking};
+use super::support::{Browser, InWindow, SteppedClock, peeking, send_and_park, tab_row};
+use crate::host::UiHost as _;
 use crate::mock::HostCall;
 use crate::msg::Msg;
 
@@ -302,6 +304,186 @@ fn extensions_dropped_on_the_sidebar_install_only_outside_private_windows(cx: &m
     assert_eq!(private.tab_count(), before);
     drop_files_at(&private, cx, at, std::slice::from_ref(&pdf));
     assert_opened_in_order(&private, &[pdf], before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const MIXED_DROP_REFUSAL: &str = "Couldn't add the extension: Drop .crx files without other files.";
+const PRIVATE_DROP_REFUSAL: &str =
+    "Couldn't add the extension: You can't add extensions in a private window.";
+
+fn take_toasts(browser: &Browser, cx: &mut TestAppContext) -> Vec<(ToastKind, String)> {
+    let shown: Vec<_> = browser
+        .state()
+        .windows
+        .get(&browser.window)
+        .expect("the window")
+        .chrome
+        .toasts
+        .iter()
+        .cloned()
+        .collect();
+    for toast in &shown {
+        send_and_park(browser, cx, Msg::DismissToast(toast.id));
+    }
+    browser.redraw(cx);
+    shown
+        .into_iter()
+        .map(|toast| (toast.kind, toast.message))
+        .collect()
+}
+
+fn refused(reason: &str) -> Vec<(ToastKind, String)> {
+    vec![(ToastKind::Error, reason.to_owned())]
+}
+
+#[gpui::test]
+fn a_crx_dropped_with_other_files_says_why_and_the_others_open(cx: &mut TestAppContext) {
+    let dir = scratch_dir("mixed-crx");
+    let crx = touch(&dir, "tool.crx");
+    let pdf = touch(&dir, "notes.pdf");
+    let mixed = [crx, pdf.clone()];
+
+    let (browser, first) = two_tabs_first_shown(cx);
+    let before = browser.tab_count();
+    let at = tab_row(&browser, cx, &first).center();
+    drop_files_at(&browser, cx, at, &mixed);
+    assert_eq!(file_urls(&browser), vec![encoded(&pdf)]);
+    assert_eq!(browser.tab_count(), before + 1);
+    assert!(installed(&browser).is_empty());
+    assert_eq!(
+        take_toasts(&browser, cx),
+        refused(MIXED_DROP_REFUSAL),
+        "a tab row"
+    );
+
+    let pane = open_new_tab_page(&browser, cx);
+    let at = browser.drawn(cx, "new-tab-page").center();
+    browser.host.take_calls();
+    drop_files_at(&browser, cx, at, &mixed);
+    assert_eq!(navigations(&browser), vec![(pane, encoded(&pdf))]);
+    assert!(installed(&browser).is_empty());
+    assert_eq!(
+        take_toasts(&browser, cx),
+        refused(MIXED_DROP_REFUSAL),
+        "the New Tab page"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn a_crx_dropped_anywhere_on_a_private_window_says_why(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let dir = scratch_dir("private-crx");
+    let crx = touch(&dir, "tool.crx");
+    for layout in ["sidebar", "top"] {
+        let private = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+        if layout == "top" {
+            private.keys(cx, "shift-cmd-s");
+        }
+        private.redraw(cx);
+        private.settle_rows(cx);
+        let points = grid(window_size(&private, cx), 96.0);
+        assert!(points.len() >= 40, "the sweep covers the whole window");
+        let mut silent = Vec::new();
+        for at in points {
+            drop_files_at(&private, cx, at, std::slice::from_ref(&crx));
+            if take_toasts(&private, cx) != refused(PRIVATE_DROP_REFUSAL) {
+                silent.push((f32::from(at.x), f32::from(at.y)));
+            }
+        }
+        assert_eq!(
+            silent,
+            Vec::new(),
+            "{layout}: points where a private window didn't say why"
+        );
+        assert!(installed(&private).is_empty());
+        assert!(file_urls(&private).is_empty());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn each_drop_target_of_a_private_window_says_why_a_crx_was_not_added(cx: &mut TestAppContext) {
+    let dir = scratch_dir("private-crx-targets");
+    let crx = touch(&dir, "tool.crx");
+    let pdf = touch(&dir, "notes.pdf");
+    let private = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+    private.redraw(cx);
+    private.settle_rows(cx);
+
+    let row = private.active();
+    let at = tab_row(&private, cx, &row).center();
+    drop_files_at(&private, cx, at, &[crx.clone(), pdf.clone()]);
+    assert_eq!(file_urls(&private), vec![encoded(&pdf)]);
+    assert_eq!(
+        take_toasts(&private, cx),
+        refused(PRIVATE_DROP_REFUSAL),
+        "a mixed drop on a tab row"
+    );
+
+    open_new_tab_page(&private, cx);
+    let at = private.drawn(cx, "new-tab-page").center();
+    drop_files_at(&private, cx, at, std::slice::from_ref(&crx));
+    assert_eq!(
+        take_toasts(&private, cx),
+        refused(PRIVATE_DROP_REFUSAL),
+        "the New Tab page"
+    );
+
+    private.patch(cx, SettingsPatch::new().set("minimalismMode", true));
+    let card = private
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: private.window.clone(),
+            tab: ardia_state::NewTab::default(),
+        })
+        .expect("a blank tab")
+        .tab
+        .expect("a tab id");
+    cx.run_until_parked();
+    private.activate_tab(cx, &card);
+    private.redraw(cx);
+    private.keys(cx, "escape");
+    private.keys(cx, "cmd-t");
+    private.redraw(cx);
+    assert_eq!(
+        private.view(cx, |view| view.panel.new_tab.clone()),
+        Some(ardia_state::windows::NewTabTarget::Into(private.active()))
+    );
+    let at = private.drawn(cx, "command-panel").center();
+    drop_files_at(&private, cx, at, std::slice::from_ref(&crx));
+    assert_eq!(
+        take_toasts(&private, cx),
+        refused(PRIVATE_DROP_REFUSAL),
+        "the command bar"
+    );
+    assert!(installed(&private).is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn a_drop_that_leaves_no_crx_file_out_refuses_nothing(cx: &mut TestAppContext) {
+    let dir = scratch_dir("nothing-refused");
+    let crx = touch(&dir, "tool.crx");
+    let pdf = touch(&dir, "notes.pdf");
+    let folder = dir.join("folder.crx");
+    std::fs::create_dir(&folder).unwrap();
+    let (browser, _) = two_tabs_first_shown(cx);
+    let at = empty_sidebar_point(&browser, cx);
+    drop_files_at(&browser, cx, at, std::slice::from_ref(&crx));
+    assert_eq!(
+        installed(&browser),
+        vec![crx.to_string_lossy().into_owned()]
+    );
+    for paths in [
+        vec![pdf.clone()],
+        vec![folder, pdf.clone()],
+        vec![dir.join("gone.crx"), pdf],
+    ] {
+        drop_files_at(&browser, cx, at, &paths);
+    }
+    assert_eq!(take_toasts(&browser, cx), Vec::new());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
