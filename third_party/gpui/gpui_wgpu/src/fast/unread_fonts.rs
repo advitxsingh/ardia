@@ -42,14 +42,14 @@ impl UnreadFonts {
 
     fn find_reported(&mut self, database: &Database) {
         let reported = REPORTED.lock();
-        let paths: HashSet<&PathBuf> = reported[self.seen..].iter().collect();
+        let mut paths: HashSet<&PathBuf> = reported[self.seen..].iter().collect();
         self.seen = reported.len();
         if paths.is_empty() {
             return;
         }
         for face in database.faces() {
             if let Source::SharedFile(path, _) = &face.source
-                && paths.contains(path)
+                && paths.remove(path)
             {
                 self.faces.push(face.id);
             }
