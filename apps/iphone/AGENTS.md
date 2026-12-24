@@ -179,7 +179,8 @@ App identity
   subfolder and `chainSeen` carry over, and the existing sync key is reused until the next sync start seals it behind
   Face ID and deletes Expo's readable copy, so a reinstalled Expo build has to pair again. The SHA-256 of the handled bytes goes to
   `sync.expo-handled`, so the same file is never carried over twice. If the key or folder is gone, the old device id
-  goes on a retire list and Settings asks the user to connect again. `LegacySyncPairingTests` proves `sync.json`
+  goes on a retire list and Settings asks the user to connect again. At launch a working pairing takes that list into its
+  `ghosts`, saved before `retire.json` is removed, so turning sync off later stays off. `LegacySyncPairingTests` proves `sync.json`
   keeps its bytes, inode and mtime through every outcome.
 - Saved passwords use their own Keychain accounts (`native-state`, `native-key`). The Expo `state` item is read only
   until the native app first writes its own, and nothing writes or deletes the Expo accounts.

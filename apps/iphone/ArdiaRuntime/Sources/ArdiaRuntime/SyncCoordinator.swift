@@ -154,7 +154,7 @@ public final class SyncCoordinator {
 
   private func loadPairing() -> SyncPairing? {
     do {
-      let pairing = try readPairing()
+      let pairing = try readPairing().map { takingRetireList($0) }
       pairingUnread = false
       return pairing
     } catch {
@@ -163,6 +163,19 @@ public final class SyncCoordinator {
       health = .off
       return nil
     }
+  }
+
+  private func takingRetireList(_ pairing: SyncPairing) -> SyncPairing {
+    guard let retiring = try? LegacySyncPairing.retiring(directory: paths.sync), !retiring.isEmpty else { return pairing }
+    var updated = pairing
+    updated.ghosts = SyncStopping.unique(pairing.ghosts + retiring, excluding: pairing.deviceId)
+    do {
+      try pairingStore.save(updated)
+    } catch {
+      return pairing
+    }
+    LegacySyncPairing.clearRetiring(directory: paths.sync)
+    return updated
   }
 
   private func logUnread(_ error: any Error) {
@@ -232,6 +245,7 @@ public final class SyncCoordinator {
       }
       return adopted
     case .lost(let lost) where lost.contains(current.deviceId):
+      try? SyncStopping.ghost(current.ghosts, directory: paths.sync)
       pairingStore.remove()
       health = .pairingLost
       return nil
