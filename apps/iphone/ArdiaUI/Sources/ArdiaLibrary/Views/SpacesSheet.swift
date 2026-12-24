@@ -134,7 +134,7 @@ struct SpacesSheet: View {
       switch state.sync {
       case .off:
         ContentUnavailableView {
-          Label("Sync With Your Mac", systemImage: "laptopcomputer.and.iphone")
+          Label("Sync With Your Computer", systemImage: "laptopcomputer.and.iphone")
         } description: {
           Text("See your Mac’s Spaces, pinned tabs and open tabs.")
         } actions: {
