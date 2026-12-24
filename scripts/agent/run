@@ -567,8 +567,9 @@ REMOTE
   exit "$2"
 }
 host_refuses() {
-  local answer
-  answer=$(ssh "${ssh_options[@]}" "$1" "gate=\$HOME/.config/ardia/build-gate; [ ! -x \"\$gate\" ] || \"\$gate\" ask $who" 2>&1 </dev/null)
+  local answer asker
+  printf -v asker %q "${as:-agent}"
+  answer=$(ssh "${ssh_options[@]}" "$1" "gate=\$HOME/.config/ardia/build-gate; [ ! -x \"\$gate\" ] || \"\$gate\" ask $asker" 2>&1 </dev/null)
   (($? == 75)) || return 1
   host_why="$1 takes no new runs now, and nothing was copied there: ${answer:-it gave no reason}"
 }
